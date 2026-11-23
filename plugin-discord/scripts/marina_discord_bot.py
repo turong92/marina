@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -1832,6 +1833,28 @@ PANE_PERM_TTL = 600.0
 _COUNTDOWN = re.compile(r"\bin \d+:\d{2}\b")
 
 
+def _cut_side_panel(lines: "list[str]") -> "list[str]":
+    """오른쪽 패널(diff 등)이 열려 있으면 줄마다 같은 화면 칸에 '│' 가 서고 그 뒤에 패널 글자가 붙는다 — 그 칸부터 뗀다.
+    칸은 글자 수가 아니라 화면 폭으로 센다(한글은 두 칸). 줄 절반 넘게 같은 칸(20칸 뒤)에 │ 가 있어야 패널로 본다(실사용 11-23)."""
+    def cols(l: str) -> "list[tuple[int, int]]":
+        out, w = [], 0
+        for i, c in enumerate(l):
+            if c == "│":
+                out.append((w, i))
+            w += 2 if unicodedata.east_asian_width(c) in "WF" else 1
+        return out
+    per = [cols(l) for l in lines]
+    seen: dict[int, int] = {}
+    for p in per:
+        for w in {w for w, _ in p if w >= 20}:
+            seen[w] = seen.get(w, 0) + 1
+    filled = sum(1 for l in lines if l.strip())
+    col = min((w for w, n in seen.items() if n * 2 > filled), default=-1)
+    if col < 0:
+        return lines
+    return [next((l[:i] for w, i in p if w == col), l) for l, p in zip(lines, per)]
+
+
 def _pane_prompt(name: str) -> "tuple[str, list[str], str, bool] | None | bool":
     """화면 아래 권한 창 → (서명, 머리말, 명령 앞부분, 누를 수 있나). 창이 없으면 None, 화면을 못 읽으면 False(판단 보류 — 리뷰 I7).
     머리말 = 질문 위로 구분선(─)까지의 설명 줄. 서명은 머리말~선택지 끝까지(다른 창·다른 선택지면 달라진다).
@@ -1842,7 +1865,7 @@ def _pane_prompt(name: str) -> "tuple[str, list[str], str, bool] | None | bool":
     if r.returncode != 0:
         return False
     # 줄 끝 테두리(│)는 떼고 본다 — heredoc 경고 창은 줄마다 붙어 점선이 제목에 나오고 '2. No │' 라 버튼도 안 달렸다(실사용 11-19)
-    lines = [l.rstrip().rstrip("│").rstrip() for l in (r.stdout or "").rstrip().splitlines()[-20:]]
+    lines = [l.rstrip().rstrip("│").rstrip() for l in _cut_side_panel((r.stdout or "").rstrip().splitlines()[-20:])]
     q = max((i for i, l in enumerate(lines) if "Do you want to " in l), default=-1)
     if q < 0 or not any(_PERM.match(l) for l in lines[q:]):
         return None
