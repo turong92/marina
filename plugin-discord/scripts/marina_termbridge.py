@@ -6,7 +6,7 @@
     tmux 라 Discord 데몬이 다시 떠도 세션이 산다.
   - 기록 <MARINA_HOME>/discord-term/<token>.json (폴더 0700, 파일 0600) = {root, command, why, channel, tmux, createdAt, claimedBy, claimedAt, lastActiveAt}.
     claimedBy 는 처음 연 브라우저 cookie 의 sha256 — 원문은 남기지 않는다.
-  - 링크는 처음 연 브라우저에 묶이고(claim), 10분 안에 아무도 안 열면 죽는다. 마지막 활동 30분 뒤엔 세션도 정리한다(sweep).
+  - 링크는 처음 연 브라우저에 묶이고(claim), 1시간 안에 아무도 안 열면 죽는다(10분은 짧아 형이 두 번 다 놓쳤다, 2026-11-24). 마지막 활동 30분 뒤엔 세션도 정리한다(sweep).
   - 끝(2026-10-07): watch() 가 5초마다 열린 터미널을 본다. 판정은 tmux 가 주는 값(전경 프로세스)만 — 화면 글자 짐작·셸 설정 개입 없음.
     끝 = (Enter 가 keys 로 들어왔거나 실행 중을 봤고) + 지금 셸이 유휴 + 그 상태가 2초 이상 유지 + 화면 마지막 줄이 묻는 프롬프트가 아님.
     '실행 중을 봤다'는 Enter 가 없을 땐 만든 지 10초 뒤의 연속 두 표본이어야 한다(셸 rc 가 뜨며 잠깐 도는 외부 명령은 실행이 아니다).
@@ -24,6 +24,7 @@ import hashlib
 import hmac
 import json
 import os
+import pwd
 import re
 import secrets
 import subprocess
@@ -34,7 +35,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
-UNCLAIMED_TTL = 600.0        # 만든 지 10분 안에 아무도 안 열면 만료
+UNCLAIMED_TTL = 3600.0       # 만든 지 1시간 안에 아무도 안 열면 만료
 IDLE_TTL = 1800.0            # 마지막 활동 뒤 30분이면 세션 정리(단 안에서 무언가 실행 중이면 건너뛴다)
 MAX_AGE = 12 * 3600.0        # 절대 상한 — 만든 지 이만큼 지나면 실행 중이어도 정리하고, 요청 시점에도 못 쓴다
 MAX_COMMAND_BYTES = 1000     # UTF-8 바이트 기준. macOS 정규 입력 모드는 한 줄 1024바이트를 넘으면 조용히 자른다
@@ -221,6 +222,11 @@ def create(root: str, command: str, why: str, channel: str) -> str:
     args = ["new-session", "-d", "-s", name, "-c", real, "-x", "120", "-y", "40"]
     if not _env_utf8():          # launchd 데몬엔 로캘이 없다 — 없으면 셸이 한글 입력을 통째로 버린다
         args += ["-e", "LANG=en_US.UTF-8"]
+    # 셸에서 TMUX 를 뺀다 — 남아 있으면 넘겨받은 `tmux attach -t <방>` 이 "sessions should be nested with care" 로 거부된다(2026-11-24).
+    # tmux 는 -e TMUX= 를 덮어쓰므로 env 로 지우고 tmux 가 원래 띄울 셸(default-shell)을 로그인 셸로 띄운다(env 가 exec 해 pane pid 도 셸).
+    shell = (_tmux("show-options", "-gv", "default-shell").stdout or "").strip() or os.environ.get("SHELL") \
+        or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+    args += ["env", "-u", "TMUX", "-u", "TMUX_PANE", shell, "-l"]
     r = _tmux(*args)
     if r.returncode != 0:
         raise ValueError(f"터미널(tmux)을 못 띄웠어: {(r.stderr or r.stdout or '').strip()[:200]}")

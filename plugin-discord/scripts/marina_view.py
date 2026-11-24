@@ -510,8 +510,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _term_page(self, token: str) -> None:
         cookie, extra = self._cookie(), []
-        if tb.authorize(token, "") is None:
-            self._text(404)
+        if tb.authorize(token, "") is None:     # 만료·정리된 링크 — 맨 'not found' 대신 할 일을 알려 준다(2026-11-24)
+            body = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                    "<p style='margin:16px'>만료됐거나 닫힌 링크야(1시간 안에 안 열면 닫혀). 방에 버튼을 다시 보내 달라고 해.</p>")
+            self._send(410, "text/html; charset=utf-8", body.encode("utf-8"), csp=TERM_CSP)
             return
         if not cookie:
             cookie = secrets.token_urlsafe(24)

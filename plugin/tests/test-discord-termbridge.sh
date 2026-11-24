@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 터미널 넘기기를 Discord 플러그인 혼자(2026-10-06) — 설계 1절: docs/superpowers/specs/2026-10-06-terminal-in-discord-and-heavy-queue-design.md
-#  - marina_termbridge: create(tmux 세션에 명령을 쳐 두기만)·claim(첫 브라우저에 묶기·10분 만료)·screen·send(허용 키·제어 문자 정리)·sweep
+#  - marina_termbridge: create(tmux 세션에 명령을 쳐 두기만)·claim(첫 브라우저에 묶기·1시간 만료)·screen·send(허용 키·제어 문자 정리)·sweep
 #  - marina_view.ViewServer: GET /t/<토큰>/ · screen · POST keys — 쿠키·Origin·크기·보안 헤더·로그 가림
 #  - Loop.sweep_term: 데몬이 1분에 한 번 정리
 # 전용 tmux 소켓(MARINA_TMUX_SOCKET)·임시 MARINA_HOME·127.0.0.1 임시 포트만 쓴다.
@@ -58,6 +58,11 @@ check(r["root"] == os.path.realpath(work) and r["command"] == "echo MARK-$((6*7)
       and r["claimedBy"] is None and isinstance(r["createdAt"], (int, float)) and r["tmux"].startswith("term-"), f"기록: {r}")
 check(r["tmux"] in sessions(), f"tmux 세션이 떠 있다: {sessions()}")
 check(tok not in r["tmux"], "tmux 세션 이름에 토큰이 없다")
+# 터미널 안의 셸엔 TMUX 가 없다 — 형이 `tmux attach -t <방>` 을 넘겨받으면 "sessions should be nested with care" 로 거부됐다(실사용 2026-11-24)
+t_nest = tb.create(str(work), 'echo "TM=[${TMUX}|${TMUX_PANE}]"', "", "C1"); ncook = tb_cookie(t_nest, "n" * 20)
+tb.send(t_nest, ncook, key="Enter")
+check("TM=[|]" in wait_screen(t_nest, ncook, "TM=[|]"), f"터미널 셸에 TMUX 가 남아 있다: {(tb.screen(t_nest, ncook) or '')[-300:]!r}")
+tb.revoke(t_nest)
 cookie = "cookie-A-" + "x" * 20
 check(tb.claim(tok, cookie) is True, "첫 브라우저가 claim")
 s = wait_screen(tok, cookie, "MARK-$((6*7))")
@@ -157,25 +162,25 @@ try:
 except ValueError:
     pass
 
-# ── 만료: 10분 미개봉
+# ── 만료: 1시간 미개봉 (실사용 2026-11-24 — 형은 버튼을 한 시간쯤 뒤에 눌러 10분 만료에 두 번 다 막혔다)
 t2 = tb.create(str(work), "ls", "", "C1"); name2 = rec(t2)["tmux"]
 check(name2 in sessions(), "t2 세션 있음")
-setrec(t2, createdAt=time.time() - 601)
-check(tb.claim(t2, "c" * 20) is False, "10분 지나도록 안 열면 만료")
+setrec(t2, createdAt=time.time() - 3601)
+check(tb.claim(t2, "c" * 20) is False, "1시간 지나도록 안 열면 만료")
 check(name2 not in sessions() and not (d / f"{t2}.json").exists(), "만료되면 tmux 세션·기록 정리")
 t3 = tb.create(str(work), "ls", "", "C1")
-setrec(t3, createdAt=time.time() - 599)
-check(tb.claim(t3, "c" * 20) is True, "9분 59초는 아직")
+setrec(t3, createdAt=time.time() - 3500)
+check(tb.claim(t3, "c" * 20) is True, "58분은 아직(10분 넘어도 열린다)")
 
 # ── sweep
 now = time.time()
-t_un = tb.create(str(work), "ls", "", "C1"); n_un = rec(t_un)["tmux"]; setrec(t_un, createdAt=now - 601)
+t_un = tb.create(str(work), "ls", "", "C1"); n_un = rec(t_un)["tmux"]; setrec(t_un, createdAt=now - 3601)
 t_idle = tb.create(str(work), "ls", "", "C1"); n_idle = rec(t_idle)["tmux"]; tb.claim(t_idle, "i" * 20); setrec(t_idle, lastActiveAt=now - 1801)
 t_act = tb.create(str(work), "ls", "", "C1"); n_act = rec(t_act)["tmux"]; tb.claim(t_act, "a" * 20); tb.send(t_act, "a" * 20, key="Tab")
 t_gone = tb.create(str(work), "ls", "", "C1"); ms._tmux("kill-session", "-t", rec(t_gone)["tmux"])
 tb.sweep(now)
 live = sessions()
-check(n_un not in live and not (d / f"{t_un}.json").exists(), "10분 넘게 미개봉이면 세션을 죽이고 기록을 지운다")
+check(n_un not in live and not (d / f"{t_un}.json").exists(), "1시간 넘게 미개봉이면 세션을 죽이고 기록을 지운다")
 check(n_idle not in live and not (d / f"{t_idle}.json").exists(), "마지막 활동 30분 뒤 세션을 죽이고 기록을 지운다")
 check(n_act in live and (d / f"{t_act}.json").exists(), "활동 중인 건 그대로")
 check(not (d / f"{t_gone}.json").exists(), "tmux 세션이 이미 없으면 기록도 지운다")
@@ -212,10 +217,10 @@ tb.revoke(tc3)
 check(not (d / f"{tc3}.json").exists(), "revoke(token)")
 
 # ── Loop.sweep_term: 1분에 한 번
-t_l = tb.create(str(work), "ls", "", "C1"); setrec(t_l, createdAt=time.time() - 700)
+t_l = tb.create(str(work), "ls", "", "C1"); setrec(t_l, createdAt=time.time() - 3700)
 lp = mb.Loop(); lp.sweep_term(time.time())
 check(not (d / f"{t_l}.json").exists(), "Loop.sweep_term 이 정리한다")
-t_l2 = tb.create(str(work), "ls", "", "C1"); setrec(t_l2, createdAt=time.time() - 700)
+t_l2 = tb.create(str(work), "ls", "", "C1"); setrec(t_l2, createdAt=time.time() - 3700)
 lp.sweep_term(time.time() + 10)
 check((d / f"{t_l2}.json").exists(), "1분 안엔 다시 안 돈다")
 lp.sweep_term(time.time() + 61)
@@ -250,6 +255,7 @@ st, body, r = req(f"/t/{tH}/"); check(st == 410 and "이미 열렸거나 만료�
 st, _, _ = req(f"/t/{tH}/", headers={"Cookie": "mterm=" + "z" * 30}); check(st == 410, f"다른 쿠키 410: {st}")
 st, _, _ = req(f"/t/{tH}/", headers={"Cookie": ck}); check(st == 200, f"같은 쿠키는 새로고침 200: {st}")
 st, _, r = req(f"/t/{tH}"); check(st == 301 and r.getheader("location") == f"/t/{tH}/", f"슬래시 없으면 301: {st}")
+st, body, _ = req(f"/t/{'N' * 32}/"); check(st == 410 and "만료".encode() in body and "다시".encode() in body, f"없어진 링크 페이지는 not found 대신 만료 안내: {st} {body[:200]!r}")
 check(req(f"/t/{'N' * 32}/screen", headers={"Cookie": ck})[0] == 404 and req("/t/x/screen")[0] == 404, "없는 토큰·형식 오류 404")
 # POST keys
 H = {"Cookie": ck, "Content-Type": "application/json", "Host": f"127.0.0.1:{srv.port}", "Origin": f"http://127.0.0.1:{srv.port}"}
