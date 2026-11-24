@@ -51,6 +51,10 @@ a2 = ms.session_argv(rec, resume=True)
 check(a2[a2.index("--resume") + 1] == rec["sessionId"] and "--continue" not in a2 and "--fork-session" not in a2, f"기록 있을 때 start: {a2}")
 # --from 없는 보통 세션은 그대로 --continue
 check("--continue" in ms.session_argv({"project": "proj", "task": "t", "root": str(wt)}, resume=True), "보통 세션 start 는 그대로")
+# 대화가 한 번도 없던 폴더는 --continue 없이 새로 — claude 2.1.331 은 이을 대화가 없으면 'No deferred tool marker…' 로 바로 끈다(실사용 2026-11-24 pixel-game)
+fresh = wt.parent / "never-talked"; fresh.mkdir()
+a3 = ms.session_argv({"project": "proj", "task": "t2", "root": str(fresh)}, resume=True)
+check("--continue" not in a3 and "--resume" not in a3 and "--channels" in a3, f"대화 없는 폴더 start 는 새로: {a3}")
 
 def new(task, sid):
     try:

@@ -980,7 +980,11 @@ def session_argv_simple(s: dict[str, Any], resume: bool = False, first: str = ""
         return chat_argv(str(s["project"]), str(s["task"]), sid, resume=resume and has,
                          from_id="" if has else str(s.get("forkedFrom") or ""), first=first,
                          room_dir=Path(str(s["root"])))
-    return claude_argv(str(s["project"]), str(s["task"]), resume=resume, first=first)       # 보통 개발 세션: --continue
+    # 보통 개발 세션: --continue. 단 그 폴더에 대화가 한 번도 없으면 새로 — claude 2.1.331 은 이을 대화가 없으면
+    # 'No deferred tool marker…' 로 바로 꺼진다(2026-11-24 pixel-game 새 방이 첫 기동 실패 뒤 다시 안 떴다)
+    if resume:
+        resume = any(transcript_path(Path(str(s["root"])), "x").parent.glob("*.jsonl"))
+    return claude_argv(str(s["project"]), str(s["task"]), resume=resume, first=first)
 
 
 def session_launch(s: dict[str, Any], resume: bool = False, first: str = "") -> tuple[Path, list[str]]:

@@ -19,6 +19,8 @@ alive proj-feat-one && fail "stop 후에도 살아 있음"
 [ "$(lsjson proj/feat/one alive)" = "false" ] || fail "ls: 꺼짐"
 
 n0="$(ls "$FAKE_OUT" | wc -l)"
+# 이을 대화가 있어야 --continue (없으면 새로 띄운다 — test-session-adopt)
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 -c 'import sys, marina_session as ms; from pathlib import Path; p = ms.transcript_path(Path(sys.argv[1]), "t1"); p.parent.mkdir(parents=True, exist_ok=True); p.write_text("{}\n")' "$(lsjson proj/feat/one root | tr -d '"')"
 msess start feat/one >/dev/null || fail "start"
 alive proj-feat-one || fail "start 후 꺼져 있음"
 for _ in $(seq 50); do [ "$(ls "$FAKE_OUT" | wc -l)" -gt "$n0" ] && [ -s "$FAKE_OUT/$(ls -t "$FAKE_OUT" | head -1)/argv" ] && break; sleep 0.1; done   # 기동은 비동기
