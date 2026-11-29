@@ -142,14 +142,18 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
         cur = _load(sd)
         # 올리는 사이 앱·터미널에서 이미 답했다(리뷰 I2) · 늦게 살아난 훅과 봇이 같은 질문을 둘 다 올렸다 — 늦은 쪽은 거둔다
         dup = bool(cur and cur.get("msg") and cur["questions"][:1] == qs[:1])
-        if not (_done_after(sd, started) or dup):
+        # 한 턴에 질문을 연달아 띄우면 터미널은 앞 것부터 묻는다 — 앞 카드를 덮으면 그 버튼이 '지난 질문'으로 튕긴다(실사용 11-29).
+        # 뒤 카드는 접어 두고, 앞 질문이 끝나면 봇(pane_ask)이 기록에서 뒤 질문을 다시 올린다
+        queued = bool(cur and cur.get("msg") and not dup and any(a is None for a in cur.get("answers") or []))
+        if not (_done_after(sd, started) or dup or queued):
             ms._write_json(sd / STATE, st)
     finally:
         if lockf:
             lockf.close()
-    if _done_after(sd, started) or dup:
+    if _done_after(sd, started) or dup or queued:
+        note = "중복 — 위 카드에서 골라 줘" if dup else "답함" if _done_after(sd, started) else "앞 질문에 답하면 이어서 다시 올릴게"
         try:
-            dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, "답함" if not dup else "중복 — 위 카드에서 골라 줘")})
+            dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
         except ms.SessionError:
             pass
         return

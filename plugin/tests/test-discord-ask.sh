@@ -131,6 +131,19 @@ check(not (sd / "question.json").exists(), "질문 상태 지움")
 t0 = time.time(); ask.done(sd, ch); n = len(log())
 ask.post_question(str(sd), ch, {"questions": [Q1]}, started=t0 - 1)
 check(not (sd / "question.json").exists() and any(x["m"] == "PATCH" for x in log()[n:]), "늦은 질문 메시지는 남기지 않는다")
+# 한 턴에 질문을 둘 연달아 띄우면 터미널은 앞 것부터 묻는다 — 뒤 카드가 앞 카드 상태를 덮으면 앞 카드 버튼이
+# '지난 질문'으로 튕긴다(실사용 2026-11-29 ovation a2-1). 앞 질문이 덜 답했으면 뒤 카드는 접고 상태는 앞 것을 둔다.
+Q3 = {"question": "다음?", "header": "다음", "multiSelect": False, "options": [{"label": "P"}, {"label": "Q"}]}
+ask.done(sd, ch)
+ask.post_question(str(sd), ch, {"questions": [Q1, Q2]}, started=time.time())
+ask.answer(ch, "U1", 0, picks=[1], message="m-sent")
+n = len(log())
+ask.post_question(str(sd), ch, {"questions": [Q3]}, started=time.time())
+cur = json.loads((sd / "question.json").read_text())
+check(cur["questions"] == [Q1, Q2] and cur["answers"] == [[1], None], f"뒤 질문이 앞 질문 상태를 안 덮음: {cur}")
+check(any(x["m"] == "PATCH" and "앞 질문" in json.dumps(x["b"], ensure_ascii=False) for x in log()[n:]), "뒤 카드는 '앞 질문 뒤에' 로 접음")
+check("골랐어" in ask.answer(ch, "U1", 1, picks=[0], message="m-sent"), "앞 카드 버튼은 그대로 답이 된다")
+ask.done(sd, ch)
 # (리뷰 C2) 다음 지시가 오면 지난 질문은 정리(취소돼 PostToolUse 가 안 온 경우)
 ask.post_question(str(sd), ch, {"questions": [Q1]}, started=time.time())
 tag = f'<channel source="plugin:discord:discord" chat_id="{ch}" message_id="8800" user="u">\nnext\n</channel>'
