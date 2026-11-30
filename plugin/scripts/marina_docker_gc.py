@@ -76,6 +76,10 @@ DEFAULT_POLICY: dict[str, Any] = {
     "stale_test_artifact_names": ["marina-*-e2e-*", "*-e2e-[0-9]*"],
     "orphan_worktree_days": 7,
     "worktree_auto_days": 7,
+    # 2026-11-30 디스크 압박: 2일 쉰 워크트리의 추적 안 된 빌드 산출물(node_modules·build 등)만 지운다(0 = 끔).
+    "worktree_artifact_days": 2,
+    # agent-* (서브에이전트 isolation 워크트리) 는 유휴 기준을 이 값으로(0 = worktree_auto_days 그대로).
+    "worktree_agent_days": 2,
 }
 _POLICY_TYPES: dict[str, str] = {
     "enabled": "bool",
@@ -89,6 +93,8 @@ _POLICY_TYPES: dict[str, str] = {
     "stale_test_artifact_names": "globs",
     "orphan_worktree_days": "int",
     "worktree_auto_days": "int",
+    "worktree_artifact_days": "int",
+    "worktree_agent_days": "int",
 }
 
 _TRUE = {"1", "true", "yes", "on", "y"}

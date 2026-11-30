@@ -21,10 +21,12 @@ def entry(i, idle, eligible=True):
     return {"root": f"/wt/w{i}", "id": f"w{i}", "gcIdleDays": idle, "eligible": eligible}
 
 calls = []
-def plan_fn(days, apply, refresh, strict):
+wg.prune_idle_artifacts = lambda *a, **k: []   # 안전핀: 이 블록은 실 워크트리를 발견·정리하지 않는다
+wg.AUTO_MAX_PER_RUN = 5          # 상한 동작 검증용(기본값 30 은 아래 별도 확인)
+def plan_fn(days, apply, refresh, strict, agent_days=None):
     calls.append(("plan", days, apply, refresh, strict))
     return [entry(1, 8), entry(2, 30), entry(3, 9, eligible=False), entry(4, 12), entry(5, 20), entry(6, 40), entry(7, 10)]
-def remove_fn(roots, days, volumes, strict):
+def remove_fn(roots, days, volumes, strict, agent_days=None):
     calls.append(("remove", [str(r) for r in roots], days, volumes, strict))
     return [{"id": Path(r).name, "root": str(r), "removed": Path(r).name != "w4", "freedMb": 1000,
              "reason": None if Path(r).name != "w4" else "더는 유휴가 아님",
@@ -122,5 +124,103 @@ assert not g["eligible"] and any("gitignore 된 로컬 파일" in r for r in g["
 g2 = wg.guard_report(wt, apply=False, strict=False)
 assert g2.get("ignoredLocal") and not any("gitignore" in r for r in g2["reasons"]), ("사람이 고를 땐 경고로만", g2)
 print("ok ignored")
+PY
+# ── 2026-11-30 디스크 압박: ① 산출물 정리(2일) ② agent-* 유휴 2일 ③ 한 번에 30개 ──
+PYTHONPATH="$HERE/../scripts" python3 - "$T" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+import marina_docker_gc as dgc
+import marina_worktree_gc as wg
+import marina_worktrees, marina_liveness
+
+T = Path(sys.argv[1])
+pol = dgc.load_policy()
+assert pol["worktree_artifact_days"] == 2 and pol["worktree_agent_days"] == 2, pol
+assert wg.AUTO_MAX_PER_RUN == 0, ("기본은 무제한(0)", wg.AUTO_MAX_PER_RUN)
+
+# prune_artifacts: 추적 안 된 산출물 폴더만, 깊이 4까지, .git·.superpowers 안 제외 — 격리된 임시 git 레포에서만
+repo = T / "prune"; repo.mkdir()
+def git(*a): subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
+git("init", "-q")
+(repo / "build").mkdir(); (repo / "build/keep.txt").write_text("tracked")   # 추적되는 build/ → 보존
+(repo / "src").mkdir(); (repo / "src/a.py").write_text("x")
+git("add", "-A"); git("commit", "-qm", "init")
+for rel in ["node_modules/x", ".next/c", "a/b/dist", "pkg/target/debug", ".gradle/g", ".turbo/t",
+            "a/b/c/d/target", ".superpowers/node_modules", "src/build"]:
+    (repo / rel).mkdir(parents=True); (repo / rel / "f").write_text("junk")
+(repo / "link_target").mkdir(); (repo / "dist").symlink_to(repo / "link_target")   # 심링크는 건드리지 않는다
+removed = sorted(wg.prune_artifacts(repo))
+assert removed == sorted(["node_modules", ".next", "a/b/dist", "pkg/target", ".gradle", ".turbo", "src/build"]), removed
+assert (repo / "build/keep.txt").exists() and (repo / "src/a.py").exists(), "추적 파일 보존"
+assert (repo / "a/b/c/d/target/f").exists(), "깊이 4 초과는 안 들어감"
+assert (repo / ".superpowers/node_modules/f").exists(), ".superpowers 안은 안 들어감"
+assert (repo / "dist").is_symlink() and (repo / "link_target/").exists(), "심링크 보존"
+assert not (repo / "node_modules").exists() and (repo / ".git").exists()
+
+# prune_idle_artifacts: 유휴(2일 기준) 로 판정된 것만 정리 — 판정 함수는 스텁
+seen = {}
+def fake_verdict(root, info, agents, live, days=None, now=None):
+    seen[Path(root).name] = days
+    return {"gcIdle": Path(root).name != "busy", "gcIdleDays": 3.0}
+marina_liveness.live_agent_cwds = lambda refresh=False: set()
+marina_worktrees.worktree_info = lambda root, refresh=False: {}
+wg.idle_verdict = fake_verdict
+wg.is_source_checkout = lambda root: False
+busy = T / "busy"; busy.mkdir(); (busy / "node_modules").mkdir()
+(repo / "node_modules").mkdir()
+out = wg.prune_idle_artifacts(2, roots=[repo, busy])
+assert seen == {"prune": 2, "busy": 2}, seen
+assert [(o["root"], o["dirs"]) for o in out] == [(str(repo), ["node_modules"])], out
+assert (busy / "node_modules").exists(), "유휴 아니면 안 지움"
+
+# gc_plan: agent-* 는 worktree_agent_days 로 판정(그보다 길게 잡지 않는다), 나머지는 days
+seen.clear()
+wg.guard_report = lambda root, apply=False, strict=False: {"eligible": True}
+wg.session_id = lambda root: Path(root).name
+wg.read_meta = lambda root: {}
+wg.project_label = lambda root: "p"
+roots = [T / "agent-ab12", T / "feature-x"]
+wg.gc_plan(7, roots=roots, agent_days=2)
+assert seen == {"agent-ab12": 2, "feature-x": 7}, seen
+seen.clear(); wg.gc_plan(1, roots=roots, agent_days=2)
+assert seen == {"agent-ab12": 1, "feature-x": 1}, ("agent 기준이 days 보다 길어지지 않는다", seen)
+seen.clear(); wg.gc_plan(7, roots=roots)
+assert seen == {"agent-ab12": 7, "feature-x": 7}, seen
+
+# auto_tick: 산출물 정리는 첫 실행(armed)에도 바로 돌고, 기록·로그에 남으며, 삭제 정책 인자에 agent_days 가 간다
+NOW = 1_789_700_000.0
+wg.AUTO_STATE_FILE.unlink()                                     # 격리된 MARINA_HOME 의 상태 파일 — 다시 '첫 실행'
+acalls = []
+def artifact_fn(days):
+    acalls.append(days)
+    return [{"root": "/wt/a", "dirs": ["node_modules", "build"]}, {"root": "/wt/b", "dirs": [".next"]}]
+plans = []
+def plan_fn(days, apply, refresh, strict, agent_days=None):
+    plans.append((days, apply, refresh, strict, agent_days)); return []
+r = wg.auto_tick(3900, now=NOW, primary=True, plan_fn=plan_fn, remove_fn=lambda *a, **k: [], artifact_fn=artifact_fn)
+assert r == "armed:0" and acalls == [2] and plans == [(7, False, True, True, 2)], (r, acalls, plans)
+st = json.loads(wg.AUTO_STATE_FILE.read_text())
+assert st["artifacts"]["roots"] == 2 and st["artifacts"]["dirs"] == 3, st
+assert "artifacts 3 dirs/2 worktrees" in dgc.LOG_FILE.read_text(), dgc.LOG_FILE.read_text()
+# 끄기: worktree_artifact_days=0 이면 안 돈다
+dgc.set_policy("worktree_artifact_days", 0)
+acalls.clear()
+wg.auto_tick(3900, now=NOW + 2 * 86400, primary=True, plan_fn=plan_fn, remove_fn=lambda *a, **k: [], artifact_fn=artifact_fn)
+assert acalls == [], acalls
+
+# 상한 0 = 무제한: 적격 전부를 지운다(숫자를 주면 그 값까지만)
+wg.AUTO_STATE_FILE.write_text(json.dumps({"armedAt": 1, "finishedAt": 1}))
+dgc.set_policy("worktree_artifact_days", 0)
+many = [{"root": f"/wt/m{i}", "id": f"m{i}", "gcIdleDays": 10 + i, "eligible": True} for i in range(40)]
+picked = []
+def rm_all(roots, days, volumes, strict, agent_days=None):
+    picked.append(len(roots)); return []
+assert wg.AUTO_MAX_PER_RUN == 0
+wg.auto_tick(3900, now=NOW + 10 * 86400, primary=True, plan_fn=lambda *a, **k: many, remove_fn=rm_all)
+assert picked == [40], picked
+wg.AUTO_MAX_PER_RUN = 7
+wg.auto_tick(3900, now=NOW + 20 * 86400, primary=True, plan_fn=lambda *a, **k: many, remove_fn=rm_all)
+assert picked == [40, 7], picked
+print("ok artifacts")
 PY
 echo "PASS test-worktree-gc-auto"

@@ -28,6 +28,7 @@ import json
 from datetime import datetime, timezone
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -365,8 +366,16 @@ def guard_report(root: Path, apply: bool = False, date: str | None = None, stric
 
 # ── 계획/실행 ────────────────────────────────────────────────────────────────
 
+def _days_for(root: Path, days: int, agent_days: int | None) -> int:
+    """agent-* (서브에이전트 isolation 워크트리) 는 agent_days 로 판정 — days 보다 길게 잡지 않는다."""
+    if agent_days and agent_days > 0 and Path(root).name.startswith("agent-"):
+        return min(days, int(agent_days))
+    return days
+
+
 def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: bool = False,
-            refresh: bool = False, can_root=None, strict: bool = False) -> list[dict[str, Any]]:
+            refresh: bool = False, can_root=None, strict: bool = False,
+            agent_days: int | None = None) -> list[dict[str, Any]]:
     """유휴 워크트리 목록(가드 포함). apply=True 면 가드 (a)(b) 를 실제로 적용(백업 브랜치 생성).
     삭제는 여기서 하지 않는다."""
     from marina_liveness import live_agent_cwds
@@ -383,7 +392,7 @@ def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: boo
         except Exception as exc:
             entries.append({"root": str(root), "id": session_id(root), "gcIdle": False, "error": str(exc)[-200:]})
             continue
-        verdict = idle_verdict(root, info, agents, live, days)
+        verdict = idle_verdict(root, info, agents, live, _days_for(root, days, agent_days))
         if not verdict["gcIdle"]:
             continue
         entry = {"root": str(root), "id": session_id(root), "alias": read_meta(root).get("alias", ""),
@@ -395,12 +404,14 @@ def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: boo
     return entries
 
 
-def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", strict: bool = False) -> list[dict[str, Any]]:
+def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", strict: bool = False,
+              agent_days: int | None = None) -> list[dict[str, Any]]:
     """대시보드 일괄 삭제 — 고른 root 마다 **지금** 다시 유휴인지 보고, 가드를 적용한 뒤 지운다.
     하나가 실패해도 나머지는 계속. 결과에 회수 용량(reclaim)을 싣는다."""
     from marina_lifecycle import remove_worktree
     results: list[dict[str, Any]] = []
-    plan = {e["root"]: e for e in gc_plan(days, roots=roots, apply=True, refresh=True, strict=strict)}
+    plan = {e["root"]: e for e in gc_plan(days, roots=roots, apply=True, refresh=True, strict=strict,
+                                          agent_days=agent_days)}
     for root in roots:
         entry = plan.get(str(root))
         item: dict[str, Any] = {"root": str(root), "id": session_id(root), "removed": False, "freedMb": 0}
@@ -433,10 +444,64 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
 # ── 자동 정리(데몬) ─────────────────────────────────────────────────────────────
 # 형(2026-09-17): "워크트리 남은 건 까먹을 것 같다 — 7일 사용 안 한 거 자동 gc". 판정·가드는 대시보드 일괄 정리와 같다
 # (세션·프로세스 0 + 커밋·파일 7일↑, 미push 커밋은 backup/ 브랜치로 보존, 진짜 미커밋 파일 있으면 제외).
-# 자동이라 다른 점 두 가지: ① 명명 볼륨은 캐시성만 지운다(개발 DB 보존) ② 한 번에 AUTO_MAX 개까지만 — 발견이 잘못돼
+# 자동이라 다른 점 두 가지: ① 명명 볼륨은 캐시성만 지운다(개발 DB 보존) ② 한 번에 AUTO_MAX 개까지만(기본 0=무제한, 형 2026-11-30) — 발견이 잘못돼
 # 멀쩡한 워크트리가 한꺼번에 유휴로 보이는 사고의 폭을 제한한다(남은 건 다음 주기에).
-AUTO_MAX_PER_RUN = int(_env("WORKTREE_AUTO_MAX", "5"))
+AUTO_MAX_PER_RUN = int(_env("WORKTREE_AUTO_MAX", "0"))      # 0 = 무제한(형 2026-11-30). 숫자를 주면 그 값까지만
 AUTO_STATE_FILE = MARINA_HOME / "worktree-gc-state.json"
+
+# ── 빌드 산출물 정리 ────────────────────────────────────────────────────────────
+# 형(2026-11-30): 디스크가 찼다(워크트리 수백 개). 2일 쉰 워크트리의 추적 안 된 산출물 폴더만 지운다 — 코드·커밋은 그대로고
+# 다시 빌드하면 돌아오니 첫 실행 '예고' 없이 바로 한다. 크기는 재지 않는다(du 가 너무 느리다).
+ARTIFACT_NAMES = frozenset({"node_modules", "build", ".next", "dist", ".gradle", "target", ".turbo"})
+ARTIFACT_MAX_DEPTH = 4
+
+
+def prune_artifacts(root: Path) -> list[str]:
+    """root 안(깊이 4까지, .git·.superpowers 안은 제외)의 git 에 추적되지 않는 산출물 폴더를 지우고 상대경로를 돌려준다."""
+    root = Path(root)
+    found: list[str] = []
+    for dirpath, dirnames, _ in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
+        if depth >= ARTIFACT_MAX_DEPTH:
+            dirnames[:] = []
+            continue
+        for d in list(dirnames):
+            if d in (".git", ".superpowers"):
+                dirnames.remove(d)
+            elif d in ARTIFACT_NAMES:
+                dirnames.remove(d)                     # 안으로 안 들어간다(지우거나, 추적 중이면 그대로)
+                full = os.path.join(dirpath, d)
+                if not os.path.islink(full):
+                    found.append(os.path.relpath(full, root))
+    removed: list[str] = []
+    for rel in found:
+        code, out = _git(root, "ls-files", "--", rel)
+        if code != 0 or out.strip():
+            continue                                   # 추적 중이거나 git 이 못 읽음 — 모르면 보존
+        shutil.rmtree(root / rel, ignore_errors=True)
+        removed.append(rel)
+    return removed
+
+
+def prune_idle_artifacts(days: int, roots: list[Path] | None = None, refresh: bool = True) -> list[dict[str, Any]]:
+    """idle_verdict(gc_plan 과 같은 신호)가 days 일 넘게 쉼으로 본 워크트리마다 prune_artifacts. [{root, dirs}] — 지운 게 있는 것만."""
+    from marina_liveness import live_agent_cwds
+    from marina_worktrees import worktree_info
+    live = live_agent_cwds(refresh)
+    out: list[dict[str, Any]] = []
+    for root in (roots if roots is not None else discover_all_roots(refresh)):
+        if is_source_checkout(root):
+            continue
+        try:
+            if not idle_verdict(root, worktree_info(root, refresh), None, live, days)["gcIdle"]:
+                continue
+            dirs = prune_artifacts(root)
+        except Exception:
+            continue                                   # 한 워크트리 실패가 나머지를 막지 않는다
+        if dirs:
+            out.append({"root": str(root), "dirs": dirs})
+    return out
 
 
 def _auto_state() -> dict[str, Any]:
@@ -448,9 +513,10 @@ def _auto_state() -> dict[str, Any]:
 
 
 def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
-              plan_fn=None, remove_fn=None) -> str:
+              plan_fn=None, remove_fn=None, artifact_fn=None) -> str:
     """데몬 루프 한 틱. 예외를 밖으로 안 낸다. 도커 GC 와 같은 정책 파일(worktree_auto_days, interval_hours)·같은 '기록된
-    데몬만' 규칙을 쓴다 — 격리 프리뷰가 실 워크트리를 지우면 안 된다. plan_fn/remove_fn 은 테스트 이음매."""
+    데몬만' 규칙을 쓴다 — 격리 프리뷰가 실 워크트리를 지우면 안 된다. plan_fn/remove_fn/artifact_fn 은 테스트 이음매.
+    산출물 정리(worktree_artifact_days)는 첫 실행 예고 없이 바로 하고, agent-* 는 worktree_agent_days 로 판정한다."""
     import marina_docker_gc as dgc
     now = time.time() if now is None else now
     try:
@@ -469,13 +535,26 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
             return "skipped:not-due"
         plan_fn = plan_fn or gc_plan
         remove_fn = remove_fn or gc_remove
-        eligible = [e for e in plan_fn(days, apply=False, refresh=True, strict=True) if e.get("eligible")]
+        agent_days = int(policy.get("worktree_agent_days") or 0) or None
+        artifact_days = int(policy.get("worktree_artifact_days") or 0)
+        artifacts: dict[str, Any] | None = None
+        if artifact_days > 0:
+            free0 = shutil.disk_usage(str(MARINA_HOME)).free
+            done = (artifact_fn or prune_idle_artifacts)(artifact_days)
+            freed_mb = max(0, shutil.disk_usage(str(MARINA_HOME)).free - free0) // (1024 * 1024)   # df 전후 차이(du 안 씀)
+            artifacts = {"days": artifact_days, "roots": len(done), "dirs": sum(len(d.get("dirs") or []) for d in done),
+                         "freedMb": int(freed_mb)}
+            if artifacts["dirs"]:
+                dgc._append_log(f"{datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec='seconds')} "
+                                f"worktree  artifacts {artifacts['dirs']} dirs/{artifacts['roots']} worktrees idle>{artifact_days}d  "
+                                f"freed ~{dgc.fmt_mb(artifacts['freedMb'])} (df)")
+        eligible = [e for e in plan_fn(days, apply=False, refresh=True, strict=True, agent_days=agent_days) if e.get("eligible")]
         eligible.sort(key=lambda e: -(e.get("gcIdleDays") or 0))       # 오래 쉰 것부터
-        picked = eligible[:max(0, AUTO_MAX_PER_RUN)]
+        picked = eligible[:AUTO_MAX_PER_RUN] if AUTO_MAX_PER_RUN > 0 else eligible
         when = datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec="seconds")
         if not prev.get("armedAt"):
             # 첫 실행은 **예고만**(코드리뷰): 켜자마자(배포 60초 뒤) 지우지 않고, 다음 주기에 지울 목록을 기록해 보여준다.
-            armed = {"armedAt": now, "finishedAt": now, "days": days, "removed": 0, "freedMb": 0, "eligible": len(eligible),
+            armed = {"armedAt": now, "finishedAt": now, "days": days, "removed": 0, "freedMb": 0, "eligible": len(eligible), "artifacts": artifacts,
                      "wouldRemove": [{"id": e.get("id"), "root": e.get("root"), "idleDays": e.get("gcIdleDays")} for e in picked]}
             try:
                 dgc._atomic_write_json(AUTO_STATE_FILE, armed)
@@ -484,11 +563,12 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
             dgc._append_log(f"{when} worktree  armed — 다음 주기부터 자동 삭제, 지금 기준 대상 {len(picked)}개 "
                             f"[{', '.join(str(e.get('id')) for e in picked) or '-'}]")
             return f"armed:{len(picked)}"
-        results = remove_fn([Path(e["root"]) for e in picked], days, volumes="cache", strict=True) if picked else []
+        results = remove_fn([Path(e["root"]) for e in picked], days, volumes="cache", strict=True,
+                            agent_days=agent_days) if picked else []
         removed = [r for r in results if r.get("removed")]
         freed = sum(int(r.get("freedMb") or 0) for r in removed)
         backups = [b for r in removed for b in (r.get("backups") or [])]
-        state = {"armedAt": prev.get("armedAt"), "finishedAt": now, "days": days, "eligible": len(eligible), "removed": len(removed),
+        state = {"armedAt": prev.get("armedAt"), "finishedAt": now, "days": days, "eligible": len(eligible), "removed": len(removed), "artifacts": artifacts,
                  "deferred": max(0, len(eligible) - len(picked)), "freedMb": freed,
                  "items": [{"id": r.get("id"), "root": r.get("root"), "removed": bool(r.get("removed")),
                             "freedMb": int(r.get("freedMb") or 0), "reason": r.get("reason"),
