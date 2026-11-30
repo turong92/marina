@@ -22,7 +22,7 @@ def entry(i, idle, eligible=True):
 
 calls = []
 wg.prune_idle_artifacts = lambda *a, **k: []   # 안전핀: 이 블록은 실 워크트리를 발견·정리하지 않는다
-wg.AUTO_MAX_PER_RUN = 5          # 상한 동작 검증용(기본값 30 은 아래 별도 확인)
+wg.AUTO_MAX_PER_RUN = 5          # 상한 동작 검증용(기본값 0=무제한은 아래 별도 확인)
 def plan_fn(days, apply, refresh, strict, agent_days=None):
     calls.append(("plan", days, apply, refresh, strict))
     return [entry(1, 8), entry(2, 30), entry(3, 9, eligible=False), entry(4, 12), entry(5, 20), entry(6, 40), entry(7, 10)]
@@ -204,13 +204,27 @@ assert out == [] and (repo / "node_modules").exists(), out
 # 실행 여부를 못 알아내면(예외) 건너뜀 — 모르면 보존
 def run_boom(r): raise RuntimeError("docker?")
 assert wg.prune_idle_artifacts(2, roots=[repo], running_fn=run_boom) == [] and (repo / "node_modules").exists()
-# 기본 판정(_compose_running): 보관된 compose ps 행에 State=running 이 있으면 True
-import marina_compose_svc, marina_cache
+# 기본 판정(_compose_running): docker ps 를 직접 물어 running 이 있으면 True, 0개면 False, **조회 실패는 예외**(=건너뜀)
+import marina_compose_svc, marina_cache, marina_runtime_target, subprocess
 marina_cache.compose_project_name_for = lambda root: "proj-x"
-marina_compose_svc.compose_ps = lambda root, name: [{"Service": "a", "State": "exited"}]
-assert wg._compose_running(repo) is False
-marina_compose_svc.compose_ps = lambda root, name: [{"Service": "a", "State": "exited"}, {"Service": "b", "State": "running"}]
+marina_runtime_target.docker_env_for_root = lambda root: {}
+asked = []
+def ps_ok(out):
+    def f(argv, cwd, env, timeout): asked.append(argv); return out
+    return f
+marina_compose_svc._ps_exec = ps_ok("exited\nexited\n")
+assert wg._compose_running(repo) is False and any("label=com.docker.compose.project=proj-x" in " ".join(a) for a in asked), asked
+marina_compose_svc._ps_exec = ps_ok("exited\nrunning\n")
 assert wg._compose_running(repo) is True
+def ps_fail(argv, cwd, env, timeout): raise subprocess.CalledProcessError(1, argv)
+marina_compose_svc._ps_exec = ps_fail
+try:
+    wg._compose_running(repo); raise SystemExit("조회 실패가 '안 돈다'로 읽힘")
+except subprocess.CalledProcessError:
+    pass
+# 조회 실패 → 산출물 정리가 그 워크트리를 건너뛴다(기본 running_fn)
+(repo / "node_modules").mkdir(exist_ok=True)
+assert wg.prune_idle_artifacts(2, roots=[repo]) == [] and (repo / "node_modules").exists(), "docker 실패 시 보존"
 marina_cache.compose_project_name_for = lambda root: ""        # compose 프로젝트 아님 → 안 떠 있음
 assert wg._compose_running(repo) is False
 

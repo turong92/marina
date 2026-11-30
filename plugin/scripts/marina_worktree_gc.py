@@ -448,7 +448,7 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
 # 형(2026-09-17): "워크트리 남은 건 까먹을 것 같다 — 7일 사용 안 한 거 자동 gc". 판정·가드는 대시보드 일괄 정리와 같다
 # (세션·프로세스 0 + 커밋·파일 7일↑, 미push 커밋은 backup/ 브랜치로 보존, 진짜 미커밋 파일 있으면 제외).
 # 자동이라 다른 점 두 가지: ① 명명 볼륨은 캐시성만 지운다(개발 DB 보존) ② 한 번에 AUTO_MAX 개까지만(기본 0=무제한, 형 2026-11-30) — 발견이 잘못돼
-# 멀쩡한 워크트리가 한꺼번에 유휴로 보이는 사고의 폭을 제한한다(남은 건 다음 주기에).
+# 멀쩡한 워크트리가 한꺼번에 유휴로 보이는 사고의 폭을 제한할 수 있다(기본은 무제한 — 가드(미push 백업·미커밋 제외)가 안전망, 상한은 환경변수로 켠다).
 AUTO_MAX_PER_RUN = int(_env("WORKTREE_AUTO_MAX", "0"))      # 0 = 무제한(형 2026-11-30). 숫자를 주면 그 값까지만
 AUTO_STATE_FILE = MARINA_HOME / "worktree-gc-state.json"
 
@@ -495,13 +495,21 @@ def prune_artifacts(root: Path) -> list[str]:
 
 
 def _compose_running(root: Path) -> bool:
-    """이 워크트리 compose 프로젝트에 떠 있는(State=running) 컨테이너가 있나 — 대시보드와 같은 compose_ps. compose 프로젝트가 아니면 False."""
+    """이 워크트리 compose 프로젝트에 떠 있는 컨테이너가 있나. compose 프로젝트가 아니면 False.
+    compose_ps 는 실패해도 []("안 돈다")를 줘서 못 쓴다 — 같은 런타임 타깃으로 docker ps 를 직접 묻고, **조회 실패는 예외로
+    올린다**(호출부가 건너뜀 = 모르면 보존)."""
     from marina_cache import compose_project_name_for
-    from marina_compose_svc import compose_ps
+    from marina_compose_svc import _docker_cmd, _ps_exec, _PS_TIMEOUT_S
+    from marina_runtime_target import docker_env_for_root
+    from marina_ssh_mux import mux_env
     name = compose_project_name_for(root)
     if not name:
         return False
-    return any(isinstance(r, dict) and str(r.get("State") or "").lower() == "running" for r in compose_ps(root, name))
+    delta = docker_env_for_root(root)
+    env = mux_env({**os.environ, **delta}) if (delta or {}).get("DOCKER_HOST") else None
+    out = _ps_exec(_docker_cmd("ps", "--filter", f"label=com.docker.compose.project={name}",
+                               "--filter", "status=running", "--format", "{{.State}}"), None, env, _PS_TIMEOUT_S)
+    return any(line.strip().lower() == "running" for line in out.splitlines())
 
 
 def prune_idle_artifacts(days: int, roots: list[Path] | None = None, refresh: bool = True,
