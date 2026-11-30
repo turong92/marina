@@ -367,8 +367,11 @@ def guard_report(root: Path, apply: bool = False, date: str | None = None, stric
 # ── 계획/실행 ────────────────────────────────────────────────────────────────
 
 def _days_for(root: Path, days: int, agent_days: int | None) -> int:
-    """agent-* (서브에이전트 isolation 워크트리) 는 agent_days 로 판정 — days 보다 길게 잡지 않는다."""
-    if agent_days and agent_days > 0 and Path(root).name.startswith("agent-"):
+    """Claude Code 서브에이전트 isolation 워크트리(.claude/worktrees/agent-<hex 8+>)는 agent_days 로 판정 — days 보다 길게 잡지 않는다.
+    사람이 이름 붙인 agent-foo 는 해당 없음."""
+    p = Path(root)
+    if (agent_days and agent_days > 0 and re.fullmatch(r"agent-[0-9a-f]{8,}", p.name)
+            and p.parent.name == "worktrees" and p.parent.parent.name == ".claude"):
         return min(days, int(agent_days))
     return days
 
@@ -457,7 +460,8 @@ ARTIFACT_MAX_DEPTH = 4
 
 
 def prune_artifacts(root: Path) -> list[str]:
-    """root 안(깊이 4까지, .git·.superpowers 안은 제외)의 git 에 추적되지 않는 산출물 폴더를 지우고 상대경로를 돌려준다."""
+    """root 안(깊이 4까지)의 **gitignore 된** 산출물 폴더를 지우고 상대경로를 돌려준다. .git·.superpowers·.claude/worktrees 와
+    .git 을 가진 하위 디렉터리(중첩 레포·워크트리) 안은 들어가지 않는다 — 그쪽은 이번엔 건드리지 않는다."""
     root = Path(root)
     found: list[str] = []
     for dirpath, dirnames, _ in os.walk(root):
@@ -467,25 +471,44 @@ def prune_artifacts(root: Path) -> list[str]:
             dirnames[:] = []
             continue
         for d in list(dirnames):
-            if d in (".git", ".superpowers"):
+            full = os.path.join(dirpath, d)
+            if d in (".git", ".superpowers") or os.path.lexists(os.path.join(full, ".git")) \
+                    or (d == "worktrees" and os.path.basename(dirpath) == ".claude"):
                 dirnames.remove(d)
             elif d in ARTIFACT_NAMES:
-                dirnames.remove(d)                     # 안으로 안 들어간다(지우거나, 추적 중이면 그대로)
-                full = os.path.join(dirpath, d)
+                dirnames.remove(d)                     # 안으로 안 들어간다(지우거나, 그대로 두거나)
                 if not os.path.islink(full):
                     found.append(os.path.relpath(full, root))
     removed: list[str] = []
     for rel in found:
-        code, out = _git(root, "ls-files", "--", rel)
-        if code != 0 or out.strip():
-            continue                                   # 추적 중이거나 git 이 못 읽음 — 모르면 보존
+        # ignore 됨 + 추적 파일 0 + ignore 안 된 untracked 파일 0 일 때만 — 새 소스 폴더(build/ 등)를 산출물로 오인하지 않는다
+        if _git(root, "check-ignore", "-q", "--", rel)[0] != 0:
+            continue
+        code, tracked = _git(root, "ls-files", "--", rel)
+        code2, loose = _git(root, "ls-files", "--others", "--exclude-standard", "--", rel)
+        if code != 0 or code2 != 0 or tracked.strip() or loose.strip():
+            continue                                   # 모르면 보존
         shutil.rmtree(root / rel, ignore_errors=True)
-        removed.append(rel)
+        if not (root / rel).exists():                  # 못 지운 건 지운 걸로 세지 않는다
+            removed.append(rel)
     return removed
 
 
-def prune_idle_artifacts(days: int, roots: list[Path] | None = None, refresh: bool = True) -> list[dict[str, Any]]:
-    """idle_verdict(gc_plan 과 같은 신호)가 days 일 넘게 쉼으로 본 워크트리마다 prune_artifacts. [{root, dirs}] — 지운 게 있는 것만."""
+def _compose_running(root: Path) -> bool:
+    """이 워크트리 compose 프로젝트에 떠 있는(State=running) 컨테이너가 있나 — 대시보드와 같은 compose_ps. compose 프로젝트가 아니면 False."""
+    from marina_cache import compose_project_name_for
+    from marina_compose_svc import compose_ps
+    name = compose_project_name_for(root)
+    if not name:
+        return False
+    return any(isinstance(r, dict) and str(r.get("State") or "").lower() == "running" for r in compose_ps(root, name))
+
+
+def prune_idle_artifacts(days: int, roots: list[Path] | None = None, refresh: bool = True,
+                         running_fn=None) -> list[dict[str, Any]]:
+    """idle_verdict(gc_plan 과 같은 신호)가 days 일 넘게 쉼으로 본 워크트리마다 prune_artifacts. [{root, dirs}] — 지운 게 있는 것만.
+    compose 서비스가 떠 있거나(바인드 마운트된 node_modules 보호) 떠 있는지 못 알아내면 건너뛴다. running_fn 은 테스트 이음매."""
+    running_fn = running_fn or _compose_running
     from marina_liveness import live_agent_cwds
     from marina_worktrees import worktree_info
     live = live_agent_cwds(refresh)
@@ -495,6 +518,8 @@ def prune_idle_artifacts(days: int, roots: list[Path] | None = None, refresh: bo
             continue
         try:
             if not idle_verdict(root, worktree_info(root, refresh), None, live, days)["gcIdle"]:
+                continue
+            if running_fn(root):
                 continue
             dirs = prune_artifacts(root)
         except Exception:
@@ -539,15 +564,18 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
         artifact_days = int(policy.get("worktree_artifact_days") or 0)
         artifacts: dict[str, Any] | None = None
         if artifact_days > 0:
-            free0 = shutil.disk_usage(str(MARINA_HOME)).free
-            done = (artifact_fn or prune_idle_artifacts)(artifact_days)
-            freed_mb = max(0, shutil.disk_usage(str(MARINA_HOME)).free - free0) // (1024 * 1024)   # df 전후 차이(du 안 씀)
-            artifacts = {"days": artifact_days, "roots": len(done), "dirs": sum(len(d.get("dirs") or []) for d in done),
-                         "freedMb": int(freed_mb)}
-            if artifacts["dirs"]:
-                dgc._append_log(f"{datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec='seconds')} "
-                                f"worktree  artifacts {artifacts['dirs']} dirs/{artifacts['roots']} worktrees idle>{artifact_days}d  "
-                                f"freed ~{dgc.fmt_mb(artifacts['freedMb'])} (df)")
+            stamp = datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec="seconds")
+            try:                                       # 산출물 정리가 터져도 아래 워크트리 삭제는 계속 돈다
+                free0 = shutil.disk_usage(str(MARINA_HOME)).free
+                done = (artifact_fn or prune_idle_artifacts)(artifact_days)
+                freed_mb = max(0, shutil.disk_usage(str(MARINA_HOME)).free - free0) // (1024 * 1024)   # df 전후 차이(du 안 씀)
+                artifacts = {"days": artifact_days, "roots": len(done), "dirs": sum(len(d.get("dirs") or []) for d in done),
+                             "freedMb": int(freed_mb)}
+                if artifacts["dirs"]:
+                    dgc._append_log(f"{stamp} worktree  artifacts {artifacts['dirs']} dirs/{artifacts['roots']} worktrees "
+                                    f"idle>{artifact_days}d  freed ~{dgc.fmt_mb(artifacts['freedMb'])} (df)")
+            except Exception as exc:
+                dgc._append_log(f"{stamp} worktree  artifacts FAILED {exc}")
         eligible = [e for e in plan_fn(days, apply=False, refresh=True, strict=True, agent_days=agent_days) if e.get("eligible")]
         eligible.sort(key=lambda e: -(e.get("gcIdleDays") or 0))       # 오래 쉰 것부터
         picked = eligible[:AUTO_MAX_PER_RUN] if AUTO_MAX_PER_RUN > 0 else eligible

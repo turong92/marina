@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 유휴 워크트리 자동 정리(데몬) — 형(2026-09-17): "워크트리 남은 건 까먹을 것 같다, 7일 사용 안 한 거 자동 gc".
 # 판정·가드는 대시보드 일괄 정리(gc_plan/gc_remove)와 같고, 자동이라 ① 캐시성 볼륨만 지우고(개발 DB 보존)
-# ② 한 번에 5개까지(발견 오류 시 피해 한정) ③ 기록된 데몬만·정책 주기대로 돈다.
+# ② 한 번에 N개까지(WORKTREE_AUTO_MAX, 기본 0=무제한 — 이 테스트는 5로 고정해 상한 동작만 본다) ③ 기록된 데몬만·정책 주기대로 돈다.
 set -euo pipefail
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/harness.sh"   # 실 ~/.marina 격리
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -125,7 +125,7 @@ g2 = wg.guard_report(wt, apply=False, strict=False)
 assert g2.get("ignoredLocal") and not any("gitignore" in r for r in g2["reasons"]), ("사람이 고를 땐 경고로만", g2)
 print("ok ignored")
 PY
-# ── 2026-11-30 디스크 압박: ① 산출물 정리(2일) ② agent-* 유휴 2일 ③ 한 번에 30개 ──
+# ── 2026-11-30 디스크 압박: ① 산출물 정리(2일) ② agent-* 유휴 2일 ③ 한 번에 무제한(기본 0) ──
 PYTHONPATH="$HERE/../scripts" python3 - "$T" <<'PY'
 import json, subprocess, sys
 from pathlib import Path
@@ -138,20 +138,45 @@ pol = dgc.load_policy()
 assert pol["worktree_artifact_days"] == 2 and pol["worktree_agent_days"] == 2, pol
 assert wg.AUTO_MAX_PER_RUN == 0, ("기본은 무제한(0)", wg.AUTO_MAX_PER_RUN)
 
-# prune_artifacts: 추적 안 된 산출물 폴더만, 깊이 4까지, .git·.superpowers 안 제외 — 격리된 임시 git 레포에서만
+# prune_artifacts: gitignore 된 산출물 폴더만, 깊이 4까지, .git·.superpowers·중첩 레포 안 제외 — 격리된 임시 git 레포에서만
 repo = T / "prune"; repo.mkdir()
 def git(*a): subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
 git("init", "-q")
+(repo / ".gitignore").write_text("node_modules/\n.next/\ndist/\ntarget/\n.gradle/\n.turbo/\n")   # build/ 는 일부러 ignore 에 없음
 (repo / "build").mkdir(); (repo / "build/keep.txt").write_text("tracked")   # 추적되는 build/ → 보존
 (repo / "src").mkdir(); (repo / "src/a.py").write_text("x")
 git("add", "-A"); git("commit", "-qm", "init")
 for rel in ["node_modules/x", ".next/c", "a/b/dist", "pkg/target/debug", ".gradle/g", ".turbo/t",
             "a/b/c/d/target", ".superpowers/node_modules", "src/build"]:
     (repo / rel).mkdir(parents=True); (repo / rel / "f").write_text("junk")
+# C2: 중첩 레포(.git 폴더)·워크트리(.git 파일)·.claude/worktrees 아래는 안 내려간다
+(repo / "nested/node_modules").mkdir(parents=True); (repo / "nested/node_modules/f").write_text("n")
+subprocess.run(["git", "-C", str(repo / "nested"), "init", "-q"], check=True, capture_output=True)
+(repo / "wtlike/node_modules").mkdir(parents=True); (repo / "wtlike/node_modules/f").write_text("w")
+(repo / "wtlike/.git").write_text("gitdir: /nonexistent\n")
+(repo / ".claude/worktrees/other/node_modules").mkdir(parents=True); (repo / ".claude/worktrees/other/node_modules/f").write_text("o")
 (repo / "link_target").mkdir(); (repo / "dist").symlink_to(repo / "link_target")   # 심링크는 건드리지 않는다
 removed = sorted(wg.prune_artifacts(repo))
-assert removed == sorted(["node_modules", ".next", "a/b/dist", "pkg/target", ".gradle", ".turbo", "src/build"]), removed
+# C1: src/build 는 추적도 ignore 도 아닌 새 소스 폴더 — 지우면 안 된다
+assert removed == sorted(["node_modules", ".next", "a/b/dist", "pkg/target", ".gradle", ".turbo"]), removed
+assert (repo / "src/build/f").exists(), "ignore 안 된 untracked 폴더는 보존"
+for keep in ["nested/node_modules/f", "wtlike/node_modules/f", ".claude/worktrees/other/node_modules/f"]:
+    assert (repo / keep).exists(), ("중첩 레포·워크트리 안은 안 건드림", keep)
 assert (repo / "build/keep.txt").exists() and (repo / "src/a.py").exists(), "추적 파일 보존"
+# ignore 된 폴더라도 안에 ignore 안 된 untracked 파일이 있으면 보존(! 부정 패턴)
+(repo / ".gitignore").write_text("node_modules/*\n!node_modules/keepme\n")
+(repo / "node_modules/keepme").mkdir(parents=True); (repo / "node_modules/keepme/f").write_text("k")
+(repo / "node_modules/junk").mkdir(); (repo / "node_modules/junk/f").write_text("j")
+assert "node_modules" not in wg.prune_artifacts(repo) and (repo / "node_modules/keepme/f").exists(), "안에 소중한 untracked"
+import shutil as _sh; _sh.rmtree(repo / "node_modules")
+# M2: 지워지지 않은 건 지운 걸로 안 센다
+(repo / ".gitignore").write_text("node_modules/\n")
+(repo / "node_modules").mkdir(); (repo / "node_modules/f").write_text("x")
+_real_rmtree = wg.shutil.rmtree
+wg.shutil.rmtree = lambda *a, **k: None
+assert wg.prune_artifacts(repo) == [], "rmtree 후에도 남으면 지운 것으로 세지 않는다"
+wg.shutil.rmtree = _real_rmtree
+assert wg.prune_artifacts(repo) == ["node_modules"]
 assert (repo / "a/b/c/d/target/f").exists(), "깊이 4 초과는 안 들어감"
 assert (repo / ".superpowers/node_modules/f").exists(), ".superpowers 안은 안 들어감"
 assert (repo / "dist").is_symlink() and (repo / "link_target/").exists(), "심링크 보존"
@@ -168,10 +193,26 @@ wg.idle_verdict = fake_verdict
 wg.is_source_checkout = lambda root: False
 busy = T / "busy"; busy.mkdir(); (busy / "node_modules").mkdir()
 (repo / "node_modules").mkdir()
-out = wg.prune_idle_artifacts(2, roots=[repo, busy])
+out = wg.prune_idle_artifacts(2, roots=[repo, busy], running_fn=lambda r: False)
 assert seen == {"prune": 2, "busy": 2}, seen
 assert [(o["root"], o["dirs"]) for o in out] == [(str(repo), ["node_modules"])], out
 assert (busy / "node_modules").exists(), "유휴 아니면 안 지움"
+# I1: compose 서비스가 떠 있는 워크트리는 건너뜀(바인드 마운트된 node_modules 를 지우면 안 된다)
+(repo / "node_modules").mkdir(exist_ok=True)
+out = wg.prune_idle_artifacts(2, roots=[repo], running_fn=lambda r: True)
+assert out == [] and (repo / "node_modules").exists(), out
+# 실행 여부를 못 알아내면(예외) 건너뜀 — 모르면 보존
+def run_boom(r): raise RuntimeError("docker?")
+assert wg.prune_idle_artifacts(2, roots=[repo], running_fn=run_boom) == [] and (repo / "node_modules").exists()
+# 기본 판정(_compose_running): 보관된 compose ps 행에 State=running 이 있으면 True
+import marina_compose_svc, marina_cache
+marina_cache.compose_project_name_for = lambda root: "proj-x"
+marina_compose_svc.compose_ps = lambda root, name: [{"Service": "a", "State": "exited"}]
+assert wg._compose_running(repo) is False
+marina_compose_svc.compose_ps = lambda root, name: [{"Service": "a", "State": "exited"}, {"Service": "b", "State": "running"}]
+assert wg._compose_running(repo) is True
+marina_cache.compose_project_name_for = lambda root: ""        # compose 프로젝트 아님 → 안 떠 있음
+assert wg._compose_running(repo) is False
 
 # gc_plan: agent-* 는 worktree_agent_days 로 판정(그보다 길게 잡지 않는다), 나머지는 days
 seen.clear()
@@ -179,13 +220,18 @@ wg.guard_report = lambda root, apply=False, strict=False: {"eligible": True}
 wg.session_id = lambda root: Path(root).name
 wg.read_meta = lambda root: {}
 wg.project_label = lambda root: "p"
-roots = [T / "agent-ab12", T / "feature-x"]
+WT = T / ".claude" / "worktrees"
+roots = [WT / "agent-ab12cd34ef", WT / "feature-x"]
 wg.gc_plan(7, roots=roots, agent_days=2)
-assert seen == {"agent-ab12": 2, "feature-x": 7}, seen
+assert seen == {"agent-ab12cd34ef": 2, "feature-x": 7}, seen
 seen.clear(); wg.gc_plan(1, roots=roots, agent_days=2)
-assert seen == {"agent-ab12": 1, "feature-x": 1}, ("agent 기준이 days 보다 길어지지 않는다", seen)
+assert seen == {"agent-ab12cd34ef": 1, "feature-x": 1}, ("agent 기준이 days 보다 길어지지 않는다", seen)
 seen.clear(); wg.gc_plan(7, roots=roots)
-assert seen == {"agent-ab12": 7, "feature-x": 7}, seen
+assert seen == {"agent-ab12cd34ef": 7, "feature-x": 7}, seen
+# I2: 사람이 만든 agent-foo·짧은 16진·.claude/worktrees 밖의 agent-<hex> 는 agent 가 아니다
+seen.clear()
+wg.gc_plan(7, roots=[WT / "agent-foo", WT / "agent-ab12", WT / "agent-ab12cd34-x", T / "agent-ab12cd34ef"], agent_days=2)
+assert seen == {"agent-foo": 7, "agent-ab12": 7, "agent-ab12cd34-x": 7, "agent-ab12cd34ef": 7}, seen
 
 # auto_tick: 산출물 정리는 첫 실행(armed)에도 바로 돌고, 기록·로그에 남으며, 삭제 정책 인자에 agent_days 가 간다
 NOW = 1_789_700_000.0
@@ -207,6 +253,14 @@ dgc.set_policy("worktree_artifact_days", 0)
 acalls.clear()
 wg.auto_tick(3900, now=NOW + 2 * 86400, primary=True, plan_fn=plan_fn, remove_fn=lambda *a, **k: [], artifact_fn=artifact_fn)
 assert acalls == [], acalls
+
+# M1: 산출물 정리가 터져도 워크트리 삭제는 계속 돈다(로그에 실패만 남김)
+dgc.set_policy("worktree_artifact_days", 2)
+def art_boom(days): raise RuntimeError("disk gone")
+plans.clear()
+r = wg.auto_tick(3900, now=NOW + 5 * 86400, primary=True, plan_fn=plan_fn, remove_fn=lambda *a, **k: [], artifact_fn=art_boom)
+assert r.startswith("ran:") and plans, (r, plans)
+assert "worktree  artifacts FAILED disk gone" in dgc.LOG_FILE.read_text(), dgc.LOG_FILE.read_text()
 
 # 상한 0 = 무제한: 적격 전부를 지운다(숫자를 주면 그 값까지만)
 wg.AUTO_STATE_FILE.write_text(json.dumps({"armedAt": 1, "finishedAt": 1}))
