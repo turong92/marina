@@ -73,6 +73,17 @@ subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf '✽ Forming… (7s · thinking)\\n← discord · u: 안녕\\n────\\n❯ \\n────\\n'; exec cat -v"], check=True)
 time.sleep(0.5)
 check(mb._pane_busy(rec["tmux"]) == (True, True), "알림 줄은 건너뛰고 표시 줄을 본다")
+# (실사용 11-30 웨딩) 답 끝난 뒤 자동 압축이 돌면 '작업 중 · 지난 지시'로 보여 형이 '답변 중?'이라 했다 — 압축 중으로 따로 보인다
+subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
+subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
+                       "printf '✽ Compacting conversation… (3m 47s · ↓ 5.1k tokens)\\n  ⎿  Tip: x\\n────\\n❯ \\n────\\n'; exec cat -v"], check=True)
+time.sleep(0.5)
+cp = next(s for s in mb.snapshot()["sessions"] if s["ref"] == "proj/feat/a")
+check(cp["busy"] and cp["emoji"] == "🗜" and cp["doing"] == "대화 압축 중" and not cp["ask"], f"압축 중 표시: {cp}")
+subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
+subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
+                       "printf '✽ Forming… (7s · thinking)\\n← discord · u: 안녕\\n────\\n❯ \\n────\\n'; exec cat -v"], check=True)
+time.sleep(0.5)
 check(snap["anyBusy"] is True, "작업 중 세션 있음")
 n = len(log()); mb.dashboard_tick(st)
 patches = [x for x in log()[n:] if x["m"] == "PATCH" and x["p"] == f"/channels/{st['channelId']}/messages/{st['messageId']}"]

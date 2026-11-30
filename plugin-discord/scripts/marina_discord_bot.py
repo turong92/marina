@@ -239,19 +239,24 @@ def _usage() -> list[dict[str, Any]]:
 _SPINNER = re.compile(r"^\S\s+\S.*…\s*\((?:\d|esc to interrupt)")
 
 
-def _pane_busy(name: str) -> tuple[bool, bool]:
-    """(켜짐, 작업 중). 작업 중 = 입력창(❯) 바로 위에 돌아가는 표시 줄('✢ Schlepping… (5m 41s · …)')이 있음.
-    화면 전체를 찾으면 대화 내용에 같은 글자가 있을 때 틀린다 — 입력창 바로 위 블록만 본다(실측)."""
-    if not ms.tmux_alive(name):
-        return False, False
+def _status_line(name: str) -> str:
+    """입력창(❯) 바로 위의 표시 줄('✢ Schlepping… (5m 41s · …)'). 화면 전체를 찾으면 대화 내용에 같은 글자가 있을 때 틀린다 —
+    입력창 바로 위 블록만 본다(실측). 도는 표시 줄이 아니면 ''."""
     lines = (ms._tmux("capture-pane", "-p", "-t", name).stdout or "").rstrip().splitlines()
     box = max((i for i, l in enumerate(lines) if l.startswith("❯")), default=-1)
     # 입력창 위로 올라가며 빈 줄·구분선·들여쓴 줄(⎿ 팁·할 일 목록 등, 길이 무관)을 건너뛴 첫 줄이 표시 줄이다(리뷰 M1)
     for line in reversed(lines[:max(box, 0)]):
         if not line.strip() or line.lstrip().startswith(("─", "←")) or line[:1].isspace():
             continue                          # '← discord · …' = 막 받은 메시지 알림 줄(실사용: 이걸 표시 줄로 봐서 일하는 세션을 쉰다고 봄)
-        return True, bool(_SPINNER.search(line))
-    return True, False
+        return line if _SPINNER.search(line) else ""
+    return ""
+
+
+def _pane_busy(name: str) -> tuple[bool, bool]:
+    """(켜짐, 작업 중). 작업 중 = 입력창 바로 위에 돌아가는 표시 줄이 있음(`_status_line`)."""
+    if not ms.tmux_alive(name):
+        return False, False
+    return True, bool(_status_line(name))
 
 
 def _room_busy(rec: dict[str, Any]) -> tuple[bool, bool]:
@@ -595,6 +600,9 @@ def snapshot(full: bool = True) -> dict[str, Any]:
                      "permission": alive and full and _pane_permission(str(rec.get("tmux") or "")),
                      "account": _row_account(rec, alive), "codex": ms.is_codex(rec),
                      **(_turn_info(act, sdir) if busy and full else {})})
+        # (실사용 11-30) 답을 다 한 뒤 자동 압축이 돌면 지난 지시가 붙은 '작업 중'으로 보여 '아직 답변 중?'으로 읽혔다
+        if busy and full and not ms.is_codex(rec) and "Compacting conversation" in _status_line(str(rec.get("tmux") or "")):
+            rows[-1].update(emoji="🗜", ask="", doing="대화 압축 중")
     if not full:
         # 뒤에서 도는 일(셸·팀 에이전트)도 '바쁨'으로 쳐서 #상태를 30초마다 — 끝나면 바로 보이게(입력 중 표시는 busy·도는 에이전트만)
         return {"sessions": rows, "anyBusy": any(r["busy"] or r["bg"] for r in rows)}
