@@ -2,6 +2,7 @@
 // 판단은 전부 파이썬(marina_discord_bot.py interrupt)에 맡긴다. 마리나 데몬이 띄우고, 데몬이 죽으면 따라 끝난다.
 import { ActionRowBuilder, ChannelType, Client, Events, GatewayIntentBits, MessageFlags, ModalBuilder, Partials, TextInputBuilder, TextInputStyle } from "discord.js";
 import { execFile } from "node:child_process";
+import { startMentionBots } from "./mention.ts";
 
 const guild = process.env.MARINA_GUILD ?? "";
 const py = process.env.MARINA_PY ?? "python3";
@@ -10,6 +11,7 @@ const parent = Number(process.env.MARINA_PARENT_PID ?? 0);
 // 파이썬은 토큰을 설정 파일에서 직접 읽는다 — 자식에게 토큰 env 를 물려주지 않는다
 const childEnv = { ...process.env };
 delete childEnv.DISCORD_BOT_TOKEN;
+delete childEnv.MARINA_MENTION_TOKENS;
 
 const client = new Client({
   // GuildMessages: 꺼진 방에 온 글을 알아채려고(특권 인텐트 아님). 글 내용은 안 읽는다 — MessageContent 는 선언하지 않는다
@@ -237,3 +239,8 @@ if (parent > 0) {
   }, 10000);
 }
 client.login(process.env.DISCORD_BOT_TOKEN);
+// 멘션 봇(@클로드·@코덱스·@제미나이) — 토큰이 있을 때만(데몬이 넘긴다). 판단은 marina_mention.py
+if (process.env.MARINA_MENTION_TOKENS) {
+  startMentionBots(process.env.MARINA_MENTION_TOKENS, guild, py,
+    script.replace(/marina_discord_bot\.py$/, "marina_mention.py"), childEnv);
+}

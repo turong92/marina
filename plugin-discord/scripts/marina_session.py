@@ -2084,6 +2084,9 @@ def take_git_sync_note(sd: Path) -> str:
 
 def hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
     """사람의 입력이면 쉬는 동안 한 일(git 맞춤)을 추가 컨텍스트 한 줄로 알린다. 나머지는 _hook_prompt."""
+    blocked = _mention_gate(payload)
+    if blocked:
+        return blocked
     out = _hook_prompt(payload)
     if is_keep_prompt(str(payload.get("prompt") or "")):
         return out
@@ -2094,6 +2097,17 @@ def hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
     hso = (out or {}).get("hookSpecificOutput") or {"hookEventName": "UserPromptSubmit"}
     hso["additionalContext"] = note + ("\n" + hso["additionalContext"] if hso.get("additionalContext") else "")
     return {"hookSpecificOutput": hso}
+
+
+def _mention_gate(payload: dict[str, Any]) -> "dict[str, Any] | None":
+    """멘션 봇(@클로드·@코덱스·@제미나이)을 맨 앞에 부른 Discord 글은 방이 받지 않는다 — 그 봇이 답한다(형 2026-12-03).
+    채팅·비서 방도 같다(그 방에선 봇이 디스크를 못 보게 돌린다)."""
+    s = _session_from_env()
+    if not s:
+        return None
+    import marina_mention
+    why = marina_mention.gate(str(payload.get("prompt") or ""))
+    return {"decision": "block", "reason": why} if why else None
 
 
 def _hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":

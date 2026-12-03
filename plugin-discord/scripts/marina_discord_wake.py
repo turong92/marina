@@ -200,6 +200,20 @@ def _spawn_settle(channel: str, started: float) -> None:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def _calls_mention_bot(cfg: dict[str, Any], channel: str, message: str) -> bool:
+    """이 글이 (떠 있는) 멘션 봇을 불렀나. 듣는 봇이 없으면 거짓 — 그때는 방이 받는다."""
+    if not message.isdigit():
+        return False
+    import marina_mention
+    if not marina_mention.listening():
+        return False
+    try:
+        body = str((ms.Discord(ms.read_token(cfg))._req("GET", f"/channels/{channel}/messages/{message}") or {}).get("content") or "")
+    except ms.SessionError:
+        return False
+    return bool(marina_mention.leading(body))           # 맨 앞 멘션만 봇 몫, 가운데 멘션은 방이 받는다
+
+
 def wake(channel: str, user: str = "", message: str = "", thread: str = "", since: "float | None" = None) -> str:
     """꺼진 방에 글이 왔다(또는 훑기·내린 뒤 확인). 방마다 한 번에 하나만(잠금)."""
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
@@ -216,6 +230,8 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
     allow = allow_list(rec)
     if allow is None or (user and allow and str(user) not in allow):
         return "ignored:not-allowed"
+    if _calls_mention_bot(cfg, str(thread or channel), str(message or "")):
+        return "ignored:mention-bot"         # 멘션 봇이 스레드에 답한다 — 방을 깨우지 않는다(리뷰 I2)
     name = str(rec.get("tmux") or "")
     if ms.tmux_alive(name):
         if ms.is_codex(rec):                 # 코덱스 방엔 채널 플러그인이 없다 — 입력창에 직접 넣는다

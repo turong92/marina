@@ -4248,6 +4248,13 @@ def bot_command(cfg: dict[str, Any]) -> dict[str, Any] | None:
     env.update(PATH=f"{Path(bun).parent}:/usr/bin:/bin", DISCORD_BOT_TOKEN=ms.read_token(cfg),
                MARINA_GUILD=str(cfg["guildId"]), MARINA_PY=sys.executable, MARINA_BOT_PY=str(Path(__file__).resolve()),
                MARINA_PARENT_PID=str(os.getpid()), **{ms.BOT_MARK: "1"})     # 자식(new-from-text 등)이 '데몬이 띄운다'를 알게
+    try:        # 멘션 봇(@클로드·@코덱스·@제미나이) 토큰 — 있는 것만. bot.ts 가 자식에게는 안 물려준다
+        import marina_mention
+        tokens = marina_mention.available()
+    except Exception:
+        tokens = {}
+    if tokens:
+        env["MARINA_MENTION_TOKENS"] = "\n".join(f"{k}={v}" for k, v in sorted(tokens.items()))
     return {"argv": [bun, "bot.ts"], "cwd": str(BOT_DIR), "env": env, "bun": bun}
 
 
@@ -4422,7 +4429,7 @@ class Loop:
             return
         if not (BOT_DIR / "node_modules").is_dir():
             # 설치 스크립트엔 토큰을 넘기지 않고, 잠금 파일에 적힌 버전만 받는다(리뷰 M2)
-            env = {k: v for k, v in cmd["env"].items() if k != "DISCORD_BOT_TOKEN"}
+            env = {k: v for k, v in cmd["env"].items() if k not in ("DISCORD_BOT_TOKEN", "MARINA_MENTION_TOKENS")}
             subprocess.run([cmd["bun"], "install", "--no-summary", "--frozen-lockfile"], cwd=cmd["cwd"], env=env,
                            capture_output=True, timeout=300)
         with open(ms.marina_home() / "discord-bot.log", "a") as logf:

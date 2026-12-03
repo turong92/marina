@@ -505,10 +505,11 @@ def render_md(page: Path, root: Path, outdir: Path, max_images: int = 4, timeout
 
 
 def upload_message(base: str, token: str, channel: str, content: str, files: list[Path],
-                   timeout: float = 60, reply_to: str = "") -> dict[str, Any]:
-    """첨부가 있는 메시지(multipart). 멘션 알림은 만들지 않는다. reply_to = 답장으로 달 메시지 ID."""
+                   timeout: float = 60, reply_to: str = "", mention_users: "list[str] | None" = None) -> dict[str, Any]:
+    """첨부가 있는 메시지(multipart). 멘션 알림은 만들지 않는다 — mention_users 에 든 사용자만 멘션이 걸린다(멘션 봇 넘기기).
+    reply_to = 답장으로 달 메시지 ID."""
     boundary = uuid.uuid4().hex
-    payload = {"content": content, "allowed_mentions": {"parse": []},
+    payload = {"content": content, "allowed_mentions": {"parse": [], "users": list(mention_users or [])},
                "attachments": [{"id": i, "filename": f.name} for i, f in enumerate(files)]}
     if reply_to:
         payload["message_reference"] = {"message_id": reply_to, "fail_if_not_exists": False}
