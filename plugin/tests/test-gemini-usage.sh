@@ -83,6 +83,28 @@ check([x for x in log()[n:] if x["m"] in ("POST", "PATCH")] == [], "10분 안 �
 mg.rate_windows = lambda run=None: []
 n = len(log()); mb.gemini_meter_tick({})
 check(not creates(n), "창 없으면 숫자판 POST 0")
+
+# 5) 오늘 그린 그림 장수 — gemini-image 가 남긴 기록(구독 agy · GCP 대체)을 한국 날짜로 센다(형 2026-12-03)
+from datetime import datetime, timedelta, timezone
+kst = timezone(timedelta(hours=9))
+today = datetime.now(kst).strftime("%Y-%m-%d")
+logf = Path(os.environ["MARINA_HOME"]) / "state" / "gemini-image.jsonl"
+check(mg.images_today() == {"agy": 0, "gcp": 0, "gcpUsd": 0.0}, "기록 없으면 0")
+logf.parent.mkdir(parents=True, exist_ok=True)
+logf.write_text("\n".join([
+    json.dumps({"ts": f"{today}T10:00:00+09:00", "via": "agy"}),
+    json.dumps({"ts": f"{today}T11:00:00+09:00", "via": "agy"}),
+    json.dumps({"ts": f"{today}T12:00:00+09:00", "via": "gcp", "model": "m", "usd": 0.07}),
+    json.dumps({"ts": f"{today}T12:30:00+09:00", "via": "gcp", "model": "m"}),
+    json.dumps({"ts": "2020-01-01T12:00:00+09:00", "via": "gcp"}),
+    "깨진 줄"]) + "\n")
+got = mg.images_today()   # 금액 없는 옛 기록은 1K 그림 값($0.067)으로 친다
+check(got["agy"] == 2 and got["gcp"] == 2 and abs(got["gcpUsd"] - 0.137) < 1e-9, f"오늘 장수·금액: {got}")
+snap = {"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {}, "geminiUsage": ws, "geminiImages": {"agy": 2, "gcp": 1, "gcpUsd": 0.137}}
+body = json.dumps(mb.render(snap), ensure_ascii=False)
+check("그림 오늘 3장" in body and "GCP 1장" in body and "$0.14" in body and "약 200원" in body, f"#상태 그림 장수·금액: {body[:600]}")
+snap["geminiImages"] = {"agy": 0, "gcp": 0}
+check("그림 오늘" not in json.dumps(mb.render(snap), ensure_ascii=False), "0장이면 그림 줄 없음")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

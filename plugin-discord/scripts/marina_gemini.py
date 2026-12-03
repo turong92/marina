@@ -2,6 +2,7 @@
 출력(실측 2026-12-03, 탭 구분): `Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-10T04:54:57Z`.
 'Claude and GPT models' 줄도 나오지만 리셋이 1970(= 안 씀)이라 뺀다.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -72,6 +73,36 @@ def _refresh(run: Callable[[], str]) -> None:
     if val:
         _cache.update(ok=now, val=val)
     _cache.update(tried=now, busy=False)
+
+
+GCP_USD_PER_IMAGE = 0.067   # 금액 없는 기록 — Vertex gemini-3.1-flash-image 1K 그림(1,120 토큰 × $60/1M, 2026-12-03 가격표)
+USD_KRW = 1450              # #상태 '약 N원' 어림용 고정 환율(정산값 아님)
+
+
+def images_today() -> Dict[str, Any]:
+    """오늘(한국 날짜) 그린 그림 장수 — shared/bin/gemini-image(-gcp) 가 한 장마다 남기는 기록.
+    agy = 형 구독 한도 안, gcp = 한도가 끝나 오베이션 개인 GCP 로 넘긴 것(장당 과금)."""
+    from datetime import timedelta, timezone
+    day = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+    home = os.environ.get("MARINA_HOME") or os.path.expanduser("~/.marina")
+    got: Dict[str, Any] = {"agy": 0, "gcp": 0, "gcpUsd": 0.0}
+    try:
+        with open(os.path.join(home, "state", "gemini-image.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and str(e.get("ts", "")).startswith(day) and e.get("via") in ("agy", "gcp"):
+                    got[e["via"]] += 1
+                    if e["via"] == "gcp":
+                        try:
+                            got["gcpUsd"] += float(e.get("usd", GCP_USD_PER_IMAGE))
+                        except (TypeError, ValueError):
+                            got["gcpUsd"] += GCP_USD_PER_IMAGE
+    except OSError:
+        pass
+    return got
 
 
 def rate_windows(run: Optional[Callable[[], str]] = None, wait: bool = False) -> List[Dict[str, Any]]:

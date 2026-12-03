@@ -641,7 +641,11 @@ def snapshot(full: bool = True) -> dict[str, Any]:
         gemini = marina_gemini.rate_windows()
     except Exception:
         gemini = []
-    return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "geminiUsage": gemini, "diskFree": free, "load": load, "sessions": rows,
+    try:
+        images = marina_gemini.images_today()
+    except Exception:
+        images = {}
+    return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "geminiUsage": gemini, "geminiImages": images, "diskFree": free, "load": load, "sessions": rows,
             "boxes": boxes, "resources": resources,
             "anyBusy": any(r["busy"] for r in rows)}
 
@@ -666,6 +670,14 @@ def _turn_info(act: dict[str, Any], sdir: Path) -> dict[str, Any]:
     last = max(moved, turn)
     out["quiet"] = max(0.0, time.time() - last) if last else None
     return out
+
+
+def _gemini_krw() -> float:
+    try:
+        import marina_gemini
+        return float(marina_gemini.USD_KRW)
+    except Exception:
+        return 1450.0
 
 
 def _bar(pct: float, width: int = 10) -> str:
@@ -835,6 +847,11 @@ def _render(snap: dict[str, Any], lean: bool) -> list[dict[str, Any]]:
         body = line(snap["usage"])
     if snap.get("geminiUsage"):     # 제미나이(agy) 구독 — 모든 방이 나눠 쓴다(형 2026-12-03)
         body += "\n" + line(snap["geminiUsage"], "제미나이 ", "")
+    imgs = snap.get("geminiImages") or {}
+    if imgs.get("agy") or imgs.get("gcp"):     # 그림 한도는 글과 따로(5시간 13장쯤), 넘치면 GCP 장당 과금(형 2026-12-03)
+        body += f"\n-# 제미나이 그림 오늘 {int(imgs.get('agy') or 0) + int(imgs.get('gcp') or 0)}장" + \
+            (f" · GCP {int(imgs['gcp'])}장 ${float(imgs.get('gcpUsd') or 0):.2f}"
+             f"(약 {round(float(imgs.get('gcpUsd') or 0) * _gemini_krw() / 10) * 10:,}원)" if imgs.get("gcp") else "")
     out: list[dict[str, Any]] = [_text("### 사용량\n" + body)]
     rows = sorted(snap["sessions"], key=lambda r: (r["ref"].split("/", 1)[0], r["ref"]))
     proj_w = max([len(r["ref"].split("/", 1)[0]) for r in rows] + [4])
@@ -1231,7 +1248,7 @@ def board_snap(snap: dict[str, Any], codex: bool) -> dict[str, Any]:
     if codex:
         import marina_codex
         out.update(usage=marina_codex.rate_windows(ms.load_sessions(), marina_codex.codex_cfg(ms.load_config())["account"]),
-                   accountUsage={}, loginExpiry={}, roleUsage=[], geminiUsage=[])
+                   accountUsage={}, loginExpiry={}, roleUsage=[], geminiUsage=[], geminiImages={})
     return out
 
 
