@@ -636,7 +636,12 @@ def snapshot(full: bool = True) -> dict[str, Any]:
         expiry = login_expiry()
     except Exception:
         expiry = {}
-    return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "diskFree": free, "load": load, "sessions": rows,
+    try:
+        import marina_gemini
+        gemini = marina_gemini.rate_windows()
+    except Exception:
+        gemini = []
+    return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "geminiUsage": gemini, "diskFree": free, "load": load, "sessions": rows,
             "boxes": boxes, "resources": resources,
             "anyBusy": any(r["busy"] for r in rows)}
 
@@ -828,6 +833,8 @@ def _render(snap: dict[str, Any], lean: bool) -> list[dict[str, Any]]:
         body = "\n".join([line(snap["usage"], "A ")] + [line(ws, f"{n.upper()} ", n) for n, ws in sorted(others.items())])
     else:
         body = line(snap["usage"])
+    if snap.get("geminiUsage"):     # 제미나이(agy) 구독 — 모든 방이 나눠 쓴다(형 2026-12-03)
+        body += "\n" + line(snap["geminiUsage"], "제미나이 ", "")
     out: list[dict[str, Any]] = [_text("### 사용량\n" + body)]
     rows = sorted(snap["sessions"], key=lambda r: (r["ref"].split("/", 1)[0], r["ref"]))
     proj_w = max([len(r["ref"].split("/", 1)[0]) for r in rows] + [4])
@@ -1224,7 +1231,7 @@ def board_snap(snap: dict[str, Any], codex: bool) -> dict[str, Any]:
     if codex:
         import marina_codex
         out.update(usage=marina_codex.rate_windows(ms.load_sessions(), marina_codex.codex_cfg(ms.load_config())["account"]),
-                   accountUsage={}, loginExpiry={}, roleUsage=[])
+                   accountUsage={}, loginExpiry={}, roleUsage=[], geminiUsage=[])
     return out
 
 
@@ -1350,6 +1357,19 @@ def codex_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
     saved = _load_state()
     for pos, w in enumerate(windows):
         _meter_apply(dc, cfg, meters, saved, f"codex:{w['key']}", f"코덱스 {w['label']}", w, pos)
+
+
+def gemini_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
+    """제미나이 사용량 숫자판 — `📊 제미나이 주간 N%`. agy 가 없거나 창이 없으면 만들지 않는다."""
+    import marina_gemini
+    windows = marina_gemini.rate_windows()
+    if not windows:
+        return
+    cfg = ms.load_config()
+    dc = _dc(cfg)
+    saved = _load_state()
+    for pos, w in enumerate(windows):
+        _meter_apply(dc, cfg, meters, saved, f"gemini:{w['key']}", f"제미나이 {w['label']}", w, pos)
 
 
 def typing_tick(snap: dict[str, Any], ty: dict[str, float], now: float, agents: "set[str] | None" = None) -> None:
@@ -4338,6 +4358,7 @@ class Loop:
         self.codex_dash: dict[str, Any] = {}
         self.meters: dict[str, dict[str, Any]] = {}
         self.codex_meters: dict[str, dict[str, Any]] = {}
+        self.gemini_meters: dict[str, dict[str, Any]] = {}
         self.ty: dict[str, float] = {}
         self.words: dict[str, tuple[str, float]] = {}
         self.crashed: dict[str, dict[str, Any]] = {}      # 방 → 마지막으로 떠 있던 시각·그때 일하던 중이었나(crash_tick)
@@ -4588,6 +4609,10 @@ class Loop:
                 codex_meter_tick(self.codex_meters)
             except Exception as exc:
                 _log(f"codex meter failed: {type(exc).__name__}: {exc}")
+            try:
+                gemini_meter_tick(self.gemini_meters)
+            except Exception as exc:
+                _log(f"gemini meter failed: {type(exc).__name__}: {exc}")
 
 
 def beat_path() -> Path:

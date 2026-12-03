@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# 제미나이(agy) 사용량 — `agy usage` 의 Gemini 창을 #상태 사용량 칸 한 줄과 최상위 숫자판(📊 제미나이 주간 N%)에 보인다.
+# 형(2026-12-03): «우리 상태창이랑 채널에도 주간이랑 이런거 표기해줘야돼. 그래야 쓰지»
+set -euo pipefail
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/harness.sh"
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/session_fixture.sh"
+start_fake_discord
+fail() { echo "FAIL: $*"; exit 1; }
+export FD TMPROOT
+
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
+import json, os, sys, time
+from pathlib import Path
+import marina_gemini as mg
+import marina_discord_bot as mb
+FD = Path(os.environ["FD"])
+fails = []
+def check(c, m):
+    if not c: fails.append(m)
+def log():
+    f = FD / "log.jsonl"
+    return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+OUT = ("Gemini Models\tWeekly Limit Remaining\t73%\t2026-12-10T04:54:57Z\n"
+       "Gemini Models\tFive Hour Limit Remaining\t40%\t2026-12-03T09:54:57Z\n"
+       "Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
+       "Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n")
+
+# 1) 파싱 — 남은 % → 쓴 %, 5시간 먼저. Claude·GPT 줄(리셋 1970 = 안 씀)은 뺀다
+ws = mg.parse_usage(OUT)
+check([w["key"] for w in ws] == ["fiveHour", "weekly"], f"창 순서·종류: {ws}")
+by = {w["key"]: w for w in ws}
+check(by.get("weekly", {}).get("usedPercent") == 27.0 and by.get("fiveHour", {}).get("usedPercent") == 60.0, f"쓴 %: {ws}")
+check(by.get("weekly", {}).get("label") == "주간" and by.get("fiveHour", {}).get("label") == "5시간", f"라벨: {ws}")
+check(abs(by["weekly"]["resetsAt"] - 1796878497) < 2, f"리셋 시각(epoch): {by['weekly'].get('resetsAt')}")
+check(mg.parse_usage("") == [] and mg.parse_usage("Authentication required.\n") == [], "모르는 출력이면 빈 목록")
+
+# 2) agy 가 없거나 실패하면 빈 목록(#상태를 깨뜨리지 않는다), 10분 캐시
+calls = []
+def run_ok():
+    calls.append(1); return OUT
+mg._cache.clear()
+check(len(mg.rate_windows(run=run_ok, wait=True)) == 2 and len(mg.rate_windows(run=run_ok, wait=True)) == 2 and len(calls) == 1, f"10분 캐시: {len(calls)}")
+import subprocess
+def run_timeout(): raise subprocess.TimeoutExpired("agy", 30)
+mg._cache["tried"] = 0
+check(len(mg.rate_windows(run=run_timeout, wait=True)) == 2, "한 번 실패해도 마지막 성공값을 유지(줄이 깜빡이지 않게)")
+mg._cache["ok"] = time.time() - mg.TTL * 3 - 1; mg._cache["tried"] = 0
+check(mg.rate_windows(run=run_timeout, wait=True) == [], "TTL×3 넘게 못 읽었으면 빈 목록")
+mg._cache.clear()
+def run_bad(): raise OSError("agy 없음")
+check(mg.rate_windows(run=run_bad, wait=True) == [], "agy 없음 → 빈 목록")
+# 데몬 틱을 막지 않는다 — 기본은 뒤에서 읽고 바로 돌아온다
+mg._cache.clear()
+def run_slow():
+    time.sleep(2); return OUT
+t0 = time.time(); first = mg.rate_windows(run=run_slow)
+check(time.time() - t0 < 0.5 and first == [], f"뒤에서 읽기: {time.time() - t0:.2f}s {first}")
+time.sleep(2.5)
+check(len(mg.rate_windows(run=run_slow)) == 2, "뒤에서 읽은 값이 다음 호출에 보인다")
+mg._cache.clear()
+
+# 3) #상태 사용량 칸에 제미나이 한 줄(5시간·주간 %), 없으면 줄도 없다
+snap = {"sessions": [], "usage": [{"key": "weekly", "label": "주간", "usedPercent": 6.0}], "accountUsage": {}, "loginExpiry": {},
+        "geminiUsage": ws}
+body = json.dumps(mb.render(snap), ensure_ascii=False)
+check("제미나이" in body and "27%" in body and "60%" in body, f"#상태 제미나이 줄: {body[:500]}")
+snap["geminiUsage"] = []
+check("제미나이" not in json.dumps(mb.render(snap), ensure_ascii=False), "창이 없으면 제미나이 줄 없음")
+# 코덱스 판엔 제미나이 줄을 안 붙인다
+cs = mb.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {}, "geminiUsage": ws}, codex=True)
+check("제미나이" not in json.dumps(mb.render(cs), ensure_ascii=False), "코덱스 판엔 제미나이 없음")
+
+# 4) 숫자판 — 창마다 type 4 카테고리 하나, 10분 안 재호출은 요청 0, 창 없으면 안 만든다
+def creates(since): return [x for x in log()[since:] if x["m"] == "POST" and x["p"] == "/guilds/G1/channels"]
+mg.rate_windows = lambda run=None: ws
+n = len(log()); meters = {}
+mb.gemini_meter_tick(meters)
+names = sorted(c["b"]["name"] for c in creates(n) if c["b"].get("type") == 4)
+check(names == ["📊 제미나이 5시간 60%", "📊 제미나이 주간 27%"], f"제미나이 숫자판: {names}")
+n = len(log()); mb.gemini_meter_tick(meters)
+check([x for x in log()[n:] if x["m"] in ("POST", "PATCH")] == [], "10분 안 재호출은 요청 0")
+mg.rate_windows = lambda run=None: []
+n = len(log()); mb.gemini_meter_tick({})
+check(not creates(n), "창 없으면 숫자판 POST 0")
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+PY
+echo PASS test-gemini-usage
