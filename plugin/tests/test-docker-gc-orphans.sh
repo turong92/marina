@@ -27,6 +27,10 @@ class Fake:
             "c2": ("running", "b" * 64, "/mdc-main-gone2-web-1", "mdc-main-gone2", OLD),       # 고아지만 실행 중 → 프로젝트 통째 제외
             "c3": ("exited", "c" * 64, "/mdc-main-weather-d24c3e-web-1", "mdc-main-weather-d24c3e", OLD),   # 살아 있는 워크트리
             "c4": ("exited", "d" * 64, "/someoneelse-x-1", "someoneelse-x", OLD),               # marina 가 만든 게 아님
+            # 2026-12-03: Claude Code 가 지운 서브에이전트 워크트리의 엮기 컨테이너가 11일째 떠 있었다 —
+            # 실행 중이어도 compose working_dir(워크트리 폴더)가 사라졌으면 끄고 지운다
+            "c5": ("running", "f" * 64, "/mdc-main-gone3-web-bind-1", "mdc-main-gone3", RECENT, "/nonexistent/wt/gone3"),
+            "c6": ("running", "9" * 64, "/mdc-main-gone4-web-1", "mdc-main-gone4", OLD, "/"),          # 폴더 있음 → 제외
         }
     def __call__(self, args):
         a = list(args); self.calls.append(a); s = " ".join(a)
@@ -36,8 +40,16 @@ class Fake:
                                            {"Name": "mdc-main-gone2_data", "Size": "10MB"}, {"Name": "homeserver-main_db", "Size": "1GB"}]})
         if s == "ps -a -q": return "\n".join(self.containers) + "\n"
         if a[:2] == ["inspect", "--format"]:
-            return "".join(f"{cid}\t{v[0]}\tsha256:{v[1]}\t{v[2]}\t{v[4]}\t{json.dumps({'com.docker.compose.project': v[3]})}\n"
+            def lab(v):
+                d = {'com.docker.compose.project': v[3]}
+                if len(v) > 5: d['com.docker.compose.project.working_dir'] = v[5]
+                return json.dumps(d)
+            return "".join(f"{cid}\t{v[0]}\tsha256:{v[1]}\t{v[2]}\t{v[4]}\t{lab(v)}\n"
                            for cid, v in self.containers.items() if cid in a[3:])
+        if a[:1] == ["stop"]:
+            for cid in a[1:]:
+                self.containers[cid] = ("exited",) + self.containers[cid][1:]
+            return "\n".join(a[1:]) + "\n"
         if a[:1] == ["rm"]:
             assert self.containers[a[1]][0] != "running", a
             del self.containers[a[1]]; return a[1] + "\n"
@@ -76,20 +88,21 @@ st = {s["name"]: s for s in rep["steps"]}["orphans"]
 items = "\n".join(st["items"])
 assert "mdc-main-gone1-web-1" in items and "mdc-main-gone1-web:latest" in items, items
 assert "volume" not in items, ("명명 볼륨은 어떤 경우에도 안 지운다 — 이름 바꾼 워크트리를 고아로 오판할 수 있다", items)
-assert "gone2" not in items, ("실행 중 컨테이너가 있는 프로젝트는 통째 제외", items)
+assert "gone2" not in items and "gone4" not in items, ("실행 중이고 폴더가 남은(또는 모르는) 프로젝트는 통째 제외", items)
+assert "mdc-main-gone3-web-bind-1 (running)" in items, ("폴더가 사라진 실행 중 프로젝트는 끈다 — 나이 무관", items)
 assert "weather" not in items and "someoneelse" not in items and "homeserver-main_db" not in items, items
 assert "new9" not in items, ("days 안 지난 이미지·볼륨 제외", items)
-assert st["counts"] == {"projects": 1, "containers": 1, "images": 1}, st["counts"]
+assert st["counts"] == {"projects": 2, "containers": 2, "images": 1}, st["counts"]
 assert st["reclaimedMb"] == gc._size_mb("3.4GB"), st["reclaimedMb"]
-assert not [c for c in fake.calls if c[:1] == ["rm"] or c[:2] in (["image", "rm"], ["volume", "rm"])], "dry-run 은 안 지운다"
+assert not [c for c in fake.calls if c[:1] in (["rm"], ["stop"]) or c[:2] in (["image", "rm"], ["volume", "rm"])], "dry-run 은 안 끄고 안 지운다"
 
 # 실행: -f 없이, 컨테이너 → 이미지 → 볼륨 순
 fake = Fake()
 rep = gc.collect(policy, source="cli", now=NOW, run=fake)
-muts = [c for c in fake.calls if c[:1] == ["rm"] or c[:2] in (["image", "rm"], ["volume", "rm"])]
-assert muts == [["rm", "c1"], ["image", "rm", "aaaaaaaaaaaa"]], muts
+muts = [c for c in fake.calls if c[:1] in (["rm"], ["stop"]) or c[:2] in (["image", "rm"], ["volume", "rm"])]
+assert muts == [["rm", "c1"], ["stop", "c5"], ["rm", "c5"], ["image", "rm", "aaaaaaaaaaaa"]], muts
 assert not [c for c in fake.calls if c[:1] == ["volume"]], ("볼륨 명령 자체를 안 낸다", fake.calls)
-want = f"orphans {gc.fmt_mb(gc._size_mb('3.4GB'))}(1 projects: 1 containers, 1 images)"
+want = f"orphans {gc.fmt_mb(gc._size_mb('3.4GB'))}(2 projects: 2 containers, 1 images)"
 assert want in gc.LOG_FILE.read_text().splitlines()[-1], gc.LOG_FILE.read_text().splitlines()[-1]
 
 # 등록 프로젝트를 못 읽으면 아무것도 안 한다

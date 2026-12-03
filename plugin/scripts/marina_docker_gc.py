@@ -548,7 +548,8 @@ def _run_steps(policy: dict[str, Any], dry_run: bool, now: float, run: Runner) -
     #    **명명 볼륨은 지우지 않는다**(코드리뷰 Critical): 워크트리 이름을 바꾸거나 디스크가 잠시 빠지면 살아 있는 워크트리도
     #    발견에서 사라져 고아로 보인다(실측 재현). 지우는 건 다시 만들 수 있는 것(정지 컨테이너·이미지)뿐 — 오판의 대가는 재빌드.
     #    판정: compose 프로젝트 라벨이 **등록 프로젝트 id 로 시작**(marina 가 만든 것)하는데 지금 발견되는 어느 워크트리의
-    #    프로젝트명과도 안 맞고, days 넘게 오래된 것. 그 프로젝트에 **실행 중 컨테이너가 하나라도 있으면 통째로 건너뛴다**.
+    #    프로젝트명과도 안 맞고, days 넘게 오래된 것. 그 프로젝트에 **실행 중 컨테이너가 하나라도 있으면 통째로 건너뛴다** —
+    #    단 compose working_dir(워크트리 폴더)가 사라졌으면 실행 중이어도 끄고 지운다.
     #    프로젝트 루트가 사라진(옮겨진) 프로젝트는 발견이 비므로 믿지 않고 건너뛴다 — 전부 고아로 오판해 지우는 사고 방지.
     st = _step("orphans"); steps.append(st)
     st["counts"] = {"projects": 0, "containers": 0, "images": 0}
@@ -577,10 +578,21 @@ def _run_steps(policy: dict[str, Any], dry_run: bool, now: float, run: Runner) -
                     if orphan(proj):
                         by_project.setdefault(proj, []).append(c)
                 busy = {p for p, cs in by_project.items() if any(c["status"] in ("running", "paused", "restarting") for c in cs)}
+
+                def folder_gone(cs: list) -> bool:
+                    # compose working_dir = 워크트리 폴더. 모든 컨테이너의 폴더가 확실히 사라졌을 때만 참(라벨 없으면 모름 → 거짓)
+                    dirs = {c["labels"].get("com.docker.compose.project.working_dir", "") for c in cs}
+                    return "" not in dirs and not any(Path(d).exists() for d in dirs)
+                # 실행 중이어도 워크트리 폴더가 사라졌으면 끄고 지운다(나이 무관) — Claude Code 가 지운 서브에이전트
+                # 워크트리의 엮기 컨테이너가 11일째 떠 있던 일(2026-12-03). 폴더가 없으니 바인드도 깨져 쓸 수 없는 스택이다.
+                busy -= {p for p in busy if folder_gone(by_project[p])}
                 projects: set[str] = set()
                 for proj, cs in sorted(by_project.items()):
                     if proj in busy:
                         continue
+                    live_ids = [c["id"] for c in cs if c["status"] in ("running", "paused", "restarting")]
+                    if live_ids and not dry_run:
+                        run(["stop", *live_ids])
                     for c in cs:
                         st["items"].append(f"container {c['name'].lstrip('/')} ({c['status']}) [{proj}]")
                         if not dry_run:
