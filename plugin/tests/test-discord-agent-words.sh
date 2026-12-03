@@ -23,9 +23,19 @@ def check(cond, msg):
 def log():
     return [json.loads(l) for l in (fd / "log.jsonl").read_text().splitlines()] if (fd / "log.jsonl").exists() else []
 rec = ms.find_session("proj/feat/a"); sd = Path(rec["stateDir"]); ch = rec["channelId"]
-def thread_posts(n=0):
-    return [x["b"] for x in log()[n:] if x["m"] == "POST" and x["p"].startswith("/channels/")
-            and x["p"].endswith("/messages") and x["p"] != f"/channels/{ch}/messages"]
+import re
+def thread_posts(n=0, only=None):
+    """진행 글에 올라간 줄들 — 진행 메시지는 하나를 고쳐 쓰니(POST 한 번 + ⏳ PATCH) 올라간 줄 = 그 쓰기들의 머리(⏳ 와 작은 줄·끝 줄을 뗀 것)."""
+    out = []
+    for x in log()[n:]:
+        m = re.fullmatch(r"/channels/(\d+)/messages(/\d+)?", x["p"])
+        if not m or m.group(1) == str(ch) or (only and m.group(1) != str(only)):
+            continue
+        if not ((x["m"] == "POST" and not m.group(2)) or (x["m"] == "PATCH" and m.group(2))) or x["b"]["content"].startswith("✅ "):
+            continue
+        body = "\n".join(l for l in x["b"]["content"].split("\n") if not l.startswith("-# ")).removeprefix("⏳ ")
+        out.append(dict(x["b"], content=body))
+    return out
 
 T0 = "2026-10-06T06:27:00.000Z"
 def row(kind, content, ts=T0):
@@ -124,8 +134,8 @@ kid = tmp / "agent-kid.jsonl"; kid.write_text(row("assistant", [{"type": "text",
 del agents[:]; agents.append({"id": "kid", "desc": "자식 일", "path": kid})
 n = len(log()); mb.agent_words_tick({}, now=base + 9000)
 tids = json.loads((sd / "threads.json").read_text())
-posted = [x for x in log()[n:] if x["m"] == "POST" and x["p"] == f"/channels/{tids.get('9000')}/messages"]
-check(len(posted) == 1 and "자식이 일한다" in posted[0]["b"]["content"], f"자식의 말 줄은 부모 mid(9000) 스레드: {thread_posts(n)}")
+posted = thread_posts(n, only=tids.get("9000"))
+check(len(posted) == 1 and "자식이 일한다" in posted[0]["content"], f"자식의 말 줄은 부모 mid(9000) 스레드: {thread_posts(n)}")
 check(json.loads((sd / "agent-threads.json").read_text()).get("kid", {}).get("mid") == "9000", "자식도 고정됨")
 
 # 실제 _agents_running — 끝난 에이전트(기록이 end_turn 으로 끝남)·끝남 알림 온 것·채팅방 세션은 뺀다

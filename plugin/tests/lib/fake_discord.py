@@ -3,6 +3,9 @@
 사용: python3 fake_discord.py <dir>  → <dir>/port 에 포트를 쓰고, 받은 요청을 <dir>/log.jsonl 에 남긴다.
 스위치: <dir>/fail_post 가 '403' 이면 POST 를 403 으로, '429once' 면 첫 POST 만 429. <dir>/no_chat_role 이면 chat 역할 없음.
 <dir>/no_forum 이 있으면 포럼 만들기(type 15)와 포럼 글 만들기를 403 으로(커뮤니티 아닌 길드·권한 없음 흉내).
+<dir>/gone 에 적힌 메시지 id 는 GET·DELETE·PUT·PATCH 모두 404. <dir>/patch_msg_fail 에 HTTP 코드(예 500)가 있으면 메시지 고치기(PATCH)만 그 코드로.
+닫힌(archived) 스레드의 메시지 고치기는 400 code 50083. <dir>/forbid_delete 가 있으면 채널·스레드 DELETE 를 403 으로.
+스레드(type 11)에 쓴 메시지는 고유 id 를 받는다(그 밖의 채널은 'm-sent').
 <dir>/extra_tokens 에 적힌 토큰(공백 구분)도 통과 — 프로젝트별 봇 테스트용."""
 import json
 import sys
@@ -67,7 +70,9 @@ class H(BaseHTTPRequestHandler):
             return
         if len(p) == 3 and p[0] == "channels" and p[2] == "messages":
             after = int((q.get("after") or ["0"])[0]); limit = int((q.get("limit") or ["50"])[0])
-            rows = sorted((m for m in seeded.get(p[1], []) if int(m["id"]) > after), key=lambda m: int(m["id"]))
+            before = int((q.get("before") or ["0"])[0])        # before 가 있으면 그보다 오래된 것 중 가장 최근 limit 개
+            rows = sorted((m for m in seeded.get(p[1], []) if int(m["id"]) > after and (not before or int(m["id"]) < before)),
+                          key=lambda m: int(m["id"]))
             # Discord 처럼: after 가 있으면 그에 가까운 것부터, 없으면 **가장 최근** limit 개. 둘 다 최신이 먼저
             rows = (rows[:limit] if after else rows[-limit:])[::-1]
             self._send(200, rows); return
@@ -162,7 +167,12 @@ class H(BaseHTTPRequestHandler):
         if len(p) == 3 and p[0] == "channels" and p[2] == "typing":
             self._send(204); return
         if len(p) == 3 and p[0] == "channels" and p[2] == "messages":
-            self._send(200, {"id": "m-sent", "content": body.get("content")}); return
+            with lock:
+                is_thread = (channels.get(p[1]) or {}).get("type") == 11
+                if is_thread:
+                    next_id[0] += 1
+                mid = str(next_id[0]) if is_thread else "m-sent"
+            self._send(200, {"id": mid, "content": body.get("content")}); return
         if len(p) == 3 and p[0] == "guilds" and p[2] == "channels":
             if body.get("type") == 15 and (state / "no_forum").exists():
                 self._send(403, {"message": "Missing Permissions"}); return
@@ -191,6 +201,8 @@ class H(BaseHTTPRequestHandler):
                 self._send(404, {"message": "Unknown Message"}); return
             self._send(204); return
         if len(p) == 2 and p[0] == "channels":
+            if (state / "forbid_delete").exists():
+                self._send(403, {"message": "Missing Permissions", "code": 50013}); return
             with lock:
                 ch = channels.pop(p[1], None)
             if ch is None:
@@ -202,9 +214,22 @@ class H(BaseHTTPRequestHandler):
     def do_PATCH(self):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}") if n else {}
-        log({"m": "PATCH", "p": self.path, "b": body})
+        log({"m": "PATCH", "p": self.path, "b": body, "a": self.headers.get("Authorization")})
         if not self._auth():
             return
+        pp = self._parts()
+        if len(pp) == 4 and pp[0] == "channels" and pp[2] == "messages":      # 메시지 고치기
+            gone = (state / "gone").read_text().split() if (state / "gone").exists() else []
+            if pp[3] in gone:
+                self._send(404, {"message": "Unknown Message", "code": 10008}); return
+            pf = state / "patch_msg_fail"
+            if pf.exists():
+                self._send(int(pf.read_text().strip() or 500), {"message": "fail"}); return
+            with lock:
+                closed = (channels.get(pp[1]) or {}).get("archived")
+            if closed:
+                self._send(400, {"message": "Thread is archived", "code": 50083}); return
+            self._send(200, {"id": pp[3], "content": body.get("content")}); return
         fb = (state / "forbid").read_text().split() if (state / "forbid").exists() else []
         if self._parts()[:2] in (["channels", f] for f in fb):
             self._send(403, {"message": "Missing Access", "code": 50001}); return

@@ -2647,6 +2647,7 @@ def _rearchive(rec: dict[str, Any], mid: str, restore_tag: str = "") -> None:
     if not threads.get(mid):                      # 못 읽었거나 없는 스레드 — keep 이 비면 열린 스레드를 몽땅 접는다
         return
     dc = ms.Discord(ms.read_token(ms.load_config()))
+    ms.finish_progress(Path(str(rec["stateDir"])), mid)     # 되살아난 ⏳ 를 닫기 전에 ✅ 로(방의 봇 토큰으로)
     if restore_tag and ms.set_post_state(dc, str(threads[mid]), restore_tag, archived=True):    # 닫은 뒤 태그만 고치면 Discord 가 거절한다 — 한 번에
         sd = Path(str(rec["stateDir"]))
         afile = sd / "threads-archived.json"
@@ -2765,10 +2766,11 @@ def _role_events_post(lines: list[bytes], off: int, by_sid: dict[str, Any], off_
         tid0 = str(_load_json_dict(sd / "threads.json").get(mid) or "")
         was_done = (ms._forum_posts().get(tid0) or {}).get("tag") == "완료"       # 완료 글에 늦게 간 줄이 완료를 풀지 않게
         chunks, cur = [], ""
-        for t in texts:                               # 1900자에서 잘리지 않게 줄 경계로 나눈다(리뷰 I1)
-            if cur and len(cur) + 1 + len(t) > 1900:
+        cap = ms.PROGRESS_LINE_MAX                    # 진행 메시지의 머리 줄 한도 — 넘으면 _progress 가 자른다
+        for t in texts:                               # 한도에서 잘리지 않게 줄 경계로 나눈다(리뷰 I1)
+            if cur and len(cur) + 1 + len(t) > cap:
                 chunks.append(cur); cur = ""
-            cur = (cur + "\n" + t) if cur else t[:1900]
+            cur = (cur + "\n" + t) if cur else t[:cap]
         if cur:
             chunks.append(cur)
         for c in chunks:
@@ -4352,6 +4354,18 @@ def _codex_new_from_text(project: str, user: str, text: str, name: str, panel: d
 
 
 PANEL_EVERY = 600.0
+FORUM_ARCHIVE_EVERY = 600.0
+
+
+def forum_archive_tick(last: float, now: float) -> float:
+    """하루 지난 완료 글을 '완료' 보관 포럼으로 옮긴다(10분마다). 실패해도 데몬은 계속 — 새로 확인한 시각을 돌려준다."""
+    if now - last < FORUM_ARCHIVE_EVERY:
+        return last
+    try:
+        ms.move_done_posts()
+    except Exception as exc:
+        _log(f"forum archive 실패: {exc!r}")
+    return now
 
 
 def panel_tick(last: float, now: float) -> float:
@@ -4391,6 +4405,7 @@ class Loop:
         self.last_render = -1.0          # 데몬이 막 떴으면 한 번은 그린다
         self.last_weekly = -WEEKLY_EVERY
         self.last_panel = -PANEL_EVERY
+        self.last_forum_archive = -FORUM_ARCHIVE_EVERY
         self.last_reconcile = -RECONCILE_EVERY
         self.proc: subprocess.Popen | None = None
         self.next_start, self.backoff, self.started = 0.0, 5.0, 0.0
@@ -4557,6 +4572,7 @@ class Loop:
         except Exception as exc:          # 내리기가 실패해도 데몬은 계속(모르면 안 내린다)
             _log(f"idle 실패: {exc!r}")
         self.last_panel = panel_tick(self.last_panel, now)
+        self.last_forum_archive = forum_archive_tick(self.last_forum_archive, now)
         light = snapshot(full=False)
         typing_tick(light, self.ty, now, self.live)
         try:

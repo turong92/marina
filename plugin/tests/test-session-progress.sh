@@ -44,8 +44,10 @@ check(mk and 0 < len(mk[0]["b"].get("name", "")) <= 100, "글 제목")
 check(mk and mk[0]["b"].get("name") == "[feat/p] 원인 찾는 중…", f"(a) 지시 본문을 모르면 progress 줄로 제목: {mk[:1]}")
 tid = json.loads((Path(rec["stateDir"]) / "threads.json").read_text())["9001"]
 posts = [x for x in log() if x["m"] == "POST" and x["p"] == f"/channels/{tid}/messages"]
-check(len(posts) == 2 and posts[1]["b"]["content"].startswith("테스트 통과"), f"같은 스레드에 이어 쓰기: {posts}")
-check(all(x["b"].get("flags") == 4096 and x["b"].get("allowed_mentions") == {"parse": []} for x in posts), "알림 없이·멘션 없이")
+edits = [x for x in log() if x["m"] == "PATCH" and x["p"].startswith(f"/channels/{tid}/messages/")]
+check(len(posts) == 1 and len(edits) == 1 and edits[0]["b"]["content"].startswith("⏳ 테스트 통과"),
+      f"같은 글에 이어 쓰기 = 진행 메시지 하나를 고쳐 쓴다(POST 1·PATCH 1): {posts} {edits}")      # 형 2026-12-03 «중구난방 … 계속 진행상황 찍는 것도 거슬리긴»
+check(all(x["b"].get("flags") == 4096 for x in posts) and all(x["b"].get("allowed_mentions") == {"parse": []} for x in posts + edits), "알림 없이·멘션 없이")
 check("스레드" in out1, f"결과 문구: {out1}")
 for bad in ({"text": "x"}, {"message_id": "9001"}, {"message_id": "9001", "text": ""}, {"message_id": "../x", "text": "x"}):
     try:
@@ -63,7 +65,7 @@ arch = [x["p"] for x in log() if x["m"] == "PATCH" and x["b"].get("archived") is
 check(f"/channels/{tids['9001']}" in arch and f"/channels/{tids['9002']}" in arch, f"끝난 지시 스레드 접기: {arch}")
 check(sorted(json.loads((Path(rec["stateDir"]) / "threads-archived.json").read_text())) == ["9001", "9002"], "접은 스레드 기록")
 n = len(arch); ms.hook_stop({"cwd": rec["root"], "transcript_path": str(tr)})
-check(len([x for x in log() if x["m"] == "PATCH"]) == n, "다음 턴에 다시 접지 않는다")
+check(len([x for x in log() if x["m"] == "PATCH" and x["b"].get("archived") is True]) == n, "다음 턴에 다시 접지 않는다")
 # 뒤에서 서브에이전트가 도는 동안엔 접지 않는다 — 진행 줄이 계속 쌓이는데 턴이 끝날 때마다 닫혔다(형 2026-10-06).
 # 에이전트가 다 끝난 뒤의 턴 끝(알림으로 이어진 턴이라 새 지시 메시지가 없어도)에 밀린 스레드를 접는다
 ms._progress(rec, {"message_id": "9777", "text": "뒤에서 도는 일"})

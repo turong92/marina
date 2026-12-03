@@ -29,9 +29,24 @@ mb.ROLE_STOP_HOLD = 0          # 0 = 붙잡지 않고 stop 즉시 게시(테스�
 def put(*rows):
     with open(ev, "a") as fh:
         for r in rows: fh.write((r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)) + "\n")
+import re
+def written(entries, only=None):
+    """진행 글에 올라간 줄들 — 진행 메시지는 하나를 고쳐 쓰니(POST 한 번 + ⏳ PATCH) 올라간 줄 = 그 쓰기들의 머리(⏳ 와 작은 줄·끝 줄을 뗀 것).
+    ✅ 로 고친 것(끝남 표시)은 줄이 아니다."""
+    out = []
+    for x in entries:
+        m = re.fullmatch(r"/channels/(\d+)/messages(/\d+)?", x["p"])
+        if not m or m.group(1) == str(ch) or (only and m.group(1) != str(only)):
+            continue
+        if not ((x["m"] == "POST" and not m.group(2)) or (x["m"] == "PATCH" and m.group(2))):
+            continue
+        c = x["b"]["content"]
+        if c.startswith("✅ "):
+            continue
+        out.append("\n".join(l for l in c.split("\n") if not l.startswith("-# ")).removeprefix("⏳ "))
+    return out
 def thread_posts():
-    return [x["b"]["content"] for x in log() if x["m"] == "POST" and x["p"].startswith("/channels/")
-            and x["p"].endswith("/messages") and x["p"] != f"/channels/{ch}/messages"]
+    return written(log())
 
 # (리뷰 I4) 오프셋이 없으면(처음·지워짐) 지난 이벤트를 재생하지 않고 지금 끝에서 시작
 (sd / "activity.json").write_text(json.dumps({"mid": "9000"}))
@@ -115,7 +130,7 @@ def tid_of(mid):
     return json.loads((sd / "threads.json").read_text()).get(mid)
 def at(mid):
     t = tid_of(mid)
-    return [x["b"]["content"] for x in log() if x["m"] == "POST" and x["p"] == f"/channels/{t}/messages"] if t else []
+    return written(log(), only=t) if t else []
 def st(agent, ts, **kw):
     return dict({"ev": "start", "ts": ts, "session": "S1", "agent": agent, "role": "developer", "model": "sonnet", "effort": "medium",
                  "skills": [], "desc": "d-" + agent}, **kw)
@@ -288,7 +303,7 @@ check(not any("#ld4 끝" in l for l in at("7010")) and ms._agent_pins(sd).get("c
 act("7030")
 put(st("xa", 1)); mb.role_events_tick()
 T[0] += 1
-def patches(n0): return [x["p"] for x in log()[n0:] if x["m"] == "PATCH"]
+def patches(n0): return [x["p"] for x in log()[n0:] if x["m"] == "PATCH" and "/messages/" not in x["p"]]     # 스레드 접기·이름 — 진행 메시지 고치기는 제외
 (sd / "threads-archived.json").write_text(json.dumps(["7030"]))
 n0 = len(log()); put(st("xb", 2)); mb.role_events_tick()
 check(patches(n0) == [] and any("#xb 시작" in l for l in at("7030")), f"(N1) 시작 줄은 올린 뒤 다시 접지 않음: {patches(n0)}")

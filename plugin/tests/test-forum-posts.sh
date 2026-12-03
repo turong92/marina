@@ -70,7 +70,9 @@ check(fp.get(tid) == {"ref": "proj/feat/p", "mid": "9001", "channelId": room}, f
 # 이어 쓰기 — 같은 글에, 포럼·글을 또 만들지 않는다. 이름 바꾸기는 포럼 글엔 안 쓴다
 ms._progress(rec, {"message_id": "9001", "text": "테스트 통과"})
 msgs = posts(rf"/channels/{tid}/messages")
-check(len(msgs) == 2 and msgs[1]["b"]["content"] == "테스트 통과" and msgs[1]["b"].get("flags") == 4096, f"같은 글에 이어 쓰기: {msgs}")
+edits = [x for x in log() if x["m"] == "PATCH" and x["p"].startswith(f"/channels/{tid}/messages/")]
+check(len(msgs) == 1 and msgs[0]["b"].get("flags") == 4096 and len(edits) == 1 and edits[0]["b"]["content"].startswith("⏳ 테스트 통과"),
+      f"같은 글에 이어 쓰기 — 진행 메시지 하나를 고쳐 쓴다: {msgs} {edits}")
 check(len(posts(rf"/channels/{fid}/threads")) == 1, "글 또 안 만든다")
 check(not any(x["m"] == "PATCH" and "name" in x["b"] for x in log()), "포럼 글 제목은 안 바꾼다")
 
