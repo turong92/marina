@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "marina": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/bin/marina-agy", "mcp"]
+    }
+  }
+}

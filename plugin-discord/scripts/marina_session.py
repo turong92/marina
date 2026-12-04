@@ -6556,6 +6556,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--account-switch", action="store_true", help="계정 바꿈 재시작: 진행 중 턴만 3분 기다리고 강제, 방 채널에 알림(/account 가 쓴다)")
     sub.add_parser("hook-stop")
     sub.add_parser("hook-codex-start")
+    sub.add_parser("hook-gemini").add_argument("event")
+    sub.add_parser("mcp-chat-gemini")
     sub.add_parser("hook-typing")
     sub.add_parser("hook-reply-to")
     sub.add_parser("hook-reply-done")
@@ -6578,6 +6580,14 @@ def main(argv: list[str] | None = None) -> int:
             hook_stop(json.loads(sys.stdin.read() or "{}"))
         except Exception:
             pass
+        return 0
+    if a.cmd in ("hook-gemini", "mcp-chat-gemini"):      # 전역 agy 플러그인 marina 의 훅·MCP — 본체는 marina_gemini_hook
+        try:
+            import marina_gemini_hook
+            marina_gemini_hook.main(a.event) if a.cmd == "hook-gemini" else marina_gemini_hook.mcp()
+        except Exception:
+            if a.cmd == "hook-gemini":
+                print(json.dumps({"decision": "allow"} if a.event in ("PreToolUse", "Stop") else {}))
         return 0
     if a.cmd == "hook-codex-start":
         try:

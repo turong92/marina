@@ -1,0 +1,16 @@
+{
+  "marina": {
+    "SessionStart": [
+      {"type": "command", "command": "./bin/marina-agy hook SessionStart", "timeout": 10}
+    ],
+    "PreInvocation": [
+      {"type": "command", "command": "./bin/marina-agy hook PreInvocation", "timeout": 10}
+    ],
+    "PreToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "./bin/marina-agy hook PreToolUse", "timeout": 10}]}
+    ],
+    "Stop": [
+      {"type": "command", "command": "./bin/marina-agy hook Stop", "timeout": 15}
+    ]
+  }
+}

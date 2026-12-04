@@ -1,0 +1,25 @@
+#!/bin/sh
+# 전역 agy 플러그인 marina 의 입구 — `marina-agy hook <Event>` · `marina-agy mcp`.
+# 플러그인은 방 밖 agy 실행(gemini-run·그림·멘션 봇)에서도 불리니, 방(DISCORD_STATE_DIR)이 없으면 파이썬을 띄우지 않고 기본값만 낸다.
+# PreToolUse 는 {"decision": …} 가 필수({} 는 거부로 처리된다) — 입구가 없거나 죽거나 비어도 allow 를 낸다.
+H="${MARINA_HOME:-$HOME/.marina}/bin/marina-session-hook"
+case "$1" in
+  mcp)
+    [ -x "$H" ] || exit 0
+    exec "$H" mcp-chat-gemini
+    ;;
+  hook)
+    case "$2" in
+      PreToolUse|Stop) DEFAULT='{"decision":"allow"}' ;;
+      *) DEFAULT='{}' ;;
+    esac
+    if [ -z "$DISCORD_STATE_DIR" ] || [ ! -x "$H" ]; then
+      cat >/dev/null
+      echo "$DEFAULT"
+      exit 0
+    fi
+    OUT=$("$H" hook-gemini "$2" 2>/dev/null)
+    echo "${OUT:-$DEFAULT}"
+    ;;
+esac
+exit 0
