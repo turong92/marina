@@ -43,7 +43,8 @@ ROOM_SEND_RULE = (
     "알림은 한 줄로, 길고 오래 남을 내용(계약·결정·조사 결과)은 레포 공통 파일(docs/handoff/….md)에 쓰고 경로만 알린다. "
     "'[마리나 · <방> 방에서] …' 는 그 방이 보낸 글이다(사람 말 아님) — 답은 글 끝의 room-send 로 그 방에. "
     "잠든 방엔 깨우지 않고 보관했다 다음에 깰 때 전달된다 — 정말 일을 시킬 때만 `--wake`(토큰이 든다). 질문·요청에만 답하고 알림·확인·감사엔 답하지 않는다(루프 방지 — 같은 방 쌍은 10분에 6번까지). "
-    "단 '[마리나 · 메인 <방> 방의 지시] …' 는 형이 그 메인 방에 지휘를 맡긴 것 — 짧은 '좋아·진행해'도 일 지시로 받아 바로 하고 끝나면 그 방에 보고한다."
+    "단 '[마리나 · 메인 <방> 방의 지시] …' 는 형이 그 메인 방에 지휘를 맡긴 것 — 짧은 '좋아·진행해'도 일 지시로 받아 바로 하고 끝나면 그 방에 보고한다. "
+    "다른 채널 글·링크는 Discord 도구로 안 읽힌다(이 방 채널만 허용) — `marina session read <링크|채널ID> [-n 개수]` 로 읽는다(읽기만)."
 )
 
 # (형 2026-10-28) 줄글 기술 보고가 대화를 덮어 읽히지 않았다 — 클로드·코덱스 개발 방 공통 보고 형식
@@ -1378,6 +1379,46 @@ def tmux_stop(name: str) -> None:
     if tmux_alive(name):
         _tmux("kill-session", "-t", f"={name}")
         dashboard_signal()
+
+
+# ── 관제 읽기 — 아무 채널 글을 읽기만 한다(형 2026-12-04) ─────────────────────
+# 채널 플러그인은 방마다 자기 채널만 허용 목록에 둔다(넣으면 그 채널 글이 방으로 들어온다).
+# 다른 채널을 보려면 이걸로 — 마리나 전역 봇 토큰으로 GET 만 한다.
+
+_DISCORD_LINK = re.compile(r"^https?://(?:\w+\.)?discord(?:app)?\.com/channels/(\d+|@me)/(\d+)(?:/(\d+))?/?$")
+
+
+def read_channel_text(target: str, limit: int = 20) -> str:
+    """채널 ID 나 채널·메시지 링크의 글을 '시각 이름: 내용' 줄로(오래된 것부터). 메시지 링크면 그 글 포함 이전 limit 개."""
+    target = target.strip()
+    m = _DISCORD_LINK.match(target)
+    if m:
+        cid, mid = m.group(2), m.group(3)
+    elif target.isdigit():
+        cid, mid = target, None
+    else:
+        raise SessionError(f"Discord 채널·메시지 링크나 채널 ID 가 아니야: {target}")
+    limit = max(1, min(int(limit), 100))
+    q = f"limit={limit}" + (f"&before={int(mid) + 1}" if mid else "")
+    rows = Discord(read_token(load_config()))._req("GET", f"/channels/{cid}/messages?{q}") or []
+    rows = sorted((r for r in rows if isinstance(r, dict) and str(r.get("id") or "").isdigit()), key=lambda r: int(r["id"]))
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    out = []
+    for r in rows:
+        try:
+            ts = datetime.datetime.fromisoformat(str(r.get("timestamp") or "")).astimezone(kst).strftime("%m-%d %H:%M")
+        except ValueError:
+            ts = "?"
+        a = r.get("author") or {}
+        who = a.get("global_name") or a.get("username") or "?"
+        body = str(r.get("content") or "")
+        for e in r.get("embeds") or []:
+            body += "\n" + " ".join(str(e.get(k) or "") for k in ("title", "description") if e.get(k))
+        files = [str(x.get("filename") or "") for x in r.get("attachments") or []]
+        if files:
+            body += "\n[첨부] " + ", ".join(files)
+        out.append(f"[{ts}] {who}: {body.strip()}")
+    return "\n".join(out) if out else "(글 없음)"
 
 
 # ── 상태 폴더 · 마리나 실행 계층 ─────────────────────────────────────────────
@@ -6417,6 +6458,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("main", help="프로젝트의 메인 방(형과 얘기하며 다른 방을 지휘)을 정한다 — 그 방의 room-send 는 '메인 지시'로 간다")
     p.add_argument("ref")
     p.add_argument("--off", action="store_true", help="메인 지정을 끈다")
+    p = sub.add_parser("read", help="아무 채널 글을 읽기만 한다(관제) — 채널·메시지 링크나 채널 ID. 메시지 링크면 그 글까지")
+    p.add_argument("target")
+    p.add_argument("-n", type=int, default=20, help="몇 개(최대 100, 기본 20)")
     p = sub.add_parser("rename", help="방 별칭을 정한다(빈 이름 = 지움) — 꼬리표·ls 에 같이 보이고 room-send 주소로도 쓴다. 대시보드·폰 rename 과 같은 자리")
     p.add_argument("ref")
     p.add_argument("name")
@@ -6595,6 +6639,8 @@ def main(argv: list[str] | None = None) -> int:
                 ch = "채널 ?" if s["channel"] is None else ("채널 있음" if s["channel"] else "채널 없음")
                 name = room_label(f"{s['project']}/{s['task']}", alias=s.get("alias") or "")
                 print(f"{name}\t{'켜짐' if s['alive'] else '꺼짐'}\t{ch}\t{s['root']}")
+        elif a.cmd == "read":
+            print(read_channel_text(a.target, a.n))
         elif a.cmd == "rename":
             s, alias = set_room_alias(a.ref, a.name)
             ref = f"{s['project']}/{s['task']}"
