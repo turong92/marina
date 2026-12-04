@@ -175,8 +175,18 @@ def install_rules(rec: "dict[str, Any]") -> None:
     return None
 
 
+# 바쁠 때 넣은 글은 대기열로 간다(스펙 4.9 실측): `▸ <글> (alt+m to send immediately)` 줄들, 바닥 `Press up to edit queued messages`
+QUEUED_HINT = "Press up to edit queued messages"
+QUEUED_LINE = "alt+m to send immediately"
+
+
+def _is_queue_line(ln: str) -> bool:
+    return ln.lstrip().startswith("\u25b8") or QUEUED_HINT in ln
+
+
 def _bottom(screen: str) -> str:
-    return "\n".join([ln for ln in screen.splitlines() if ln.strip()][-3:])
+    """바닥 3줄 — 대기열 줄(▸·안내)은 빼고 센다: 대기열이 길어져도 쉼·바쁨 줄이 창 밖으로 밀리지 않게."""
+    return "\n".join([ln for ln in screen.splitlines() if ln.strip() and not _is_queue_line(ln)][-3:])
 
 
 def screen_idle(screen: str) -> bool:
@@ -184,7 +194,7 @@ def screen_idle(screen: str) -> bool:
 
 
 def screen_busy(screen: str) -> bool:
-    return "esc to cancel" in _bottom(screen)
+    return "esc to cancel" in _bottom(screen) or queued_count(screen) > 0     # 대기열에 글이 있다 = 일하는 중
 
 
 def input_holds_text(screen: str) -> bool:
@@ -302,17 +312,23 @@ def context_percent(transcript: Path, window: int = 1_000_000) -> "Optional[int]
     return None
 
 
-def inbound_ids(transcript: Path, channel: Any) -> "list[str]":
-    """이 방(채널 하나, 또는 방+스레드 집합)으로 받은 지시의 message_id — USER_INPUT 만, 순서대로, 중복 없이."""
+def inbound_pairs(transcript: Path, channel: Any) -> "list[tuple[str, str]]":
+    """이 방(채널 하나, 또는 방+스레드 집합)으로 받은 지시의 (message_id, 그 글의 chat_id) — USER_INPUT 만, 순서대로, 중복 없이."""
     chans = ms._chans(channel)
-    out: "list[str]" = []
+    out: "list[tuple[str, str]]" = []
+    seen: "set[str]" = set()
     for o in _objs(transcript):
         if o.get("type") != "USER_INPUT":
             continue
         for m in ms._CHANNEL_TAG.finditer(json.dumps(str(o.get("content") or ""))):
-            if m.group(1) in chans and m.group(2) not in out:
-                out.append(m.group(2))
+            if m.group(1) in chans and m.group(2) not in seen:
+                seen.add(m.group(2))
+                out.append((m.group(2), m.group(1)))
     return out
+
+
+def inbound_ids(transcript: Path, channel: Any) -> "list[str]":
+    return [mid for mid, _ in inbound_pairs(transcript, channel)]
 
 
 # ── 방 입력창 전달 — 코덱스와 같은 이름(marina_discord_wake·bot·session 이 agent_mod 로 부른다) ──
@@ -338,23 +354,39 @@ def selecting(tmux: str) -> bool:
 
 
 def queued_count(screen: str) -> int:
-    return 0                        # agy 는 대기 목록 화면이 없다(실측 못 함) — 바쁠 때 넣은 글은 busy 로만 대기열로 센다
+    """대기열에 쌓인 글 수 = `▸` 줄 수. 대기열 문구(안내·alt+m)가 화면에 있을 때만 센다(본문 속 ▸ 오탐 방지).
+    긴 글은 한 줄로 잘리거나 접힐 수 있어, 접수 판정을 글자 매칭에 기대지 않고 넣기 전후 개수로 비교한다."""
+    if QUEUED_HINT not in screen and QUEUED_LINE not in screen:
+        return 0
+    return sum(1 for ln in screen.splitlines() if ln.lstrip().startswith("\u25b8"))
 
 
 def _taken_sids(rec: "dict[str, Any]") -> "set[str]":
     return {str(r.get("sessionId")) for r in ms.load_sessions() if r.get("sessionId") and r.get("stateDir") != rec.get("stateDir")}
 
 
+def _fresh_rec(rec: "dict[str, Any]") -> "dict[str, Any]":
+    """방 기록을 다시 읽는다 — 새 방의 sessionId 는 SessionStart 훅이 나중에 적는다."""
+    for r in ms.load_sessions():
+        if r.get("stateDir") and r.get("stateDir") == rec.get("stateDir"):
+            return r
+    return rec
+
+
 def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, timeout: "Optional[float]" = None) -> bool:
-    """입력창에 text 를 넣고 transcript 에 marker 가 나오거나(바쁠 때는 늦다) 입력창이 비면(= 접수) True.
-    입력창에 글이 남아 있으면 Enter 를 다시(최대 3번). 호출자가 방 잠금을 쥐고 있어야 한다."""
+    """입력창에 text 를 넣고 접수를 확인한다: transcript 에 marker 가 나오거나, 화면 대기열의 글 수가 넣기 전보다 늘고 입력창이 비면 True
+    (바쁠 때는 transcript 가 늦다). 입력창이 비었다는 것만으로는 접수로 보지 않는다 — 붙여넣기가 씹혀도 비어 있다. 다만 transcript 를
+    아직 못 찾는 방(첫 글 전)은 다른 확인 수단이 없어 1초 뒤 입력창이 비면 접수로 본다. 입력창에 글이 남아 있으면 Enter 를 다시(최대 3번).
+    호출자가 방 잠금을 쥐고 있어야 한다."""
     tr = transcript_of(rec)
     offset = tr.stat().st_size if tr else 0
+    queued_before = queued_count(_screen(name))
     type_text(name, text)
     wait = float(os.environ.get("MARINA_GEMINI_CONFIRM_TIMEOUT") or 8.0) if timeout is None else timeout
     deadline, resent, last_enter, t0 = time.time() + wait, 0, time.time(), time.time()
     while True:
-        tr = tr or transcript_of(rec)
+        if tr is None:
+            tr = transcript_of(_fresh_rec(rec))
         if tr is not None:
             try:
                 with tr.open("rb") as fh:
@@ -365,7 +397,9 @@ def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, t
                 pass
         screen = _screen(name)
         holds = input_holds_text(screen)
-        if not holds and (screen_idle(screen) or screen_busy(screen)) and time.time() - t0 >= 1.0:
+        if not holds and queued_count(screen) > queued_before:
+            return True
+        if tr is None and not holds and (screen_idle(screen) or screen_busy(screen)) and time.time() - t0 >= 1.0:
             return True
         if holds and resent < 3 and time.time() - last_enter >= 1.5:
             ms._tmux("send-keys", "-t", name, "Enter")

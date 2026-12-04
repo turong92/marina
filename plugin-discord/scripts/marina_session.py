@@ -2913,10 +2913,13 @@ def inbound_pairs(transcript: Path, channel_id: Any) -> list[tuple[str, str]]:
     반응을 그 글이 있는 채널에 달아야 하므로 짝으로 돌려준다. 그 밖은 inbound_messages 와 같다.
     읽은 것 = user 기록(턴을 연 메시지) · attachment queued_command(처리 중 끼어든 메시지).
     queue-operation(도착만 함, 아직 안 읽음)은 세지 않는다 — 안 읽은 메시지를 읽은 것으로 표시하지 않게(실측 2026-10-01).
-    코덱스 rollout(rollout-*.jsonl)이면 marina_codex.inbound_ids 로."""
+    코덱스 rollout(rollout-*.jsonl)이면 marina_codex, 제미나이 transcript_full.jsonl 이면 marina_gemini 로."""
     if transcript.name.startswith("rollout-"):
         import marina_codex
         return marina_codex.inbound_pairs(transcript, channel_id)
+    if transcript.name == "transcript_full.jsonl":       # 제미나이(agy) 방 — 받은 지시 목록이 늘 비면 반응 정리·끼어들기 대상이 깨진다(리뷰 I1)
+        import marina_gemini
+        return marina_gemini.inbound_pairs(transcript, channel_id)
     try:
         data = transcript.read_bytes()[-2_000_000:].decode("utf-8", "replace")
     except OSError:

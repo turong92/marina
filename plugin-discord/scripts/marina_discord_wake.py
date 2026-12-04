@@ -227,6 +227,10 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
         return "ignored:noconfig"
     if not enabled(cfg):
         return "ignored:off"
+    try:
+        ms._promote_headless(rec)            # 옛 헤드리스 제미나이 기록(tmux·상태 폴더 없음) — 안 채우면 허용 목록을 못 읽어 글이 조용히 버려진다(리뷰 C1)
+    except ms.SessionError as exc:
+        return "failed:" + str(exc)[:200]
     allow = allow_list(rec)
     if allow is None or (user and allow and str(user) not in allow):
         return "ignored:not-allowed"
@@ -537,6 +541,7 @@ def _announce(rec: dict[str, Any], sender: str, body: str, how: str = "") -> Non
 def _deliver(rec: dict[str, Any], name: str, text: str, before: "Any" = None, wake: bool = True) -> str:
     """방 하나에 글 한 줄을 넣는다(room_send·포럼 글 덧붙임 공용). 잠든 방은 이 글을 첫 지시로 깨우고(started), 떠 있으면
     입력창에 친다(delivered | queued | typed). wake=False 면 잠든 방을 깨우지 않고 보관함에 넣는다(stored). `before` 는 방 잠금 안에서 먼저 불린다(보낸 쪽 속도 제한 같은 검사). 못 하면 SessionError."""
+    ms._promote_headless(rec)                # 옛 헤드리스 제미나이 기록은 여기서 tmux 방으로(리뷰 C1) — SessionError 는 그대로 올라간다
     sd, tmux = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("tmux") or "")
     if not sd.is_dir():
         raise ms.SessionError(f"{name}: 상태 폴더가 없어")

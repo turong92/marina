@@ -150,6 +150,40 @@ mg.type_text("room", "첫 줄\n둘째 줄")
 check(any(c[0] == "paste-buffer" for c in calls) and sink.read_text() == "첫 줄\n둘째 줄", "type_text: 여러 줄은 붙여넣기 버퍼")
 check([c for c in calls if c[0] == "send-keys"][-1][-1] == "Enter", "type_text: 붙여넣기 뒤 Enter 따로")
 
+# 대기열(스펙 4.9) — 바쁠 때 넣은 글(리뷰 I3)
+def qscreen(n, bottom_extra=True):
+    q = "".join(f"▸ 글 {i} (alt+m to send immediately)\n" for i in range(n))
+    return f"본문\n{SEP}\n> \n{SEP}\nesc to cancel        auto\n{q}Press up to edit queued messages\n"
+Q0, Q1, Q3 = qscreen(0), qscreen(1), qscreen(3)
+check(mg.queued_count(Q3) == 3 and mg.queued_count(Q1) == 1 and mg.queued_count(IDLE) == 0, "queued_count: ▸ 줄 수")
+check(mg.queued_count("▸ 본문에 나온 화살표\n" + IDLE) == 0, "queued_count: 대기열 문구 없으면 ▸ 는 세지 않는다")
+check(mg.screen_busy(Q3) and not mg.screen_idle(Q3), "대기열 줄이 쌓여도 바쁨 판정이 바닥 3줄 밖으로 밀리지 않는다")
+
+def run_tac(frames_, rec_, marker="M-1", timeout=1.6, type_hook=None):
+    frames[:] = list(frames_)
+    calls.clear()
+    mg.type_text = type_hook or (lambda name, text: None)
+    return mg.type_and_confirm(rec_, "room", "텍스트 " + marker, marker, timeout=timeout)
+
+SID2 = "99999999-2222-3333-4444-555555555555"
+tp2 = mg.brain_root() / SID2 / ".system_generated" / "logs" / "transcript_full.jsonl"
+tp2.parent.mkdir(parents=True, exist_ok=True)
+tp2.write_text(json.dumps({"type": "USER_INPUT", "content": "옛 글"}) + "\n")
+rec2 = {"sessionId": SID2, "stateDir": str(home / "st2")}
+# 대기열로 들어갔다 = 넣기 전보다 ▸ 가 늘고 입력창이 비었다 → 접수 (esc to cancel 이 바닥 3줄 밖이어도)
+check(run_tac([Q1, Q3], rec2), "대기열 글 수가 늘면 접수(거짓 실패→중복 방지)")
+# 붙여넣기가 씹혀 입력창이 빈 채 그대로 → 접수 아님(거짓 성공→유실 방지)
+check(not run_tac([IDLE, IDLE], rec2), "입력창이 비었다는 것만으로는 접수가 아니다")
+check(not run_tac([BUSY, BUSY], rec2), "바쁜 채 대기열이 안 늘면 접수가 아니다")
+# 새 방 첫 글: 호출 때 sessionId 가 없어도 SessionStart 훅이 나중에 적으면 transcript 표식을 본다
+HOLD = screen("⣯  Generating...", "esc to cancel").replace("{inp}", "긴 글")
+rec3 = {"stateDir": str(home / "st3")}
+def late_sid(name, text):
+    ms.load_sessions = lambda: [{"stateDir": str(home / "st3"), "sessionId": SID2}]
+    with tp2.open("a") as fh:
+        fh.write(json.dumps({"type": "USER_INPUT", "content": text}) + "\n")
+check(run_tac([HOLD, HOLD], rec3, type_hook=late_sid), "루프 안에서 sessionId 를 다시 읽는다")
+
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

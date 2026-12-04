@@ -102,4 +102,39 @@ tmux -L "$MARINA_TMUX_SOCKET" has-session -t "=proj-feat-groom" 2>/dev/null || f
 [ -z "$(ls "$FAKE_OUT" 2>/dev/null)" ] || fail "제미나이 방을 claude 로 띄웠다"
 msess stop proj/feat/groom >/dev/null 2>&1
 
+# 6) 옛 헤드리스 기록(tmux·stateDir 없음 — 2026-12-04 이전)도 wake 한 번에 tmux 방으로 승격되고 그 글이 전달된다(리뷰 C1)
+run <<'PY'
+import os, shutil; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
+items = ms.load_sessions()
+for it in items:
+    if it.get("task") == "feat/groom":
+        it.pop("tmux", None); it.pop("stateDir", None)
+ms.save_sessions(items)
+shutil.rmtree(str(sd))
+m3 = msg(now - 2, "옛 방에서 온 글")
+seed(m3)
+r = mw.wake(ch, "U1", m3["id"])
+check(r == "woke", f"헤드리스 기록 wake 결과: {r}")
+new = ms.find_session("proj/feat/groom")
+check(new.get("tmux") and new.get("stateDir") and Path(new["stateDir"]).is_dir(), f"승격되지 않았다: {new}")
+check(ms.tmux_alive(new.get("tmux") or ""), "승격 뒤 tmux 방이 안 떠 있다")
+finish()
+PY
+msess stop proj/feat/groom >/dev/null 2>&1
+# 6b) room-send 도 같은 승격 — 헤드리스 기록 하나로 받은 글이 보관·전달된다
+run <<'PY'
+import os, shutil; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
+items = ms.load_sessions()
+for it in items:
+    if it.get("task") == "feat/groom":
+        it.pop("tmux", None); it.pop("stateDir", None)
+ms.save_sessions(items)
+shutil.rmtree(str(sd))
+finish()
+PY
+out="$(msess room-send proj/feat/groom "헤드리스 방으로 보낸 말" 2>&1)" || fail "헤드리스 기록에 room-send 실패: $out"
+grep -rq "헤드리스 방으로 보낸 말" "$MARINA_HOME" 2>/dev/null || fail "헤드리스 기록 room-send 글이 보관되지 않았다: $out"
+grep -q '"stateDir"' "$MARINA_HOME/sessions.json" || fail "헤드리스 기록이 승격되지 않았다"
+msess stop proj/feat/groom >/dev/null 2>&1
+
 echo "PASS: test-gemini-room"

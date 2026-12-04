@@ -590,8 +590,9 @@ def _check_files(files: Any, sd: Path) -> list[Path]:
 
 def _default_reply_to(rec: dict[str, Any], chat_id: str) -> str:
     """reply_to 가 비면 이 방의 마지막 받은 지시로 — 답 = 끝 표시(클로드 방의 hook_reply_to 와 같은 효과)."""
-    ro = rollout_of(rec)
-    ids = inbound_ids(ro, chat_id) if ro else []
+    mod = ms.agent_mod(rec) or sys.modules[__name__]        # 제미나이 방은 transcript_full.jsonl — 방 엔진 모듈로(리뷰 I1)
+    ro = mod.rollout_of(rec)
+    ids = mod.inbound_ids(ro, chat_id) if ro else []
     return ids[-1] if ids else ""
 
 
