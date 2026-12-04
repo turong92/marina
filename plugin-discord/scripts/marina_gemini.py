@@ -184,6 +184,14 @@ def _is_queue_line(ln: str) -> bool:
     return ln.lstrip().startswith("\u25b8") or QUEUED_HINT in ln
 
 
+def room_token_file(cfg: "dict[str, Any]", project: str) -> Path:
+    """방 .env 가 가리킬 봇 토큰 — @제미나이 봇(멘션 봇 설정의 그 토큰, SSOT). 없으면 프로젝트 기본 봇으로 되돌아간다.
+    discord_tool 이 방 .env 의 토큰으로 말하므로 이게 곧 방의 답이 나가는 봇 이름이다(리뷰 I4)."""
+    import marina_mention
+    p = marina_mention.token_file(KIND); import sys
+    return p if p.is_file() else ms.token_file(cfg, project)
+
+
 def _bottom(screen: str) -> str:
     """바닥 3줄 — 대기열 줄(▸·안내)은 빼고 센다: 대기열이 길어져도 쉼·바쁨 줄이 창 밖으로 밀리지 않게."""
     return "\n".join([ln for ln in screen.splitlines() if ln.strip() and not _is_queue_line(ln)][-3:])

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -50,8 +51,14 @@ def _session_start(rec: "dict[str, Any]", payload: "dict[str, Any]") -> None:
 def _pre_invocation(rec: "dict[str, Any]", payload: "dict[str, Any]") -> "dict[str, Any]":
     """이어가기(--conversation)는 첫 지시(-i)가 없어 방 규칙이 안 들어간다 — 첫 호출에 systemMessage 로 한 번 넣는다.
     첫 지시에 규칙이 이미 붙어 있으면(새 대화) 넣지 않는다. 대화마다 한 번(systemMessage 는 대화 기록에 남는다)."""
+    if payload.get("invocationNum") != 0:
+        return {}
+    try:                                   # 턴 시작 — 재부팅·충돌로 끊긴 턴을 이어받는 기준(interrupted·resume_unanswered), 안전 재시작도 이걸 본다(리뷰 I5)
+        (Path(str(rec.get("stateDir"))) / "turn-at").write_text(f"{time.time()}\n")
+    except OSError:
+        pass
     conv = str(payload.get("conversationId") or "")
-    if payload.get("invocationNum") != 0 or not _CONV.fullmatch(conv):
+    if not _CONV.fullmatch(conv):
         return {}
     mark = Path(str(rec.get("stateDir"))) / _RULES_MARK
     try:

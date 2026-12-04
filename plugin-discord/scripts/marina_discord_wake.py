@@ -688,7 +688,8 @@ def interrupted(rec: dict[str, Any], now: float) -> bool:
     if not (turn > num("stopped-at") and now - turn < 3600):
         return False
     tr = mb._session_transcript(rec)
-    return bool(tr and ms.unanswered(tr))
+    mod = ms.agent_mod(rec) if ms.is_gemini(rec) else None      # 제미나이 transcript 는 Claude 형식이 아니다(코덱스는 지금까지대로)
+    return bool(tr and (mod.unanswered_mid(rec, tr) if mod else ms.unanswered(tr)))
 
 
 def wake_after_idle(channel: str) -> str:

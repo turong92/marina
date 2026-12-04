@@ -7,7 +7,7 @@
       {"type": "command", "command": "./bin/marina-agy hook PreInvocation", "timeout": 10}
     ],
     "PreToolUse": [
-      {"matcher": "*", "hooks": [{"type": "command", "command": "./bin/marina-agy hook PreToolUse", "timeout": 10}]}
+      {"matcher": "run_command", "hooks": [{"type": "command", "command": "./bin/marina-agy hook PreToolUse", "timeout": 10}]}
     ],
     "Stop": [
       {"type": "command", "command": "./bin/marina-agy hook Stop", "timeout": 15}

@@ -333,9 +333,10 @@ def project_token_file(cfg: dict[str, Any], project: str) -> Path:
     return tf
 
 
-def relink_token(sdir: Path, cfg: dict[str, Any], project: str) -> None:
-    """재시작 때 상태 폴더의 .env 를 지금 설정의 토큰으로 다시 건다. 바뀌었을 때만 한 줄 남긴다."""
-    want = token_file(cfg, project)
+def relink_token(sdir: Path, cfg: dict[str, Any], project: str, token: "Path | None" = None) -> None:
+    """재시작 때 상태 폴더의 .env 를 지금 설정의 토큰으로 다시 건다. 바뀌었을 때만 한 줄 남긴다.
+    token 을 주면 그 파일로(제미나이 방 = @제미나이 봇 토큰, 리뷰 I4)."""
+    want = token or token_file(cfg, project)
     if not want.is_file():
         return                                   # 파일이 없으면 있던 것을 그대로 둔다(벙어리로 만들지 않는다)
     env = sdir / ".env"
@@ -5977,7 +5978,7 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
         cat = ensure_category(dc, cfg, project)
         ensure_archive(dc, cfg, project, cat)
         channel_id = dc.create_text_channel(cfg["guildId"], plan["channel"], cat, title or "제미나이 작업 방")
-        write_state_dir(sdir, channel_id, project_config(cfg, project).get("allow") or [], token_file(cfg, project))
+        write_state_dir(sdir, channel_id, project_config(cfg, project).get("allow") or [], mod.room_token_file(cfg, project))
         record["channelId"] = channel_id
         if callable(first):
             try:
@@ -6293,7 +6294,7 @@ def _promote_headless(s: dict[str, Any]) -> None:
         raise SessionError("채널 기록이 없어 상태 폴더를 못 만들어")
     cfg = load_config()
     sdir = state_dir(project, task)
-    write_state_dir(sdir, str(s["channelId"]), project_config(cfg, project).get("allow") or [], token_file(cfg, project))
+    write_state_dir(sdir, str(s["channelId"]), project_config(cfg, project).get("allow") or [], agent_mod(s).room_token_file(cfg, project))
     items = load_sessions()
     hit = next((x for x in items if x.get("project") == project and x.get("task") == task), None)
     for rec in (s, hit):
@@ -6334,7 +6335,8 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
                                    room=str(s.get("channelId") or ""))
                 _drop_ack_reaction(sdir / "access.json")
                 try:                              # 설정에서 바꾼 봇이 재시작으로 따라온다 — 실패해도 재시작은 막지 않는다
-                    relink_token(sdir, load_config(), str(s.get("project") or ""))
+                    cfg_now, proj = load_config(), str(s.get("project") or "")
+                    relink_token(sdir, cfg_now, proj, mod.room_token_file(cfg_now, proj) if is_gemini(s) else None)
                 except Exception:
                     pass
             if chat:

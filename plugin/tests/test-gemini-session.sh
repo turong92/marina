@@ -32,6 +32,8 @@ cfg["mentionBots"] = {"gemini": {"tokenFile": str(H / "tok-gemini.env")}}
 (H / "discord.json").write_text(json.dumps(cfg))
 PY
 export MARINA_GEMINI_BOOT_WAIT=3
+export MARINA_AGY_BRAIN="$TMPROOT/agy-brain"      # 실 ~/.gemini 를 읽지 않는다
+mkdir -p "$MARINA_AGY_BRAIN"
 ncalls() { ls "$FAKE_AGY_OUT" 2>/dev/null | wc -l | tr -d ' '; }
 wait_agy() { for _ in $(seq 80); do [ "$(ncalls)" -ge "$1" ] && return 0; sleep 0.1; done; return 1; }
 alive() { tmux -L "$MARINA_TMUX_SOCKET" has-session -t "=$1" 2>/dev/null; }
@@ -45,6 +47,7 @@ echo "$out" | grep -q "들여다보기" || fail "attach 안내가 없다: $out"
 rec="$(PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 -c 'import json,marina_session as ms; print(json.dumps(ms.find_session("proj/feat/gs")))')"
 SD="$(printf '%s' "$rec" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["kind"]=="gemini" and r["tmux"]=="proj-feat-gs", r; print(r["stateDir"])')" || fail "기록: $rec"
 [ -f "$SD/access.json" ] || fail "상태 폴더가 안 채워졌다"
+[ "$(readlink "$SD/.env")" = "$MARINA_HOME/tok-gemini.env" ] || fail "방 .env 가 @제미나이 봇 토큰이 아니다: $(readlink "$SD/.env")"
 call="$(ls -d "$FAKE_AGY_OUT"/*/ | head -1)"
 grep -q "DISCORD_STATE_DIR=$SD" "$call/env" || fail "agy 환경에 DISCORD_STATE_DIR 없음"
 grep -q "MARINA_ROOM_KIND=gemini" "$call/env" || fail "agy 환경에 MARINA_ROOM_KIND 없음"
@@ -61,6 +64,7 @@ msess start --all >/dev/null 2>&1 || fail "start --all 실패"
 wait_agy $((before + 1)) || fail "start --all 이 agy 를 안 띄웠다"
 alive proj-feat-gs || fail "start --all 뒤 tmux 가 없다"
 [ -z "$(ls "$FAKE_OUT" 2>/dev/null)" ] || fail "start --all 이 제미나이 방을 claude 로 띄웠다"
+[ "$(readlink "$SD/.env")" = "$MARINA_HOME/tok-gemini.env" ] || fail "재시작이 방 .env 를 기본 봇 토큰으로 되돌렸다: $(readlink "$SD/.env")"
 msess stop proj/feat/gs >/dev/null 2>&1
 
 # 4) 헤드리스 기록(tmux·stateDir 없음) — 처음 start 때 상태 폴더를 만들어 채우고 agy 로 띄운다
@@ -77,13 +81,14 @@ msess start --all >/dev/null 2>&1 || fail "헤드리스 기록 start 실패"
 wait_agy $((before + 1)) || fail "승격된 방이 agy 를 안 띄웠다"
 [ -z "$(ls "$FAKE_OUT" 2>/dev/null)" ] || fail "헤드리스 기록을 claude 로 띄웠다"
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
-import json
+import json, os
 from pathlib import Path
 import marina_session as ms
 r = ms.find_session("proj/old-room")
 assert r.get("tmux") and r.get("stateDir"), f"승격 안 됨: {r}"
 sd = Path(r["stateDir"])
 assert (sd / "access.json").is_file(), "상태 폴더가 안 채워졌다"
+assert os.readlink(str(sd / ".env")).endswith("tok-gemini.env"), "승격된 방 .env: " + os.readlink(str(sd / ".env"))
 assert "C-OLD" in json.loads((sd / "access.json").read_text())["groups"], "access.json 에 채널이 없다"
 assert ms.tmux_alive(r["tmux"]), "tmux 가 없다"
 PY

@@ -60,7 +60,9 @@ steps = inv.get("injectSteps") or []
 check(len(steps) == 1 and mg.GEMINI_RULES in steps[0]["systemMessage"]["systemMessage"], "PreInvocation: 이어가기 첫 호출에 규칙을 systemMessage 로")
 check(gh.handle("PreInvocation", ev("PreInvocation", invocationNum=0)) == {}, "같은 대화에 두 번 넣지 않는다")
 OTHER = "99999999-2222-3333-4444-555555555555"
-check(gh.handle("PreInvocation", ev("PreInvocation", conversationId=OTHER, invocationNum=3)) == {}, "첫 호출(0)이 아니면 안 넣는다")
+check((sd / "turn-at").is_file() and float((sd / "turn-at").read_text()) > 0, "PreInvocation(0) 이 turn-at 을 적는다(리뷰 I5)")
+(sd / "turn-at").unlink()
+check(gh.handle("PreInvocation", ev("PreInvocation", conversationId=OTHER, invocationNum=3)) == {} and not (sd / "turn-at").exists(), "첫 호출(0)이 아니면 안 넣고 turn-at 도 안 적는다")
 check(gh.handle("PreInvocation", ev("PreInvocation", conversationId=OTHER, invocationNum=0, lastUserInput=mg.GEMINI_RULES + "\n시작")) == {},
       "첫 지시에 규칙이 이미 붙어 있으면(-i) 안 넣는다")
 check(gh.handle("PreInvocation", ev("PreInvocation", conversationId=OTHER, invocationNum=0)) == {}, "그 대화는 넣은 것으로 친다")
@@ -166,7 +168,7 @@ out() { MARINA_HOME="$SH_HOME" "$@"; }
 expect() { [ "$1" = "$2" ] || { echo "FAIL: $3 — 기대 [$2] 실제 [$1]"; exit 1; }; }
 
 stub 'echo "{\"decision\":\"deny\",\"reason\":\"x\"}"'
-rm -f "$MARK"
+rm -f "${MARK:?}"
 expect "$(echo '{}' | out "$ENTRY" hook PreToolUse)" '{"decision":"allow"}' "방 밖 PreToolUse 기본값"
 expect "$(echo '{}' | out "$ENTRY" hook Stop)" '{"decision":"allow"}' "방 밖 Stop 기본값"
 expect "$(echo '{}' | out "$ENTRY" hook SessionStart)" '{}' "방 밖 SessionStart 기본값"
@@ -178,6 +180,6 @@ expect "$(echo '{}' | DISCORD_STATE_DIR=/x out "$ENTRY" hook PreToolUse)" '{"dec
 stub 'true'
 expect "$(echo '{}' | DISCORD_STATE_DIR=/x out "$ENTRY" hook PreToolUse)" '{"decision":"allow"}' "입구 출력이 비어도 PreToolUse allow"
 expect "$(echo '{}' | DISCORD_STATE_DIR=/x out "$ENTRY" hook SessionStart)" '{}' "입구 출력이 비어도 SessionStart {}"
-rm -f "$SH_HOME/bin/marina-session-hook"
+rm -f "${SH_HOME:?}/bin/marina-session-hook"
 expect "$(echo '{}' | DISCORD_STATE_DIR=/x out "$ENTRY" hook PreToolUse)" '{"decision":"allow"}' "입구가 없어도 PreToolUse allow"
 echo "PASS test-gemini-hooks"
