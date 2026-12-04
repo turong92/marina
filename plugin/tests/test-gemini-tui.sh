@@ -33,6 +33,12 @@ check(not mg.input_holds_text(IDLE), "빈 입력창")
 check(mg.input_holds_text(TYPED), "입력창에 글")
 check(not mg.input_holds_text("본문\n> 인용 줄\n" + SEP + "\n> \n" + SEP + "\n? for shortcuts\n"), "입력창 밖의 > 줄은 무시")
 check(not mg.input_holds_text(""), "빈 화면")
+# 실측(2026-12-04 e2e): 빈 입력창엔 흐린 안내문이 있다 — capture-pane -e 원문에서 흐린 글은 빈 칸으로
+RAW_HINT = SEP + "\n\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m\n" + SEP + "\n? for shortcuts\n"
+RAW_TYPED = SEP + "\n\x1b[94m>\x1b[39m 고쳐 줘\n" + SEP + "\n? for shortcuts\n"
+check(not mg.input_holds_text(mg.clean_screen(RAW_HINT)), "흐린 안내문은 빈 입력창")
+check(mg.input_holds_text(mg.clean_screen(RAW_TYPED)), "진짜 글은 남는다")
+check(mg.screen_idle(mg.clean_screen(RAW_HINT)), "ANSI 를 벗긴 뒤 판정")
 
 # argv
 rec = {"sessionId": "abc-123", "model": ""}

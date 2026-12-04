@@ -5,6 +5,7 @@
 같은 모듈에 대화형 agy 방(kind "gemini") 코드도 둔다 — 아래 "대화형 방" 절. 함수 이름·시그니처는 marina_codex 와 같다(스펙 4.10).
 """
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -205,6 +206,21 @@ def screen_busy(screen: str) -> bool:
     return "esc to cancel" in _bottom(screen) or queued_count(screen) > 0     # 대기열에 글이 있다 = 일하는 중
 
 
+_DIM = re.compile(r"\x1b\[(?:90|2)m.*?(?:\x1b\[(?:39|22|0)m|$)")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def clean_screen(raw: str) -> str:
+    """capture-pane -e 원문 → 판정용 글. 입력창(`>` 로 시작하는 줄)의 흐린 안내문은 빈 칸으로 지운다 —
+    빈 입력창에 'Auto mode: …' 안내가 흐리게 떠 있어 '쓰던 글'로 오인했다(실측 2026-12-04 e2e)."""
+    out = []
+    for ln in raw.splitlines():
+        if _ANSI.sub("", ln).startswith(">"):
+            ln = _DIM.sub("", ln)
+        out.append(_ANSI.sub("", ln))
+    return "\n".join(out) + ("\n" if raw.endswith("\n") else "")
+
+
 def input_holds_text(screen: str) -> bool:
     """마지막 `────` 두 줄 사이 `> ` 줄에 글이 남아 있나(placeholder 가 있다면 그것도 글로 본다 — 실측 못 함)."""
     lines = screen.splitlines()
@@ -223,7 +239,7 @@ def boot_check(tmux: str, timeout: "Optional[float]" = None) -> str:
     deadline = time.time() + wait
     sent = False
     while True:
-        screen = ms._tmux("capture-pane", "-p", "-t", tmux).stdout or ""
+        screen = _screen(tmux)
         if screen_idle(screen) or screen_busy(screen):      # 입력창이 떠 있으면 문구는 지난 대화일 뿐이다
             return ""
         phrase = next((p for p in PANE_BLOCKING if p in screen), "")
@@ -345,7 +361,7 @@ rollout_of = transcript_of          # 코덱스의 rollout_of 와 같은 이름
 
 
 def _screen(tmux: str) -> str:
-    return ms._tmux("capture-pane", "-p", "-t", tmux).stdout or ""
+    return clean_screen(ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or "")
 
 
 def pane_busy(tmux: str) -> bool:
