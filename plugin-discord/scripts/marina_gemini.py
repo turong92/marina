@@ -1,6 +1,8 @@
 """제미나이(agy, 형 구독) 사용량 창 — `agy usage` 를 읽어 #상태·숫자판이 쓰는 창 모양으로 바꾼다.
 출력(실측 2026-12-03, 탭 구분): `Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-10T04:54:57Z`.
 'Claude and GPT models' 줄도 나오지만 리셋이 1970(= 안 씀)이라 뺀다.
+
+같은 모듈에 대화형 agy 방(kind "gemini") 코드도 둔다 — 아래 "대화형 방" 절. 함수 이름·시그니처는 marina_codex 와 같다(스펙 4.10).
 """
 import json
 import os
@@ -9,7 +11,10 @@ import subprocess
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+
+import marina_session as ms
 
 TTL = 600            # agy 를 매 틱 부르지 않게 10분 캐시(숫자판 이름 변경 주기와 같다)
 _cache: Dict[str, Any] = {}
@@ -118,3 +123,193 @@ def rate_windows(run: Optional[Callable[[], str]] = None, wait: bool = False) ->
     if now - float(_cache.get("ok") or 0) <= TTL * 3:
         return list(_cache.get("val") or [])
     return []
+
+
+# ── 대화형 방(kind "gemini") — 화면 문자열·transcript 줄 모양은 스펙 4.9 실측(agy 1.5.22) ──
+
+KIND = "gemini"
+
+# 이 화면이 남아 있으면 입력이 조용히 삼켜진다. 신뢰 화면만 Enter(기본 Yes)로 넘기고 나머지는 사람 몫.
+PANE_BLOCKING = ("Do you trust the contents of this project?", "Choose your color scheme", "Terms of Service")
+
+GEMINI_RULES = (
+    "이 세션은 Discord 채널에 연결돼 있다. 상대는 Discord 만 보고 이 터미널은 보지 않는다.\n"
+    "- 받은 메시지는 <channel … chat_id=\"…\" message_id=\"…\"> 태그로 온다. 답은 반드시 marina MCP 의 "
+    "reply 도구로 보낸다(chat_id 는 받은 태그의 것, 지시에 대한 끝 보고·답은 reply_to = 그 지시의 message_id).\n"
+    "- 결과·질문·실패/막힘·완료는 reply 로 보낸다. 아직 안 끝난 중간 보고는 progress 도구"
+    "(message_id = 지시 메시지 ID)로 한 줄 남긴다(알림 없음). 짧은 답은 progress 없이 reply 만.\n"
+    "- 이미지는 첨부한다. 10MB 를 넘는 파일은 링크로 보낸다.\n"
+    "- 상대가 볼 결과물(스펙·보고서 md, HTML·목업, 스크린샷)을 만들면 share_file 에 넘기고, "
+    "돌려받은 미리보기 파일을 reply 로 첨부하며 열어보기 주소를 reply 본문에 넣는다.\n"
+    "- 터미널에서 직접 받은 지시의 답은 터미널에 둬도 된다.\n"
+    + ms.REPORT_RULE
+    + ms.ROOM_SEND_RULE
+)
+
+
+def gemini_argv(rec: "dict[str, Any]", resume: bool = False, first: str = "") -> "list[str]":
+    """agy 는 sid 를 미리 못 정한다 — sid 가 있고 resume 일 때만 `--conversation <sid>`. 방 규칙은 첫 지시 앞에 붙인다
+    (이어가기에선 SessionStart 훅이 넣는다 — Task 3)."""
+    sid = str(rec.get("sessionId") or "")
+    argv = ["agy", "--dangerously-skip-permissions"]
+    if rec.get("model"):
+        argv += ["--model", str(rec["model"])]
+    if resume and sid:
+        argv += ["--conversation", sid]
+    if first:
+        argv += ["-i", GEMINI_RULES + "\n" + first]
+    return argv
+
+
+def gemini_env(sdir: Path) -> "dict[str, str]":
+    """전역 agy 플러그인의 MCP·훅이 이 변수로 방을 안다 — 방 밖 agy 실행엔 없으니 아무것도 안 한다."""
+    env = {"DISCORD_STATE_DIR": str(sdir), "MARINA_HOME": str(ms.marina_home()), "MARINA_ROOM_KIND": KIND}
+    for k in ("MARINA_DISCORD_API", "MARINA_CHANNELS_DIR", "MARINA_AGY_BRAIN"):
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    return env
+
+
+def install_rules(rec: "dict[str, Any]") -> None:
+    """워크트리에 GEMINI.md 를 쓰지 않는다(레포 오염) — 규칙은 gemini_argv 의 첫 지시 앞, 이어가기는 훅이 넣는다."""
+    return None
+
+
+def _bottom(screen: str) -> str:
+    return "\n".join([ln for ln in screen.splitlines() if ln.strip()][-3:])
+
+
+def screen_idle(screen: str) -> bool:
+    return "? for shortcuts" in _bottom(screen)
+
+
+def screen_busy(screen: str) -> bool:
+    return "esc to cancel" in _bottom(screen)
+
+
+def input_holds_text(screen: str) -> bool:
+    """마지막 `────` 두 줄 사이 `> ` 줄에 글이 남아 있나(placeholder 가 있다면 그것도 글로 본다 — 실측 못 함)."""
+    lines = screen.splitlines()
+    seps = [i for i, ln in enumerate(lines) if ln.startswith("────")]
+    if len(seps) < 2:
+        return False
+    for ln in lines[seps[-2] + 1:seps[-1]]:
+        if ln.startswith(">"):
+            return bool(ln[1:].strip())
+    return False
+
+
+def boot_check(tmux: str, timeout: "Optional[float]" = None) -> str:
+    """신뢰 화면이면 Enter 를 한 번만 보내고 다시 본다. 색·약관 화면이면 그 문구(사람 몫). 입력창이 뜨면 ""."""
+    wait = float(os.environ.get("MARINA_GEMINI_BOOT_WAIT") or 8.0) if timeout is None else timeout
+    deadline = time.time() + wait
+    sent = False
+    while True:
+        screen = ms._tmux("capture-pane", "-p", "-t", tmux).stdout or ""
+        if screen_idle(screen) or screen_busy(screen):      # 입력창이 떠 있으면 문구는 지난 대화일 뿐이다
+            return ""
+        phrase = next((p for p in PANE_BLOCKING if p in screen), "")
+        if phrase == PANE_BLOCKING[0] and not sent:
+            ms._tmux("send-keys", "-t", tmux, "Enter")
+            sent = True
+        elif phrase and phrase != PANE_BLOCKING[0]:
+            return phrase
+        if time.time() >= deadline:
+            return phrase
+        time.sleep(0.3)
+
+
+def type_text(tmux: str, text: str) -> None:
+    """한 줄은 send-keys -l, 여러 줄은 붙여넣기 버퍼(줄바꿈이 Enter 로 먹히지 않게) — 그 뒤 Enter 는 따로."""
+    ms.tmux_leave_mode(tmux)
+    if "\n" in text:
+        buf = f"marina-gemini-{os.getpid()}"
+        subprocess.run(ms._tmux_base() + ["load-buffer", "-b", buf, "-"], input=text, text=True, capture_output=True)
+        ms._tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", tmux)
+    else:
+        ms._tmux("send-keys", "-t", tmux, "-l", text)
+    time.sleep(float(os.environ.get("MARINA_ENTER_DELAY") or 0.6))
+    ms._tmux("send-keys", "-t", tmux, "Enter")
+
+
+# ── transcript 읽기 — 파일은 끝에서부터 잘라 읽는다(전체 읽기 금지) ──
+
+def brain_root() -> Path:
+    return Path(os.environ.get("MARINA_AGY_BRAIN") or Path.home() / ".gemini" / "antigravity-cli" / "brain")
+
+
+def transcript_of(rec: "dict[str, Any]") -> "Optional[Path]":
+    sid = str(rec.get("sessionId") or "")
+    if not sid:
+        return None
+    p = brain_root() / sid / ".system_generated" / "logs" / "transcript_full.jsonl"
+    return p if p.is_file() else None
+
+
+TAIL = 2 * 1024 * 1024
+BUSY_STALE_S = 1800.0
+
+
+def _objs(path: Path) -> "list[dict[str, Any]]":
+    try:
+        with path.open("rb") as fh:
+            size = fh.seek(0, os.SEEK_END)
+            start = max(0, size - TAIL)
+            fh.seek(start)
+            raw = fh.read()
+    except OSError:
+        return []
+    lines = raw.decode("utf-8", "ignore").split("\n")
+    out = []
+    for ln in (lines[1:] if start > 0 else lines):      # 잘린 첫 줄은 버린다
+        if ln.startswith("{"):
+            try:
+                o = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(o, dict):
+                out.append(o)
+    return out
+
+
+def _epoch(stamp: Any) -> float:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def turn_busy(transcript: Path, now: "Optional[float]" = None, after: float = 0.0) -> bool:
+    """마지막 줄이 USER_INPUT 이거나 status 가 DONE 이 아니면 바쁨. 마지막 줄이 30분 넘었거나, after(이 tmux 가 뜬 때)
+    이전에 끝난 줄이면 재시작으로 끊겨 열린 채 남은 옛 턴이라 바쁨이 아니다."""
+    objs = _objs(transcript)
+    if not objs:
+        return False
+    last = objs[-1]
+    if last.get("type") != "USER_INPUT" and last.get("status") == "DONE":
+        return False
+    at = _epoch(last.get("created_at"))
+    if at < after:
+        return False
+    return (time.time() if now is None else now) - at <= BUSY_STALE_S
+
+
+def context_percent(transcript: Path, window: int = 1_000_000) -> "Optional[int]":
+    for o in reversed(_objs(transcript)):
+        if o.get("type") == "PLANNER_RESPONSE":
+            used = int(o.get("input_tokens") or 0) + int(o.get("cache_read_tokens") or 0)
+            return used * 100 // window
+    return None
+
+
+def inbound_ids(transcript: Path, channel: Any) -> "list[str]":
+    """이 방(채널 하나, 또는 방+스레드 집합)으로 받은 지시의 message_id — USER_INPUT 만, 순서대로, 중복 없이."""
+    chans = ms._chans(channel)
+    out: "list[str]" = []
+    for o in _objs(transcript):
+        if o.get("type") != "USER_INPUT":
+            continue
+        for m in ms._CHANNEL_TAG.finditer(json.dumps(str(o.get("content") or ""))):
+            if m.group(1) in chans and m.group(2) not in out:
+                out.append(m.group(2))
+    return out
