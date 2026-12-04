@@ -136,14 +136,36 @@ CHAT_KINDS = ("chat",) + LOBBY_KINDS          # 제한 세션(--restricted)으�
 
 
 def is_gemini(rec: "dict[str, Any] | None") -> bool:
-    """제미나이 방(kind "gemini") — tmux 세션이 없다. 그 채널 글은 @제미나이 봇(marina_mention.handle_room)이 받아
-    워크트리에서 agy 를 한 번씩 돌려 답한다(형 2026-12-04). 깨우기·훑기는 건너뛴다."""
+    """제미나이 방(kind "gemini") — 코덱스 방처럼 tmux 안 TUI(agy)다. 비-Claude 방 공통 분기는 agent_mod 로 한다."""
     return bool(rec) and (rec or {}).get("kind") == "gemini"
 
 
 def is_codex(rec: "dict[str, Any] | None") -> bool:
     """코덱스 방(kind "codex") — CHAT_KINDS 에는 넣지 않는다(개발 방 규칙을 따른다)."""
     return bool(rec) and (rec or {}).get("kind") == "codex"
+
+
+def agent_mod(rec: "dict[str, Any] | None") -> Any:
+    """비-Claude TUI 방의 엔진 모듈 — 코덱스 방이면 marina_codex, 제미나이 방이면 marina_gemini, 그 밖(클로드·채팅)은 None.
+    '비-Claude TUI 방이면' 뜻인 분기는 is_codex 대신 이걸로 갈라 모듈 함수(argv·boot_check·…)를 부른다."""
+    if is_codex(rec):
+        import marina_codex
+        return marina_codex
+    if is_gemini(rec):
+        import marina_gemini
+        return marina_gemini
+    return None
+
+
+def _agent_argv(rec: dict[str, Any], mod: Any, resume: bool = False, first: str = "") -> list[str]:
+    return getattr(mod, f"{mod.KIND}_argv")(rec, resume, first)
+
+
+def _agent_env(rec: dict[str, Any], mod: Any, sdir: Path) -> dict[str, str]:
+    """엔진별 tmux 환경 — 코덱스는 계정(CODEX_HOME), 제미나이는 상태 폴더·방 종류 표식."""
+    if is_codex(rec):
+        return mod.codex_env(sdir, str(rec.get("codexAccount") or mod.DEFAULT_ACCOUNT))
+    return mod.gemini_env(sdir)
 DEV_LOBBY_CHANNEL = "새-작업"
 DEV_LOBBY_TOPIC = "새 작업(워크트리+채널)을 여는 곳 — \"○○ 작업 열어줘\" 라고 말하면 돼"
 DEV_LOBBY_GUIDE = (
@@ -382,8 +404,8 @@ ROOM_ALIAS_MAX = 40       # marina_paths.write_meta 와 같은 한도
 
 
 def _is_dev_room(rec: dict[str, Any]) -> bool:
-    """개발 방(kind 없음 = 클로드, 또는 코덱스) — 채팅·비서·로비는 폴더 하나를 여럿이 같이 써서 별칭 자리가 없다."""
-    return not rec.get("kind") or is_codex(rec)
+    """개발 방(kind 없음 = 클로드, 또는 코덱스·제미나이) — 채팅·비서·로비는 폴더 하나를 여럿이 같이 써서 별칭 자리가 없다."""
+    return not rec.get("kind") or agent_mod(rec) is not None
 
 
 def _room_meta_file(rec: dict[str, Any]) -> "Path | None":
@@ -1002,9 +1024,9 @@ def session_launch(s: dict[str, Any], resume: bool = False, first: str = "") -> 
     기록도 그 폴더 키로 옮겨 가고 --resume 은 거기서만 찾는다(리뷰 2). 기록이 아직 없을 때만 다시 fork."""
     root = Path(str(s.get("root") or ""))
     sid = str(s.get("sessionId") or "")
-    if is_codex(s):
-        import marina_codex
-        return root, marina_codex.codex_argv(s, resume, first)
+    mod = agent_mod(s)
+    if mod:
+        return root, _agent_argv(s, mod, resume, first)
     if s.get("kind") in CHAT_KINDS or not sid:
         return root, session_argv_simple(s, resume, first)
     tr = find_transcript(sid)
@@ -1083,16 +1105,17 @@ def tmux_start(name: str, cwd: Path, argv: list[str], env_extra: dict[str, str],
             pass
     dashboard_signal()
     time.sleep(float(os.environ.get("MARINA_SESSION_BOOT_WAIT") or 2.0))
+    engine = {"codex": ("codex", "코덱스"), "agy": ("gemini", "제미나이")}.get(argv[0] if argv else "")
     if not tmux_alive(name):
-        if argv and argv[0] == "codex":
-            raise SessionError(f"codex 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && codex")
+        if engine:
+            raise SessionError(f"{argv[0]} 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && {argv[0]}")
         raise SessionError(f"claude 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && claude --channels {PLUGIN}")
-    if argv and argv[0] == "codex":
-        import marina_codex
-        phrase = marina_codex.boot_check(name)
+    if engine:
+        mod = agent_mod({"kind": engine[0]})
+        phrase = mod.boot_check(name)
         if phrase:                 # 업데이트·신뢰 창 같은 막는 화면 — 입력을 조용히 삼키는 방을 만들지 않는다
             tmux_stop(name)
-            raise SessionError(f"코덱스가 '{phrase}' 창에서 멈춰 있어")
+            raise SessionError(f"{engine[1]}가 '{phrase}' 창에서 멈춰 있어")
     _save_launch_env(env_extra.get("DISCORD_STATE_DIR") or "")
 
 
@@ -2053,12 +2076,13 @@ def nudge_unanswered(rec: dict[str, Any], transcript: "Path | None") -> bool:
     **한 지시에 세 번까지** — 시계로 세지 않는다(깨운 글 자체가 기록에 끼어들어 시계식 상한은 1회로 죽었다, 리뷰 I2).
     다음 지시가 오면 그 id 로 다시 세 번. 재시작 이어받기가 방금 글을 넣었으면 비켜 준다(두 글이 겹치지 않게)."""
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    codex = is_codex(rec)
-    if (rec.get("kind") not in CHAT_KINDS and not codex) or not rec.get("tmux") or not transcript:
+    mod = agent_mod(rec)
+    if (rec.get("kind") not in CHAT_KINDS and not mod) or not rec.get("tmux") or not transcript:
         return False
-    if codex:
-        import marina_codex
-        mid = marina_codex.unanswered_mid(rec, transcript)      # 코덱스는 reply 도구 호출 대신 replied.json 으로 답했는지 본다
+    if mod:
+        if not hasattr(mod, "unanswered_mid"):      # 제미나이는 아직 답했는지 가릴 길이 없다(T3b) — 건드리지 않는다
+            return False
+        mid = mod.unanswered_mid(rec, transcript)      # 코덱스는 reply 도구 호출 대신 replied.json 으로 답했는지 본다
     else:
         mid = unanswered_mid(transcript, room_chans(rec))
     if not mid:
@@ -2095,13 +2119,14 @@ def resume_unanswered(rec: dict[str, Any]) -> None:
     if not (turn > num("stopped-at") and time.time() - turn < 3600) or time.time() - num("resume-at") < 600:
         return
     sid = str(rec.get("sessionId") or "")
-    codex = is_codex(rec)
-    if codex:
-        import marina_codex
-        tr = marina_codex.rollout_of(rec)
+    mod = agent_mod(rec)
+    if mod:
+        if not hasattr(mod, "unanswered_mid"):      # 제미나이는 아직 답했는지 가릴 길이 없다(T3b)
+            return
+        tr = mod.rollout_of(rec)
     else:
         tr = find_transcript(sid) if sid else None
-    if not tr or not (marina_codex.unanswered_mid(rec, tr) if codex else unanswered(tr)) or not rec.get("tmux"):
+    if not tr or not (mod.unanswered_mid(rec, tr) if mod else unanswered(tr)) or not rec.get("tmux"):
         return
     (sd / "resume-at").write_text(f"{time.time()}\n")
     import marina_discord_bot as mb
@@ -2180,7 +2205,7 @@ def _hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
             (Path(str(s["stateDir"])) / "turn-at").write_text(f"{time.time()}\n")
         except OSError:
             pass
-    if not s or s.get("kind") in CHAT_KINDS or is_codex(s):      # 채팅방(여자친구)엔 세션 명령을 열지 않는다 · 코덱스 방은 슬래시 없음(1차 비목표)
+    if not s or s.get("kind") in CHAT_KINDS or agent_mod(s):      # 채팅방(여자친구)엔 세션 명령을 열지 않는다 · 코덱스·제미나이 방은 슬래시 없음(1차 비목표)
         return None
     hit = slash_command(str(payload.get("prompt") or ""), str(s["channelId"]))
     if not hit:
@@ -4058,9 +4083,10 @@ def marina_start(root: Path) -> str:
 # ── 명령 ─────────────────────────────────────────────────────────────────────
 
 def preflight(cfg: dict[str, Any], dc: Discord, project: str, task: str,
-              existing: Path | None = None, codex: bool = False) -> dict[str, Any]:
+              existing: Path | None = None, codex: bool = False, gemini: bool = False) -> dict[str, Any]:
     """아무것도 만들기 전에 전부 본다 — 하나라도 걸리면 SessionError. existing = 옮겨 올 대화의 기존 폴더.
-    codex = 코덱스 방: claude 대신 codex 와 계정 폴더(auth.json)를 보고, 채널 겹침은 chat-bot 카테고리에서 본다."""
+    codex = 코덱스 방: claude 대신 codex 와 계정 폴더(auth.json)를 보고, 채널 겹침은 chat-bot 카테고리에서 본다.
+    gemini = 제미나이 방: claude 대신 agy 를 보고, 채널 겹침은 프로젝트 카테고리에서 본다."""
     pc = project_config(cfg, project)
     root = project_root(project)
     tf = project_token_file(cfg, project)     # 프로젝트 토큰이면 전역으로 되돌아가지 않고 분명히 실패한다
@@ -4073,6 +4099,9 @@ def preflight(cfg: dict[str, Any], dc: Discord, project: str, task: str,
         auth = marina_codex.codex_home(marina_codex.codex_cfg(cfg)["account"]) / "auth.json"
         if not auth.is_file() or auth.stat().st_size == 0:
             raise SessionError(f"코덱스 계정 로그인이 없어: {auth} (CODEX_HOME={auth.parent} codex login)")
+    elif gemini:
+        if not shutil.which("agy"):
+            raise SessionError("'agy' 를 찾지 못했어 (brew install --cask antigravity-cli)")
     elif not shutil.which("claude"):
         raise SessionError("'claude' 를 찾지 못했어 (PATH 확인)")
     wt = existing or root / ".claude" / "worktrees" / worktree_dirname(task)
@@ -5594,7 +5623,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
             notes.append("#자료실 에도 올렸어")
         except Exception as exc:
             notes.append(f"#자료실 올리기 실패: {exc}")
-    if rec.get("kind") not in CHAT_KINDS and not is_codex(rec):
+    if rec.get("kind") not in CHAT_KINDS and not agent_mod(rec):
         _remember_share(Path(str(rec.get("stateDir") or "/nonexistent")), files)
     return "reply 의 files 로 첨부할 파일:\n" + "\n".join(str(f) for f in files) + \
         ("\n" + "\n".join(notes) if notes else "")
@@ -5878,7 +5907,7 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
         if from_id or is_chat_project(project):
             raise SessionError("--codex·--gemini 는 개발 방(워크트리)만 — --from·채팅 프로젝트와 같이 못 써")
         return _cmd_new_codex(project, task, base, start, title, first) if codex else \
-            _cmd_new_gemini(project, task, base, start, title)
+            _cmd_new_gemini(project, task, base, start, title, first)
     if is_chat_project(project):
         return cmd_new_chat(task, from_id, title=title, project=project)
     if from_id:
@@ -5923,39 +5952,45 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
     return dict(record, url=f"https://discord.com/channels/{cfg['guildId']}/{channel_id}", warning=warning)
 
 
-def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str) -> dict[str, Any]:
-    """제미나이 방 만들기 — 워크트리 + 프로젝트 카테고리 채널 + 기록(kind gemini)뿐. tmux·상태 폴더는 없다:
-    글은 @제미나이 봇이 받아 marina_mention.handle_room 이 처리한다."""
+def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str, first: Any = "") -> dict[str, Any]:
+    """제미나이 방 만들기 — _cmd_new_codex 와 같은 순서·같은 되돌리기. 달라지는 곳: 채널은 프로젝트 카테고리(코덱스는 chat-bot),
+    tmux 안에서 agy, 첫 안내는 @제미나이 봇 이름으로."""
     import marina_mention
-    if not shutil.which("agy"):
-        raise SessionError("'agy' 를 찾지 못했어 (brew install --cask antigravity-cli)")
+    mod = agent_mod({"kind": "gemini"})
     if "gemini" not in marina_mention.available():
         raise SessionError("@제미나이 봇 토큰이 없어 — 멘션 봇 설정부터")
     cfg = load_config()
     dc = Discord(read_token(cfg))
-    pc = project_config(cfg, project)
-    root = project_root(project)
-    wt = root / ".claude" / "worktrees" / worktree_dirname(task)
-    chan = channel_name(task)
-    if wt.exists():
-        raise SessionError(f"워크트리가 이미 있어: {wt}")
-    if any(s.get("project") == project and s.get("task") == task for s in load_sessions()):
-        raise SessionError(f"세션 기록이 이미 있어: {project}/{task}")
-    dc.list_channels(cfg["guildId"])
-    cat = str(pc.get("categoryId") or "")
-    if cat and find_text_channel(dc, cfg["guildId"], cat, chan):
-        raise SessionError(f"Discord 채널이 이미 있어: #{chan}")
+    plan = preflight(cfg, dc, project, task, gemini=True)
     wt = worktree_create(project, task, base)
     warning = marina_start(wt) if start else ""
-    try:
-        cat = ensure_category(dc, cfg, project)
-        channel_id = dc.create_text_channel(cfg["guildId"], chan, cat, title or "제미나이 작업 방")
-    except Exception as exc:
-        raise SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
-    record = {"project": project, "task": task, "root": str(wt), "kind": "gemini", "channelId": channel_id,
-              "createdAt": int(time.time())}
+    sdir: Path = plan["stateDir"]
+    record = {"project": project, "task": task, "root": str(wt), "kind": mod.KIND,
+              "tmux": plan["tmux"], "stateDir": str(sdir), "createdAt": int(time.time())}
     if title:
         record["title"] = title
+    channel_id = ""
+    try:
+        cat = ensure_category(dc, cfg, project)
+        ensure_archive(dc, cfg, project, cat)
+        channel_id = dc.create_text_channel(cfg["guildId"], plan["channel"], cat, title or "제미나이 작업 방")
+        write_state_dir(sdir, channel_id, project_config(cfg, project).get("allow") or [], token_file(cfg, project))
+        record["channelId"] = channel_id
+        if callable(first):
+            try:
+                first = first(channel_id)
+            except Exception:
+                first = ""
+        tmux_start(plan["tmux"], wt, _agent_argv(record, mod, first=first), _agent_env(record, mod, sdir),
+                   notify_ref=f"{project}/{task}", account=mod.KIND)
+    except Exception as exc:
+        remove_state_dir(sdir)
+        if channel_id:
+            try:
+                dc.delete_channel(channel_id)
+            except SessionError:
+                pass
+        raise SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
     items = load_sessions()
     items.append(record)
     save_sessions(items)
@@ -5963,7 +5998,7 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str)
     try:
         marina_mention.post_as("gemini", channel_id,
                                "♊ 제미나이 작업 방이야. 여기 쓰는 글은 멘션 없이 내가 다 받아서 이 방 워크트리에서 일해. "
-                               "한 번에 하나씩 처리하고, 일하는 동안 온 글은 끝난 뒤 이어서 받아.")
+                               "일하는 동안 온 글은 대기열에 넣었다가 끝난 뒤 이어서 받아.")
     except Exception as exc:
         warning = (warning + " / " if warning else "") + f"안내 메시지 실패: {exc}"
     return dict(record, url=f"https://discord.com/channels/{cfg['guildId']}/{channel_id}", warning=warning)
@@ -6245,14 +6280,36 @@ def room_inbox_restore(sd: Path, taken: "Path | None") -> None:
     room_inbox_done(taken)
 
 
+def _promote_headless(s: dict[str, Any]) -> None:
+    """tmux·상태 폴더 없이 만들어진 옛 제미나이 방 기록(헤드리스, 2026-12-04 이전)을 tmux 방으로 — 처음 띄울 때 상태 폴더를 만들어 채운다.
+    채널이 없으면 못 한다(SessionError). 이미 tmux·상태 폴더가 있으면 아무것도 안 한다."""
+    if not is_gemini(s) or (s.get("tmux") and s.get("stateDir")):
+        return
+    project, task = str(s.get("project") or ""), str(s.get("task") or "")
+    if not s.get("channelId"):
+        raise SessionError("채널 기록이 없어 상태 폴더를 못 만들어")
+    cfg = load_config()
+    sdir = state_dir(project, task)
+    write_state_dir(sdir, str(s["channelId"]), project_config(cfg, project).get("allow") or [], token_file(cfg, project))
+    items = load_sessions()
+    hit = next((x for x in items if x.get("project") == project and x.get("task") == task), None)
+    for rec in (s, hit):
+        if rec is not None:
+            rec.setdefault("tmux", tmux_name(project, task))
+            rec.setdefault("stateDir", str(sdir))
+    if hit is not None:
+        save_sessions(items)
+
+
 def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[str], list[str]]:
     targets = load_sessions() if all_ else [find_session(ref)]
-    if not all_ and is_gemini(targets[0]):
-        raise SessionError("제미나이 방은 띄울 세션이 없어 — 그 채널에 글을 쓰면 @제미나이 봇이 받는다")
     started: list[str] = []
     failed: list[str] = []
     for s in targets:
-        if is_gemini(s):          # tmux 이름이 없어 tmux_alive("") 가 늘 거짓 — 거르지 않으면 claude 를 띄운다(리뷰 치명)
+        try:
+            _promote_headless(s)        # tmux 이름이 없으면 tmux_alive("") 가 늘 거짓 — 승격하지 않으면 claude 를 띄운다(리뷰 치명)
+        except SessionError as exc:
+            failed.append(f"{s.get('project')}/{s.get('task')}: {exc}")
             continue
         label = f"{s.get('project')}/{s.get('task')}"
         name = str(s.get("tmux") or "")
@@ -6265,11 +6322,11 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
             continue
         try:
             sdir = Path(str(s.get("stateDir") or ""))
-            codex = is_codex(s)
+            mod = agent_mod(s)
             if s.get("stateDir") and sdir.is_dir():
-                # 업데이트로 바뀐 스크립트 경로를 다시 적는다 — 코덱스 방은 설정 파일이 없고(훅·MCP 는 띄울 때 인자로) 건너뛴다
+                # 업데이트로 바뀐 스크립트 경로를 다시 적는다 — 코덱스·제미나이 방은 설정 파일이 없고(훅·MCP 는 띄울 때 인자·전역 플러그인) 건너뛴다
                 guard = sdir / "inbox" if s.get("kind") == "dev-lobby" else root
-                if not codex:
+                if not mod:
                     write_settings(sdir, chat_root=guard if chat else None, lobby=s.get("kind") in LOBBY_KINDS,
                                    room=str(s.get("channelId") or ""))
                 _drop_ack_reaction(sdir / "access.json")
@@ -6279,16 +6336,15 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
                     pass
             if chat:
                 ensure_trusted(root)
-            elif not codex:
+            elif not mod:
                 adopt_live_session_id(s)      # /clear 로 갈아탄 대화면 지금 것으로 — 지운 대화를 되살리지 않게
             inbox, taken = room_inbox_take(sdir) if s.get("stateDir") and sdir.is_dir() else ("", None)     # 잠든 동안 온 room-send 글 — 뜰 때 첫 지시에 같이
             try:
                 cwd, argv = session_launch(s, resume=True, first=(first + "\n\n" + inbox) if first and inbox else (first or inbox))
                 t_launch = time.time()
-                if codex:
-                    import marina_codex
-                    acct = str(s.get("codexAccount") or marina_codex.DEFAULT_ACCOUNT)
-                    tmux_start(name, cwd, argv, marina_codex.codex_env(sdir, acct), notify_ref=label, account=acct)
+                if mod:
+                    acct = str(s.get("codexAccount") or mod.DEFAULT_ACCOUNT) if is_codex(s) else mod.KIND
+                    tmux_start(name, cwd, argv, _agent_env(s, mod, sdir), notify_ref=label, account=acct)
                 else:
                     tmux_start(name, cwd, argv,
                                chat_env(sdir) if chat else session_env(sdir), notify_ref=label)
@@ -6298,9 +6354,9 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
             room_inbox_done(taken)
             lock_root(s)
             started.append(label)
-            if codex and not s.get("sessionId"):      # 훅(SessionStart)이 놓쳤을 때를 위해 띄운 뒤 rollout 에서 sid 를 찾는다
+            if is_codex(s) and not s.get("sessionId"):      # 훅(SessionStart)이 놓쳤을 때를 위해 띄운 뒤 rollout 에서 sid 를 찾는다(제미나이는 SessionStart 훅이 적는다)
                 try:
-                    marina_codex.adopt_after_start(s, t_launch)
+                    mod.adopt_after_start(s, t_launch)
                 except Exception:
                     pass
             if not first:           # 첫 지시가 있으면 그것이 이어받기까지 맡는다(턴 하나)
@@ -6722,8 +6778,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"✓ {ref} 별칭: {alias}" if alias else f"✓ {ref} 별칭을 지웠어")
         elif a.cmd == "attach":
             s = find_session(a.ref)
-            if is_gemini(s):
-                raise SessionError("제미나이 방은 tmux 세션이 없어 — Discord 채널에서 본다")
+            if not s.get("tmux"):
+                raise SessionError("이 방은 아직 tmux 세션이 없어 — marina session start 로 먼저 띄워")
             os.execvp("tmux", _tmux_base() + ["attach", "-t", f"={s['tmux']}"])
         elif a.cmd == "start":
             _off_notice()
@@ -6750,7 +6806,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if a.force and a.all:
                 raise SessionError("--force 는 세션 이름을 줘야 한다(--all 과 같이 못 씀)")
-            refs = [f"{x['project']}/{x['task']}" for x in load_sessions() if not is_gemini(x)] if a.all else \
+            refs = [f"{x['project']}/{x['task']}" for x in load_sessions()] if a.all else \
                 [f"{find_session(r)['project']}/{find_session(r)['task']}" for r in a.refs]
             refs = list(dict.fromkeys(refs))          # 별칭+정식 이름이 같은 세션이면 한 번만
             me = _session_from_env()                  # 세션 안에서 부르면 자기 자신은 빼고(자기를 기다리며 멈춘다, 리뷰 I8)
@@ -6775,8 +6831,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if waiting else 0
         elif a.cmd == "stop":
             s = find_session(a.ref)
-            if is_gemini(s):
-                raise SessionError("제미나이 방은 멈출 세션이 없어 — 지우려면 marina session rm")
+            if not s.get("tmux"):
+                raise SessionError("이 방은 tmux 세션이 없어(옛 제미나이 방) — 지우려면 marina session rm")
             tmux_stop(str(s["tmux"]))
             # (의도) 턴 도중 stop → start 하면 이어받기(resume_unanswered)가 안 걸린다 — 형이 끈 방은 '끊긴 방'이 아니다
             try:         # 끈 방은 '끊긴 방'(turn-at > stopped-at)이 아니다 — 재부팅 뒤 첫 훑기가 형이 끈 방을 살리지 않게
