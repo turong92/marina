@@ -158,12 +158,10 @@ def _verdict(rec: dict[str, Any], after: float, now: float, full: bool = True) -
         out.append("작업 폴더가 없음(내리면 못 깨운다)")
     if _attached(name):
         out.append("터미널로 보는 중")
-    codex = ms.is_codex(rec)
-    if codex:
-        import marina_codex
-    if not (marina_codex.input_empty(name) if codex else mb._input_empty(name)):
+    codex = ms.agent_mod(rec)             # 코덱스·제미나이 방은 화면 판정을 그 엔진 모듈에서
+    if not (codex.input_empty(name) if codex else mb._input_empty(name)):
         out.append("입력창이 비어 있지 않음")
-    if (marina_codex.selecting(name) if codex else _selecting(name)):
+    if (codex.selecting(name) if codex else _selecting(name)):
         out.append("선택·계획 승인 창이 떠 있음")
     if out and not full:
         return out
@@ -185,7 +183,7 @@ def _work_stale(rec: dict[str, Any], now: float, quiet: float = BACKGROUND_STALE
     출력을 내는 빌드·요청 로그를 찍는 서버는 살아 있는 것으로 본다(리뷰 I2). 한계: 출력 없이 오래 도는 일은 멈춘 것으로 보인다.
     코덱스 방은 기록 구조가 달라 건드리지 않는다(늘 막는 쪽)."""
     tr = mb._session_transcript(rec)
-    if not tr or ms.is_codex(rec):
+    if not tr or ms.agent_mod(rec):
         return False
     try:
         latest = tr.stat().st_mtime
@@ -330,10 +328,10 @@ class Idler:
                 if last - mb._session_born(name) <= 1.0:
                     continue                                   # 뜬 뒤 실제 활동이 없다 — 캐시에 데울 것이 없다
                 st = _keep_state(rec)
-                if not chat and not ms.is_codex(rec):          # 코덱스 방은 추가 컨텍스트 알림을 확인할 수 없어 제외(조용히 바꾸지 않는다)
+                if not chat and not ms.agent_mod(rec):         # 코덱스·제미나이 방은 추가 컨텍스트 알림을 확인할 수 없어 제외(조용히 바꾸지 않는다)
                     self._maybe_sync(rec, name, ref, last, st, now, every)
-                if ms.is_codex(rec):
-                    continue                                   # 코덱스 방은 컴팩트·캐시 유지 글 대상 아님
+                if ms.agent_mod(rec):
+                    continue                                   # 코덱스·제미나이 방은 컴팩트·캐시 유지 글 대상 아님
                 ca = st.get("continueAfter")
                 if isinstance(ca, (int, float)) and not isinstance(ca, bool):
                     self._continue_tick(rec, name, ref, float(ca), now, last, st.get("compactedFor"))      # 압축이 끝나면 '이어서' 한 줄

@@ -16,14 +16,14 @@ from typing import Any, Optional
 
 
 def _parse_agent_pids(ps_output: str) -> list[str]:
-    # ps -axo pid=,comm= 출력(= "<pid> <실행파일경로>", 인자 없음) → claude/codex 프로세스 pid 목록.
+    # ps -axo pid=,comm= 출력(= "<pid> <실행파일경로>", 인자 없음) → claude/codex/agy(제미나이) 프로세스 pid 목록.
     # comm 에는 프롬프트/인자가 절대 안 붙으므로 파싱이 유저 입력에 오염되지 않는다(정석).
     pids: list[str] = []
     for line in ps_output.splitlines():
         head, _, comm = line.strip().partition(" ")
         if not head.isdigit() or not comm.strip():
             continue
-        if Path(comm.strip()).name in ("claude", "codex"):
+        if Path(comm.strip()).name in ("claude", "codex", "agy"):
             pids.append(head)
     return pids
 

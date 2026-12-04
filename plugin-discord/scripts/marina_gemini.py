@@ -313,3 +313,69 @@ def inbound_ids(transcript: Path, channel: Any) -> "list[str]":
             if m.group(1) in chans and m.group(2) not in out:
                 out.append(m.group(2))
     return out
+
+
+# ── 방 입력창 전달 — 코덱스와 같은 이름(marina_discord_wake·bot·session 이 agent_mod 로 부른다) ──
+
+rollout_of = transcript_of          # 코덱스의 rollout_of 와 같은 이름
+
+
+def _screen(tmux: str) -> str:
+    return ms._tmux("capture-pane", "-p", "-t", tmux).stdout or ""
+
+
+def pane_busy(tmux: str) -> bool:
+    return screen_busy(_screen(tmux))
+
+
+def input_empty(tmux: str) -> bool:
+    screen = _screen(tmux)
+    return (screen_idle(screen) or screen_busy(screen)) and not input_holds_text(screen)
+
+
+def selecting(tmux: str) -> bool:
+    return any(p in _screen(tmux) for p in PANE_BLOCKING)
+
+
+def queued_count(screen: str) -> int:
+    return 0                        # agy 는 대기 목록 화면이 없다(실측 못 함) — 바쁠 때 넣은 글은 busy 로만 대기열로 센다
+
+
+def _taken_sids(rec: "dict[str, Any]") -> "set[str]":
+    return {str(r.get("sessionId")) for r in ms.load_sessions() if r.get("sessionId") and r.get("stateDir") != rec.get("stateDir")}
+
+
+def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, timeout: "Optional[float]" = None) -> bool:
+    """입력창에 text 를 넣고 transcript 에 marker 가 나오거나(바쁠 때는 늦다) 입력창이 비면(= 접수) True.
+    입력창에 글이 남아 있으면 Enter 를 다시(최대 3번). 호출자가 방 잠금을 쥐고 있어야 한다."""
+    tr = transcript_of(rec)
+    offset = tr.stat().st_size if tr else 0
+    type_text(name, text)
+    wait = float(os.environ.get("MARINA_GEMINI_CONFIRM_TIMEOUT") or 8.0) if timeout is None else timeout
+    deadline, resent, last_enter, t0 = time.time() + wait, 0, time.time(), time.time()
+    while True:
+        tr = tr or transcript_of(rec)
+        if tr is not None:
+            try:
+                with tr.open("rb") as fh:
+                    fh.seek(offset)
+                    if marker.encode() in fh.read():
+                        return True
+            except OSError:
+                pass
+        screen = _screen(name)
+        holds = input_holds_text(screen)
+        if not holds and (screen_idle(screen) or screen_busy(screen)) and time.time() - t0 >= 1.0:
+            return True
+        if holds and resent < 3 and time.time() - last_enter >= 1.5:
+            ms._tmux("send-keys", "-t", name, "Enter")
+            resent, last_enter = resent + 1, time.time()
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
+def unanswered_mid(rec: "dict[str, Any]", transcript: Path) -> str:
+    """코덱스와 같은 판정(replied.json 대조) — 받은 지시 id 만 transcript 에서 읽는다."""
+    import marina_codex
+    return marina_codex.unanswered_from(rec, inbound_ids(transcript, ms.room_chans(rec)))

@@ -219,8 +219,6 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
     if not rec:
         return "ignored:unknown"
-    if ms.is_gemini(rec):                # 제미나이 방엔 깨울 세션이 없다 — @제미나이 봇이 글마다 받는다
-        return "ignored:gemini"
     if str(thread or "").isdigit():      # 켜져 있어도(= 아래에서 alive 로 빠져도) 적는다 — 훅이 이 글을 이 방 지시로 보게
         ms.remember_room_thread(str(rec.get("stateDir") or "/nonexistent"), str(thread))
     try:
@@ -232,11 +230,11 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
     allow = allow_list(rec)
     if allow is None or (user and allow and str(user) not in allow):
         return "ignored:not-allowed"
-    if _calls_mention_bot(cfg, str(thread or channel), str(message or "")):
+    if not (ms.is_gemini(rec) and not thread) and _calls_mention_bot(cfg, str(thread or channel), str(message or "")):
         return "ignored:mention-bot"         # 멘션 봇이 스레드에 답한다 — 방을 깨우지 않는다(리뷰 I2)
     name = str(rec.get("tmux") or "")
     if ms.tmux_alive(name):
-        if ms.is_codex(rec):                 # 코덱스 방엔 채널 플러그인이 없다 — 입력창에 직접 넣는다
+        if ms.agent_mod(rec):                # 코덱스·제미나이 방엔 채널 플러그인이 없다 — 입력창에 직접 넣는다
             import marina_codex
             return marina_codex.deliver_missed(rec, cfg, str(message or ""), str(thread or ""))
         return "alive"                       # 그 세션의 채널 플러그인이 직접 받는다
@@ -542,7 +540,7 @@ def _deliver(rec: dict[str, Any], name: str, text: str, before: "Any" = None, wa
     sd, tmux = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("tmux") or "")
     if not sd.is_dir():
         raise ms.SessionError(f"{name}: 상태 폴더가 없어")
-    codex, how = ms.is_codex(rec), ""
+    mod, how = ms.agent_mod(rec), ""
     with ms.room_lock(sd) as got:
         if not got:
             raise ms.SessionError(f"{name}: 다른 쪽이 이 방을 켜거나 내리는 중이야 — 잠시 뒤에 다시")
@@ -563,17 +561,16 @@ def _deliver(rec: dict[str, Any], name: str, text: str, before: "Any" = None, wa
                 how = "started"
             elif not ms.tmux_alive(tmux):
                 raise ms.SessionError(f"{name}: 방을 못 띄웠어 — {(failed[0] if failed else '알 수 없는 이유')[:200]}")
-        if not how and codex:            # 코덱스는 채널 플러그인이 없다 — 입력창에 넣고 rollout(바쁘면 대기 목록)으로 확인. 바빠도 넣는다(steer)
-            import marina_codex
-            if marina_codex.selecting(tmux):
+        if not how and mod:              # 코덱스·제미나이는 채널 플러그인이 없다 — 입력창에 넣고 기록(바쁘면 대기 목록)으로 확인. 바빠도 넣는다(steer)
+            if mod.selecting(tmux):
                 raise ms.SessionError(f"{name}: 선택·확인 창이 떠 있어 글을 못 넣었어")
-            if not marina_codex.input_empty(tmux):
+            if not mod.input_empty(tmux):
                 raise ms.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
             busy = mb._room_busy(rec)[1]
             mark = re.split(r'["\\]', text, 1)[0][:90]      # 확인 표식 = 머리말+글 앞부분(따옴표·역슬래시 앞까지 — rollout JSON 에선 이스케이프된다). 보낸 방만으론 이전 대기 글과 구분이 안 된다
-            if not marina_codex.type_and_confirm(rec, tmux, text, mark):
+            if not mod.type_and_confirm(rec, tmux, text, mark):
                 raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
-            how = "queued" if busy or marina_codex.queued_count(marina_codex._screen(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열
+            how = "queued" if busy or mod.queued_count(mod._screen(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열
     if not how:                           # 떠 있는 클로드 방 — 잠금은 놓고 쉬는 순간 입력창에 친다(치자마자 돌아온다)
         if mb.run_slash(tmux, text, str(rec["channelId"]), "", settle=0.5, timeout=ROOM_SEND_WAIT_S, return_after_type=True):
             for i in range(SAY_CHECK_TRIES):
@@ -617,8 +614,8 @@ def room_send(ref: str, message: str, sender_ref: "str | None" = None, notice: b
     wake = wake or alias_wake
     rec = ms.find_session(ref)
     name = f"{rec.get('project')}/{rec.get('task')}"
-    if rec.get("kind") and not ms.is_codex(rec):          # 허용 목록: kind 없음(클로드 개발 방) 또는 codex 만
-        raise ms.SessionError(f"{name} 은 개발 방이 아니야 — room-send 는 개발 방(클로드·코덱스)끼리만 써")
+    if rec.get("kind") and not ms.agent_mod(rec):         # 허용 목록: kind 없음(클로드 개발 방) 또는 codex·gemini 만
+        raise ms.SessionError(f"{name} 은 개발 방이 아니야 — room-send 는 개발 방(클로드·코덱스·제미나이)끼리만 써")
     sender = room_sender() if sender_ref is None else sender_ref
     if sender == name:
         raise ms.SessionError("자기 자신에게는 보낼 수 없어")

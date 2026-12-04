@@ -49,13 +49,8 @@ export function startMentionBots(tokens: string, guild: string, py: string, scri
       if (msg.guildId !== guild || !client.user) return;
       if (msg.author.id === client.user.id) return;                    // 자기 글
       if (msg.type === MessageType.ThreadStarterMessage) return;
-      // 제미나이 작업 방: 그 채널 글은 멘션 없이도 전부 제미나이가 받는다(형 2026-12-04, marina_mention.handle_room)
-      if (llm === "gemini" && geminiRooms().has(msg.channelId)) {
-        const child = spawn(py, [script, "room", "--channel", msg.channelId, "--message", msg.id],
-          { env: childEnv, stdio: "ignore", detached: true });
-        child.unref();
-        return;
-      }
+      // 제미나이 작업 방: tmux TUI 세션이라 그 채널 글은 marina_discord_wake 가 입력창에 넣는다 — 멘션 봇은 손대지 않는다
+      if (llm === "gemini" && geminiRooms().has(msg.channelId)) return;
       if (!msg.mentions.users.has(client.user.id)) return;             // 멘션된 것만(봇 글도 멘션됐을 때만)
       // 떼어 낸다 — LLM 이 몇 분 돌아도 다음 멘션을 막지 않게
       const child = spawn(py, [script, "handle", "--llm", llm, "--channel", msg.channelId, "--message", msg.id],

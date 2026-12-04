@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
-# 제미나이 작업 방(형 2026-12-04) — `session new --gemini` 는 tmux 없이 워크트리+채널+기록(kind gemini)만 만들고,
-# 그 채널 글은 멘션 없이 @제미나이 봇이 받아(handle_room) 워크트리에서 쓰기 가능으로 돌려 답한다. 깨우기는 건너뛴다.
+# 제미나이 방 인바운드 — 방은 tmux 안 agy 라 그 채널 글은 wake 가 입력창에 넣는다(코덱스와 같은 경로).
+# 헤드리스(멘션 봇이 글마다 agy -p) 경로는 없다. 가짜 agy 는 입력줄을 파일에 남기고 쉼/바쁨 줄을 그린다.
 set -euo pipefail
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/harness.sh"
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/session_fixture.sh"
 start_fake_discord
-export FD TMPROOT
-mkdir -p "$TMPROOT/fakebin"
-printf '#!/bin/sh\nexit 0\n' > "$TMPROOT/fakebin/agy"; chmod +x "$TMPROOT/fakebin/agy"
-export PATH="$TMPROOT/fakebin:$PATH"
+fail() { echo "FAIL: $*"; exit 1; }
+export FD TMPROOT MARINA_GEMINI_BOOT_WAIT=3 MARINA_GEMINI_CONFIRM_TIMEOUT=4 MARINA_ENTER_DELAY=0.3
+export MARINA_AGY_BRAIN="$TMPROOT/agy-brain"                    # 실 ~/.gemini 를 읽지 않는다
+mkdir -p "$MARINA_AGY_BRAIN"
+
+# 가짜 agy — 입력창 줄(────/>/────)과 쉼(? for shortcuts)·바쁨(esc to cancel, $TMPROOT/agy-busy 가 있으면) 줄을 그리고, 받은 줄을 agy-in 에 적는다
+cat > "$TMPROOT/bin/agy" <<SH
+#!/bin/sh
+draw() { printf '────\n> \n────\n'; if [ -e "$TMPROOT/agy-busy" ]; then echo 'esc to cancel'; else echo '? for shortcuts'; fi; }
+draw
+while IFS= read -r line; do
+  printf '%s\n' "\$line" >> "$TMPROOT/agy-in"
+  draw
+done
+SH
+chmod +x "$TMPROOT/bin/agy"
 printf 'DISCORD_BOT_TOKEN=tok-gemini\n' > "$MARINA_HOME/tok-gemini.env"
 printf 'tok-gemini\n' > "$FD/extra_tokens"
 python3 - <<'PY'
@@ -19,110 +31,75 @@ cfg = json.loads((H / "discord.json").read_text())
 cfg["mentionBots"] = {"gemini": {"tokenFile": str(H / "tok-gemini.env")}}
 (H / "discord.json").write_text(json.dumps(cfg))
 PY
+touch "$TMPROOT/agy-in"
+msess new proj feat/groom --gemini --no-start >/dev/null 2>&1 || fail "제미나이 방 만들기 실패"
 
-out=$(msess new proj feat/groom --gemini --no-start 2>&1) || { echo "FAIL: 제미나이 방 만들기: $out"; exit 1; }
-case "$out" in *"들여다보기"*) echo "FAIL: tmux 없는 방에 attach 안내: $out"; exit 1 ;; esac
-
-PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
-import json, os
+cat > "$TMPROOT/prelude.py" <<'PY'
+import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
-import marina_mention as mm
-import marina_discord_wake as wk
-FD, H = Path(os.environ["FD"]), Path(os.environ["MARINA_HOME"])
+import marina_discord_wake as mw
+FD = Path(os.environ["FD"]); T = Path(os.environ["TMPROOT"])
 fails = []
 def check(c, m):
     if not c: fails.append(m)
-def log():
-    f = FD / "log.jsonl"
-    return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
-
-rec = ms.find_session("proj/feat/groom")
-check(rec and rec.get("kind") == "gemini" and not rec.get("tmux") and not rec.get("stateDir"), f"기록: {rec}")
-check(rec and Path(rec["root"]).is_dir(), "워크트리 생김")
-ch = rec["channelId"]
-check(any(x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages" and x["a"] == "Bot tok-gemini" for x in log()),
-      "첫 안내는 제미나이 봇 명의")
-check(mm.room_of(ch) is not None and mm.room_of("nope") is None, "room_of")
-check(wk.wake(ch, user="U1", message="1") == "ignored:gemini", "깨우기 건너뜀")
-
-mm.save_bot_id("gemini", "UG"); mm.save_bot_id("claude", "UC")
-allow = (json.loads((H / "discord.json").read_text())["projects"]["proj"].get("allow") or ["?"])[0]
-calls = []
-def fake_run(root, prompt, conv):
-    calls.append({"root": str(root), "prompt": prompt, "conv": conv}); return ("끝났어", "conv-room")
-def seed(msgs):
-    (FD / "messages.json").write_text(json.dumps({ch: msgs}))
-
-# 1) 멘션 없는 형 글 → 워크트리에서 돌리고 그 글에 답장, 대화 id 저장
-seed([{"id": "500", "content": "README 고쳐 줘", "author": {"id": allow, "username": "형"}}])
-n = len(log())
-check(mm.handle_room(ch, "500", run=fake_run) == "ok", "handle_room ok")
-check(calls and calls[-1]["root"] == rec["root"] and calls[-1]["conv"] == "", f"워크트리·새 대화: {calls[-1:]}")
-check("README 고쳐 줘" in calls[-1]["prompt"] and "owner-decisions.md" in calls[-1]["prompt"] and "커밋은 형이 시킬 때만" in calls[-1]["prompt"],
-      calls[-1]["prompt"][:300])
-sent = [x for x in log()[n:] if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages"]
-check(sent and sent[0]["a"] == "Bot tok-gemini" and (sent[0]["b"].get("message_reference") or {}).get("message_id") == "500",
-      f"그 글에 답장: {sent}")
-check(mm.conv_get("gemini", f"room-{ch}") == "conv-room", "대화 id 저장")
-
-# 2) 다음 글은 같은 대화를 잇는다
-seed([{"id": "501", "content": "테스트도", "author": {"id": allow, "username": "형"}}])
-mm.handle_room(ch, "501", run=fake_run)
-check(calls[-1]["conv"] == "conv-room", f"이어쓰기: {calls[-1]['conv']}")
-
-# 3) 거르기 — 허용 안 된 사람·자기 글·다른 봇을 맨 앞에 부른 글·방 아닌 채널
-k = len(calls)
-seed([{"id": "502", "content": "해 줘", "author": {"id": "STRANGER", "username": "x"}},
-      {"id": "503", "content": "답", "author": {"id": "UG", "username": "제미나이", "bot": True}},
-      {"id": "504", "content": "<@UC> 리뷰", "author": {"id": allow, "username": "형"}}])
-check(mm.handle_room(ch, "502", run=fake_run) == "skip:not-allowed", "허용 목록 밖")
-check(mm.handle_room(ch, "503", run=fake_run) == "skip:self", "자기 글")
-check(mm.handle_room(ch, "504", run=fake_run) == "skip:other-bot", "다른 봇 몫")
-check(mm.handle_room("nope", "504", run=fake_run) == "skip:not-room", "방 아님")
-check(len(calls) == k, "거른 글은 안 돌린다")
-
-seed([{"id": "505", "type": 6, "content": "", "author": {"id": allow, "username": "형"}},
-      {"id": "506", "content": "  ", "author": {"id": allow, "username": "형"}},
-      {"id": "507", "content": "고쳐", "author": {"id": "UC", "username": "클로드", "bot": True}}])
-check(mm.handle_room(ch, "505", run=fake_run) == "skip:system", "고정 같은 시스템 글")
-check(mm.handle_room(ch, "506", run=fake_run) == "skip:empty", "빈 글")
-check(mm.handle_room(ch, "507", run=fake_run) == "skip:not-allowed", "봇 글은 쓰기 실행에 안 넣는다")
-check(len(calls) == k, "거른 글은 안 돌린다")
-
-# 4) 실패해도 다시 돌리지 않는다(쓰기 실행 중복 방지)
-k = len(calls)
-def bad_run(root, prompt, conv):
-    calls.append({"conv": conv}); return (mm.FAILED + "(종료 코드 1)", "")
-seed([{"id": "508", "content": "또 해", "author": {"id": allow, "username": "형"}}])
-mm.handle_room(ch, "508", run=bad_run)
-check(len(calls) == k + 1, f"재시도 없음: {len(calls) - k}번")
-
-# 5) start --all·단독 start 가 제미나이 방에 claude 를 띄우지 않는다(리뷰 치명)
-started, failed = ms.cmd_start(all_=True)
-check("proj/feat/groom" not in started and not any("groom" in f for f in failed), f"start --all 건너뜀: {started} {failed}")
-try:
-    ms.cmd_start("proj/feat/groom"); check(False, "단독 start 는 거절")
-except ms.SessionError:
-    pass
-
-# 6) 쓰기 실행 — 읽기 전용 환경 변수를 넘기지 않는다
-check("--dangerously-skip-permissions" in mm.room_argv("p", "") and mm.room_argv("p", "c")[-2:] == ["--conversation", "c"], "room_argv")
-import subprocess
-seen_env = {}
-class FakeP:
-    returncode = 0; pid = 0
-    def communicate(self, timeout=None): return ('{"response": "ok", "conversation_id": "c1"}', "")
-orig = subprocess.Popen
-subprocess.Popen = lambda argv, **kw: (seen_env.update(kw["env"]), FakeP())[1]
-os.environ["MARINA_AGY_READONLY"] = "1"
-try:
-    check(mm.run_room(Path(rec["root"]), "p", "") == ("ok", "c1"), "run_room 결과")
-finally:
-    subprocess.Popen = orig
-check("MARINA_AGY_READONLY" not in seen_env, "읽기 전용 env 를 넘기지 않는다")
-
-if fails:
-    print("FAIL:"); [print(" -", f) for f in fails]; raise SystemExit(1)
-print("PASS: test-gemini-room")
+def finish():
+    if fails:
+        print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+rec = ms.find_session("proj/feat/groom"); sd = Path(rec["stateDir"]); ch = rec["channelId"]
+now = time.time()
+def snow(t): return str((int(t * 1000) - 1420070400000) << 22)
+def msg(t, text, user="U1"):
+    return {"id": snow(t), "type": 0, "content": text, "channel_id": ch, "author": {"id": user, "username": "sumin", "bot": False}, "attachments": []}
+def seed(*rows): (FD / "messages.json").write_text(json.dumps({ch: list(rows)}))
+def typed(): return (T / "agy-in").read_text()
 PY
+run() { PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$@"; }
+
+# 1) 헤드리스 경로는 없다 — 멘션 봇이 제미나이 방 글을 따로 받지 않는다
+run <<'PY'
+import os; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
+import marina_mention as mm
+check(not hasattr(mm, "handle_room") and not hasattr(mm, "run_room"), "handle_room·run_room 이 남아 있다")
+check(rec.get("tmux") and ms.tmux_alive(rec["tmux"]), "방은 tmux 로 떠 있다")
+finish()
+PY
+
+# 2) 떠 있는 방에 온 글 — 깨우기를 건너뛰지 않고 입력창에 넣어 전달(delivered), 같은 글은 두 번 안 넣는다
+run <<'PY'
+import os; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
+m1 = msg(now - 5, "README 고쳐 줘")
+seed(m1)
+r = mw.wake(ch, "U1", m1["id"])
+check(r == "delivered", f"wake 결과: {r}")
+check(typed().count(f'message_id="{m1["id"]}"') == 1 and "README 고쳐 줘" in typed(), f"입력창에 글이 들어갔다: {typed()!r}")
+r2 = mw.wake(ch, "U1", m1["id"])
+check(r2 == "nothing" and typed().count(m1["id"]) == 1, f"같은 글 두 번째: {r2}")
+finish()
+PY
+
+# 3) 바쁜 방(esc to cancel)에도 글은 사라지지 않고 입력창에 들어간다
+touch "$TMPROOT/agy-busy"
+run <<'PY'
+import os; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
+m2 = msg(now - 3, "테스트도 돌려 줘")
+seed(m2)
+r = mw.wake(ch, "U1", m2["id"])
+check(r == "delivered", f"바쁠 때 wake 결과: {r}")
+check(typed().count(f'message_id="{m2["id"]}"') == 1, f"바쁠 때도 입력창에 들어갔다: {typed()!r}")
+finish()
+PY
+rm -f "${TMPROOT:?}/agy-busy"
+
+# 4) 방끼리 글(room-send)도 제미나이 방에 간다
+out="$(msess room-send proj/feat/groom "다른 방에서 온 말" 2>&1)" || fail "room-send 실패: $out"
+grep -q "다른 방에서 온 말" "$TMPROOT/agy-in" || fail "room-send 글이 입력창에 안 들어갔다: $(cat "$TMPROOT/agy-in")"
+
+# 5) stop 뒤 start --all 은 제미나이 방을 agy 로만 띄우고 claude 는 안 띄운다
+msess stop proj/feat/groom >/dev/null 2>&1 || fail "stop 실패"
+msess start --all >/dev/null 2>&1 || fail "start --all 실패"
+tmux -L "$MARINA_TMUX_SOCKET" has-session -t "=proj-feat-groom" 2>/dev/null || fail "start --all 뒤 방이 없다"
+[ -z "$(ls "$FAKE_OUT" 2>/dev/null)" ] || fail "제미나이 방을 claude 로 띄웠다"
+msess stop proj/feat/groom >/dev/null 2>&1
+
+echo "PASS: test-gemini-room"

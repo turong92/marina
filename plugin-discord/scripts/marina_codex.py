@@ -820,7 +820,8 @@ def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", 
         last = msgs[-1]
         lch, lid = str(last.get("channel_id") or rec["channelId"]), str(last["id"])
         text = "\n".join(mw._tag(m, str(rec["channelId"])) for m in msgs)
-        if not type_and_confirm(rec, name, text, lid):
+        tc = type_and_confirm if ms.is_codex(rec) else ms.agent_mod(rec).type_and_confirm
+        if not tc(rec, name, text, lid):
             mb._log(f"codex deliver {rec.get('task')}: 전달 확인 실패 {lid}")
             try:
                 dc.add_reaction(lch, lid, "\u26a0\ufe0f")
@@ -877,7 +878,11 @@ def selecting(tmux: str) -> bool:
 def unanswered_mid(rec: dict[str, Any], rollout: Path) -> str:
     """받은 지시 중 아직 reply 로 답하지 않은 마지막 것의 message_id, 없으면 "".
     답했다 = replied.json.mid 가 마지막 지시이거나 그 뒤. 목록에 없는 mid 는 숫자(스노우플레이크)면 크기로 비교한다."""
-    ids = inbound_ids(rollout, ms.room_chans(rec))
+    return unanswered_from(rec, inbound_ids(rollout, ms.room_chans(rec)))
+
+
+def unanswered_from(rec: dict[str, Any], ids: "list[str]") -> str:
+    """unanswered_mid 의 판정부 — 받은 지시 id 목록으로(제미나이도 같이 쓴다)."""
     if not ids:
         return ""
     last = ids[-1]

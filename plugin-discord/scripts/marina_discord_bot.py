@@ -98,7 +98,7 @@ _usage_cache: dict[str, Any] = {"at": 0.0, "val": []}
 
 def _row_account(rec: dict[str, Any], alive: bool) -> str:
     """방 줄 계정 — 떠 있으면 실제로 띄운 계정, 잠들었으면 다음에 깨어날 계정(토큰이 없으면 a 로 뜨니 a)."""
-    if rec.get("kind") in ms.CHAT_KINDS:
+    if rec.get("kind") in ms.CHAT_KINDS or ms.is_gemini(rec):     # 제미나이 방의 account-running("gemini")은 계정이 아니다
         return ms.ACCOUNT_DEFAULT
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     if alive:
@@ -116,7 +116,7 @@ def account_tick() -> None:
     dc = None
     for rec in ms.load_sessions():
         kind = str(rec.get("kind") or "")
-        if kind in ms.CHAT_KINDS or kind.endswith("lobby") or not rec.get("channelId"):
+        if kind in ms.CHAT_KINDS or ms.is_gemini(rec) or kind.endswith("lobby") or not rec.get("channelId"):
             continue
         sd = Path(str(rec.get("stateDir") or "/nonexistent"))
         if not sd.is_dir() or not ms.tmux_alive(str(rec.get("tmux") or "")):
@@ -260,13 +260,13 @@ def _pane_busy(name: str) -> tuple[bool, bool]:
 
 
 def _room_busy(rec: dict[str, Any]) -> tuple[bool, bool]:
-    """(켜짐, 작업 중) — 코덱스 방은 화면(esc to interrupt) 또는 rollout 의 열린 턴 중 하나라도 바쁨이면 바쁨. 클로드 방은 `_pane_busy`."""
+    """(켜짐, 작업 중) — 코덱스·제미나이 방은 화면 또는 기록의 열린 턴 중 하나라도 바쁨이면 바쁨. 클로드 방은 `_pane_busy`."""
     name = str(rec.get("tmux") or "")
-    if not ms.is_codex(rec):
+    marina_codex = ms.agent_mod(rec)          # 이름은 그대로 — 모듈마다 같은 이름(rollout_of·pane_busy·turn_busy)을 둔다
+    if not marina_codex:
         return _pane_busy(name)
     if not ms.tmux_alive(name):
         return False, False
-    import marina_codex
     try:      # 코덱스 쪽 예외(rollout 이 archive 로 옮겨지는 경합 등)가 snapshot 으로 올라가 클로드 #상태까지 깨뜨리지 않게
         ro = marina_codex.rollout_of(rec)
         # 이 tmux 가 뜬 뒤 시작한 턴만 친다 — 재시작으로 끊겨 열린 채 남은 옛 턴이 30분 바쁨으로 보이면 이어받기가 막힌다
@@ -277,6 +277,10 @@ def _room_busy(rec: dict[str, Any]) -> tuple[bool, bool]:
 
 
 def _ctx_percent(rec: dict[str, Any]) -> float | None:
+    if ms.is_gemini(rec):
+        import marina_gemini
+        ro = marina_gemini.transcript_of(rec)
+        return marina_gemini.context_percent(ro) if ro else None
     if ms.is_codex(rec):
         import marina_codex
         ro = marina_codex.rollout_of(rec)
@@ -601,7 +605,7 @@ def snapshot(full: bool = True) -> dict[str, Any]:
                      "account": _row_account(rec, alive), "codex": ms.is_codex(rec),
                      **(_turn_info(act, sdir) if busy and full else {})})
         # (실사용 11-30) 답을 다 한 뒤 자동 압축이 돌면 지난 지시가 붙은 '작업 중'으로 보여 '아직 답변 중?'으로 읽혔다
-        if busy and full and not ms.is_codex(rec) and "Compacting conversation" in _status_line(str(rec.get("tmux") or "")):
+        if busy and full and not ms.agent_mod(rec) and "Compacting conversation" in _status_line(str(rec.get("tmux") or "")):
             rows[-1].update(emoji="🗜", ask="", doing="대화 압축 중")
     if not full:
         # 뒤에서 도는 일(셸·팀 에이전트)도 '바쁨'으로 쳐서 #상태를 30초마다 — 끝나면 바로 보이게(입력 중 표시는 busy·도는 에이전트만)
@@ -1408,10 +1412,10 @@ def typing_tick(snap: dict[str, Any], ty: dict[str, float], now: float, agents: 
 # ── 🛑 정지 ─────────────────────────────────────────────────────────────────
 
 def _session_transcript(rec: dict[str, Any]) -> Path | None:
-    if ms.is_codex(rec):                       # 코덱스 방의 기록 = rollout
-        import marina_codex
+    mod = ms.agent_mod(rec)
+    if mod:                                    # 코덱스 방의 기록 = rollout, 제미나이 방 = transcript_full.jsonl
         try:
-            return marina_codex.rollout_of(rec)
+            return mod.rollout_of(rec)
         except OSError:                        # rollout 이 옮겨지거나 지워졌으면 기록 없음으로(#상태 전체를 깨뜨리지 않게)
             return None
     sid = str(rec.get("sessionId") or "")
@@ -2155,7 +2159,7 @@ def pane_ask_tick(names: "set[str] | None" = None, now: "float | None" = None) -
 def _pane_ask_one(rec: dict[str, Any], names: "set[str] | None", now: float) -> None:
     import marina_discord_ask as ask
     name, ch = str(rec.get("tmux") or ""), str(rec.get("channelId") or "")
-    if not name or not ch or not rec.get("stateDir") or ms.is_codex(rec) or (names is not None and name not in names):
+    if not name or not ch or not rec.get("stateDir") or ms.agent_mod(rec) or (names is not None and name not in names):
         return
     sd = Path(str(rec["stateDir"]))
     if not ms.tmux_alive(name):
@@ -3236,6 +3240,9 @@ def _turn_in_progress(tr: Path | None, after: float = 0.0) -> bool:
     attachment·queue-operation·bridge_status 등은 건너뛴다. 읽기 실패는 예외로 올린다."""
     if not tr:
         return False
+    if tr.name == "transcript_full.jsonl":            # 제미나이 transcript
+        import marina_gemini
+        return marina_gemini.turn_busy(tr, after=after)
     if tr.name.startswith("rollout-"):                # 코덱스 rollout — 열린 턴(task_started 뒤 끝 표시 없음)
         import marina_codex
         return marina_codex.turn_busy(tr, after=after)
@@ -3273,12 +3280,12 @@ def _restart_blockers(rec: dict[str, Any]) -> list[str]:
     turn = num("turn-at")
     if (turn > num("stopped-at") and time.time() - turn < 600) or _room_busy(rec)[1]:
         out.append("작업 중")
-    if _turn_in_progress(tr, _session_born(name) if ms.is_codex(rec) else 0.0):                        # 화면·turn-at 이 놓친 긴 턴(2026-10-07 사고)
+    if _turn_in_progress(tr, _session_born(name) if ms.agent_mod(rec) else 0.0):                        # 화면·turn-at 이 놓친 긴 턴(2026-10-07 사고)
         out.append("턴 진행 중")
     t = live_tasks(rec) if alive else []
     if t:
         out.append(f"백그라운드 {len(t)}")
-    shells = (marina_codex_terms(name) if ms.is_codex(rec) else _pane_shells(name)) if alive else 0     # 기록(끝 2MB)이 놓친 셸도 — 화면에 N shell 이 보이면 그것으로 막는다
+    shells = (0 if ms.is_gemini(rec) else marina_codex_terms(name) if ms.is_codex(rec) else _pane_shells(name)) if alive else 0     # 기록(끝 2MB)이 놓친 셸도 — 화면에 N shell 이 보이면 그것으로 막는다
     if shells > 0:
         out.append(f"백그라운드 셸 {shells}")
     if alive:
@@ -3628,7 +3635,7 @@ def account_failover_tick(now: "float | None" = None, limited=None, usage=None, 
     by: "dict[str, list[dict[str, Any]]] | None" = None
     moved: list[str] = []
     for rec in ms.load_sessions():
-        if ms.is_codex(rec):
+        if ms.agent_mod(rec):
             continue
         sd, name = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("tmux") or "")
         if not sd.is_dir() or not limited(name) or busy(name):
@@ -3706,7 +3713,7 @@ def account_return_tick(now: "float | None" = None, usage=None, blockers=None, l
     restarting = restarting or restart_status
     by: "dict[str, list[dict[str, Any]]] | None" = None
     back: list[str] = []
-    recs = [r for r in ms.load_sessions() if not ms.is_codex(r)]
+    recs = [r for r in ms.load_sessions() if not ms.agent_mod(r)]
     if any(Path(str(r.get("stateDir") or "/nonexistent"), LIMIT_STALLED).is_file() for r in recs):
         return back                       # 한도 처리(바꿔 띄우기·깨우기) 중인 방이 있다 — 재시작 잠금을 두고 다투지 않게 미룬다(리뷰 I1)
     for rec in recs:
@@ -3812,7 +3819,7 @@ def limit_revive_tick(now: "float | None" = None, free_at=None, busy=None, send=
     woke: list[str] = []
     for rec in ms.load_sessions():
         kind = str(rec.get("kind") or "")
-        if ms.is_codex(rec) or kind.endswith("lobby"):
+        if ms.agent_mod(rec) or kind.endswith("lobby"):
             continue
         sd = Path(str(rec.get("stateDir") or "/nonexistent"))
         mark = sd / LIMIT_STALLED
@@ -3933,7 +3940,7 @@ def orphan_wait_tick(now: "float | None" = None, transcript=None, busy=None, sen
     started = started or _room_started
     woke: list[str] = []
     for rec in ms.load_sessions():
-        if ms.is_codex(rec) or str(rec.get("kind") or "").endswith("lobby"):
+        if ms.agent_mod(rec) or str(rec.get("kind") or "").endswith("lobby"):
             continue
         sd = Path(str(rec.get("stateDir") or ""))
         if not str(rec.get("stateDir") or "") or (sd / LIMIT_STALLED).is_file():
@@ -4126,7 +4133,7 @@ def stuck_input_tick(now: "float | None" = None, screen=None, busy=None, enter=N
     human = human or (lambda r: _human_at_pane(str(r.get("tmux") or ""), now))
     sent: list[str] = []
     for rec in ms.load_sessions():
-        if ms.is_codex(rec) or not str(rec.get("stateDir") or "") or not str(rec.get("tmux") or ""):
+        if ms.agent_mod(rec) or not str(rec.get("stateDir") or "") or not str(rec.get("tmux") or ""):
             continue
         ref = f"{rec.get('project')}/{rec.get('task')}"
         try:                          # 방 하나의 예외가 뒤 방을 막지 않게(리뷰 S3)
@@ -4175,9 +4182,9 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
         rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(channel)), {})
         sd = Path(str(rec.get("stateDir") or ms.marina_home()))
         lockf = open(sd / "slash.lock", "w")
-        codex = ms.is_codex(rec)          # 코덱스 방은 화면·입력창 판정만 코덱스 것(S2)
+        codex = ms.agent_mod(rec)         # 코덱스·제미나이 방은 화면·입력창 판정만 그 엔진 것(S2)
         if codex:
-            import marina_codex
+            marina_codex = codex
 
         while True:
             try:
@@ -4206,7 +4213,7 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
                 ms._tmux("send-keys", "-t", tmux, "Enter")
                 typed = True
                 time.sleep(1.5)
-                after = ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or ""
+                after = ms._tmux("capture-pane", "-p", *(() if ms.is_gemini(rec) else ("-e",)), "-t", tmux).stdout or ""
                 for _ in range(3):                       # Enter 가 붙여넣기 줄바꿈으로 먹히면 글이 입력창에 남는다 — 남아 있는 동안 Enter 를 다시(최대 3번)
                     if (marina_codex.input_holds_text(after) if codex else input_holds(after, cmd)) is not True:
                         break
