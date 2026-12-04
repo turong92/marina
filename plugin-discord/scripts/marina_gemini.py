@@ -158,8 +158,30 @@ def gemini_argv(rec: "dict[str, Any]", resume: bool = False, first: str = "") ->
     if resume and sid:
         argv += ["--conversation", sid]
     if first:
-        argv += ["-i", GEMINI_RULES + "\n" + first]
+        text = GEMINI_RULES + "\n" + first
+        tmux = str(rec.get("tmux") or "")
+        if tmux:      # -i 로 넣으면 첫 턴에 marina MCP(reply)가 아직 안 붙어 있다(실측 2026-12-04) → 입력창이 뜬 뒤 boot_check 가 친다
+            f = _pending_first(tmux)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text, encoding="utf-8")
+        else:
+            argv += ["-i", text]
     return argv
+
+
+def _pending_first(tmux: str) -> Path:
+    return ms.marina_home() / "state" / f"gemini-first-{re.sub(r'[^A-Za-z0-9_.-]', '_', tmux)}"
+
+
+def _deliver_pending_first(tmux: str) -> None:
+    f = _pending_first(tmux)
+    try:
+        text = f.read_text(encoding="utf-8")
+        f.unlink()
+    except OSError:
+        return
+    time.sleep(float(os.environ.get("MARINA_GEMINI_MCP_WAIT") or 6.0))     # MCP 가 붙을 틈
+    type_text(tmux, text)
 
 
 def gemini_env(sdir: Path) -> "dict[str, str]":
@@ -241,6 +263,7 @@ def boot_check(tmux: str, timeout: "Optional[float]" = None) -> str:
     while True:
         screen = _screen(tmux)
         if screen_idle(screen) or screen_busy(screen):      # 입력창이 떠 있으면 문구는 지난 대화일 뿐이다
+            _deliver_pending_first(tmux)
             return ""
         phrase = next((p for p in PANE_BLOCKING if p in screen), "")
         if phrase == PANE_BLOCKING[0] and not sent:

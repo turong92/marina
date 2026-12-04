@@ -143,6 +143,20 @@ check(boot("지난 대화: Do you trust the contents of this project?\n" + IDLE)
 check(boot(TRUST, TRUST, timeout=0.5) == mg.PANE_BLOCKING[0], "boot_check: 넘겼는데도 막혀 있으면 그 문구(Enter 는 한 번만)")
 check(sum(1 for c in calls if c[0] == "send-keys") == 1, "boot_check: 막혀 있어도 Enter 반복 금지")
 
+# 첫 지시는 -i 가 아니라 입력창이 뜬 뒤 친다 — -i 로 넣으면 첫 턴에 MCP(reply)가 아직 없다(실측 2026-12-04 e2e: unknown tool)
+os.environ["MARINA_GEMINI_MCP_WAIT"] = "0"
+a = mg.gemini_argv({"sessionId": "abc-123", "tmux": "room"}, resume=True, first="깨어나서 할 일")
+check("-i" not in a, f"tmux 방은 -i 를 안 쓴다: {a}")
+typed = []
+_orig_type = mg.type_text
+mg.type_text = lambda name, text: typed.append((name, text))
+check(boot(IDLE) == "" and len(typed) == 1 and typed[0][0] == "room" and typed[0][1].endswith("깨어나서 할 일")
+      and mg.GEMINI_RULES in typed[0][1], f"입력창이 뜨면 첫 지시를 친다: {typed}")
+typed.clear()
+check(boot(IDLE) == "" and not typed, "한 번만 친다(파일을 지운다)")
+check(boot(COLOR) == mg.PANE_BLOCKING[1] and not typed, "막힌 화면이면 안 친다")
+mg.type_text = _orig_type
+
 os.environ["MARINA_ENTER_DELAY"] = "0"
 sink = home / "buf.txt"
 ms._tmux_base = lambda: ["sh", "-c", 'cat > "$0"', str(sink)]
