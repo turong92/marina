@@ -2,7 +2,7 @@
 // 판단(대상 방·핑퐁 예산·실행·게시)은 전부 파이썬. 설계: docs/superpowers/specs/2026-12-03-mention-bots-design.md
 import { Client, Events, GatewayIntentBits, MessageType } from "discord.js";
 import { spawn } from "node:child_process";
-import { closeSync, openSync, utimesSync } from "node:fs";
+import { closeSync, openSync, readFileSync, utimesSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,17 @@ type Env = Record<string, string | undefined>;
 function breathe(): void {
   const f = join(process.env.MARINA_HOME ?? join(homedir(), ".marina"), "mention-alive");
   try { closeSync(openSync(f, "a")); const now = new Date(); utimesSync(f, now, now); } catch {}
+}
+
+// 제미나이 작업 방 채널들 — sessions.json 의 kind "gemini" 기록. 글마다 다시 읽는다(작은 파일, 방을 새로 열어도 봇 재시작 없이)
+export function geminiRooms(home: string = process.env.MARINA_HOME ?? join(homedir(), ".marina")): Set<string> {
+  try {
+    const items = JSON.parse(readFileSync(join(home, "sessions.json"), "utf8"));
+    const list = Array.isArray(items) ? items : Array.isArray(items?.sessions) ? items.sessions : [];
+    return new Set(list.filter((s: any) => s?.kind === "gemini" && s?.channelId).map((s: any) => String(s.channelId)));
+  } catch {
+    return new Set();
+  }
 }
 
 export function startMentionBots(tokens: string, guild: string, py: string, script: string, childEnv: Env): void {
@@ -38,6 +49,13 @@ export function startMentionBots(tokens: string, guild: string, py: string, scri
       if (msg.guildId !== guild || !client.user) return;
       if (msg.author.id === client.user.id) return;                    // 자기 글
       if (msg.type === MessageType.ThreadStarterMessage) return;
+      // 제미나이 작업 방: 그 채널 글은 멘션 없이도 전부 제미나이가 받는다(형 2026-12-04, marina_mention.handle_room)
+      if (llm === "gemini" && geminiRooms().has(msg.channelId)) {
+        const child = spawn(py, [script, "room", "--channel", msg.channelId, "--message", msg.id],
+          { env: childEnv, stdio: "ignore", detached: true });
+        child.unref();
+        return;
+      }
       if (!msg.mentions.users.has(client.user.id)) return;             // 멘션된 것만(봇 글도 멘션됐을 때만)
       // 떼어 낸다 — LLM 이 몇 분 돌아도 다음 멘션을 막지 않게
       const child = spawn(py, [script, "handle", "--llm", llm, "--channel", msg.channelId, "--message", msg.id],

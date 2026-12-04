@@ -219,6 +219,8 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
     if not rec:
         return "ignored:unknown"
+    if ms.is_gemini(rec):                # 제미나이 방엔 깨울 세션이 없다 — @제미나이 봇이 글마다 받는다
+        return "ignored:gemini"
     if str(thread or "").isdigit():      # 켜져 있어도(= 아래에서 alive 로 빠져도) 적는다 — 훅이 이 글을 이 방 지시로 보게
         ms.remember_room_thread(str(rec.get("stateDir") or "/nonexistent"), str(thread))
     try:

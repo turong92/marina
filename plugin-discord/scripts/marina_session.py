@@ -135,6 +135,12 @@ LOBBY_KINDS = ("chat-lobby", "dev-lobby")
 CHAT_KINDS = ("chat",) + LOBBY_KINDS          # 제한 세션(--restricted)으로 뜨는 종류
 
 
+def is_gemini(rec: "dict[str, Any] | None") -> bool:
+    """제미나이 방(kind "gemini") — tmux 세션이 없다. 그 채널 글은 @제미나이 봇(marina_mention.handle_room)이 받아
+    워크트리에서 agy 를 한 번씩 돌려 답한다(형 2026-12-04). 깨우기·훑기는 건너뛴다."""
+    return bool(rec) and (rec or {}).get("kind") == "gemini"
+
+
 def is_codex(rec: "dict[str, Any] | None") -> bool:
     """코덱스 방(kind "codex") — CHAT_KINDS 에는 넣지 않는다(개발 방 규칙을 따른다)."""
     return bool(rec) and (rec or {}).get("kind") == "codex"
@@ -3009,7 +3015,7 @@ def _hook_target(payload: dict[str, Any], items: list[dict[str, Any]]) -> dict[s
         return next((x for x in items if sdir and x.get("stateDir") == sdir and is_codex(x)), None)
     root = Path(str(payload.get("cwd") or "/nonexistent")).resolve()
     return next((x for x in items if sdir and x.get("stateDir") == sdir), None) \
-        or next((x for x in items if x.get("kind") not in CHAT_KINDS and _same_root(x, root)), None)
+        or next((x for x in items if x.get("kind") not in CHAT_KINDS and not is_gemini(x) and _same_root(x, root)), None)
 
 
 def daemon_pid_path() -> Path:
@@ -5863,13 +5869,16 @@ def reconcile_gone(now: float | None = None) -> list[str]:
 
 
 def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id: str = "",
-            title: str = "", first: Any = "", codex: bool = False) -> dict[str, Any]:
+            title: str = "", first: Any = "", codex: bool = False, gemini: bool = False) -> dict[str, Any]:
     """first = 첫 지시 글, 또는 채널 ID 를 받아 글을 돌려주는 함수(채널을 만든 뒤 조립 — 세션이 자기 채널·메시지를 알게).
     codex = 코덱스 방: 채널은 chat-bot 카테고리, tmux 안에서 claude 대신 codex."""
-    if codex:
+    if codex and gemini:
+        raise SessionError("--codex 와 --gemini 는 같이 못 써")
+    if codex or gemini:
         if from_id or is_chat_project(project):
-            raise SessionError("--codex 는 개발 방(워크트리)만 — --from·채팅 프로젝트와 같이 못 써")
-        return _cmd_new_codex(project, task, base, start, title, first)
+            raise SessionError("--codex·--gemini 는 개발 방(워크트리)만 — --from·채팅 프로젝트와 같이 못 써")
+        return _cmd_new_codex(project, task, base, start, title, first) if codex else \
+            _cmd_new_gemini(project, task, base, start, title)
     if is_chat_project(project):
         return cmd_new_chat(task, from_id, title=title, project=project)
     if from_id:
@@ -5911,6 +5920,52 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
     items.append(record)
     save_sessions(items)
     lock_root(record)
+    return dict(record, url=f"https://discord.com/channels/{cfg['guildId']}/{channel_id}", warning=warning)
+
+
+def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str) -> dict[str, Any]:
+    """제미나이 방 만들기 — 워크트리 + 프로젝트 카테고리 채널 + 기록(kind gemini)뿐. tmux·상태 폴더는 없다:
+    글은 @제미나이 봇이 받아 marina_mention.handle_room 이 처리한다."""
+    import marina_mention
+    if not shutil.which("agy"):
+        raise SessionError("'agy' 를 찾지 못했어 (brew install --cask antigravity-cli)")
+    if "gemini" not in marina_mention.available():
+        raise SessionError("@제미나이 봇 토큰이 없어 — 멘션 봇 설정부터")
+    cfg = load_config()
+    dc = Discord(read_token(cfg))
+    pc = project_config(cfg, project)
+    root = project_root(project)
+    wt = root / ".claude" / "worktrees" / worktree_dirname(task)
+    chan = channel_name(task)
+    if wt.exists():
+        raise SessionError(f"워크트리가 이미 있어: {wt}")
+    if any(s.get("project") == project and s.get("task") == task for s in load_sessions()):
+        raise SessionError(f"세션 기록이 이미 있어: {project}/{task}")
+    dc.list_channels(cfg["guildId"])
+    cat = str(pc.get("categoryId") or "")
+    if cat and find_text_channel(dc, cfg["guildId"], cat, chan):
+        raise SessionError(f"Discord 채널이 이미 있어: #{chan}")
+    wt = worktree_create(project, task, base)
+    warning = marina_start(wt) if start else ""
+    try:
+        cat = ensure_category(dc, cfg, project)
+        channel_id = dc.create_text_channel(cfg["guildId"], chan, cat, title or "제미나이 작업 방")
+    except Exception as exc:
+        raise SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
+    record = {"project": project, "task": task, "root": str(wt), "kind": "gemini", "channelId": channel_id,
+              "createdAt": int(time.time())}
+    if title:
+        record["title"] = title
+    items = load_sessions()
+    items.append(record)
+    save_sessions(items)
+    lock_root(record)
+    try:
+        marina_mention.post_as("gemini", channel_id,
+                               "♊ 제미나이 작업 방이야. 여기 쓰는 글은 멘션 없이 내가 다 받아서 이 방 워크트리에서 일해. "
+                               "한 번에 하나씩 처리하고, 일하는 동안 온 글은 끝난 뒤 이어서 받아.")
+    except Exception as exc:
+        warning = (warning + " / " if warning else "") + f"안내 메시지 실패: {exc}"
     return dict(record, url=f"https://discord.com/channels/{cfg['guildId']}/{channel_id}", warning=warning)
 
 
@@ -6192,9 +6247,13 @@ def room_inbox_restore(sd: Path, taken: "Path | None") -> None:
 
 def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[str], list[str]]:
     targets = load_sessions() if all_ else [find_session(ref)]
+    if not all_ and is_gemini(targets[0]):
+        raise SessionError("제미나이 방은 띄울 세션이 없어 — 그 채널에 글을 쓰면 @제미나이 봇이 받는다")
     started: list[str] = []
     failed: list[str] = []
     for s in targets:
+        if is_gemini(s):          # tmux 이름이 없어 tmux_alive("") 가 늘 거짓 — 거르지 않으면 claude 를 띄운다(리뷰 치명)
+            continue
         label = f"{s.get('project')}/{s.get('task')}"
         name = str(s.get("tmux") or "")
         chat = s.get("kind") in CHAT_KINDS
@@ -6442,6 +6501,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--from", dest="from_id", default="", help="채팅 세션: 이어 갈 기존 대화 ID(복사본으로)")
     p.add_argument("--title", default="", help="채팅 세션: 한글 제목(채널 설명·첫 안내)")
     p.add_argument("--codex", action="store_true", help="코덱스 방: chat-bot 카테고리 + tmux 안 codex(개발 방만)")
+    p.add_argument("--gemini", action="store_true", help="제미나이 방: 프로젝트 카테고리 채널, 글마다 @제미나이 봇이 워크트리에서 agy 로 일한다")
     sub.add_parser("lobby", help="카테고리에 로비를 연다(인자 없음 = CHAT #새-대화, 프로젝트 = #새-작업)") \
         .add_argument("project", nargs="?", default="")
     sub.add_parser("mcp-lobby")
@@ -6617,7 +6677,8 @@ def main(argv: list[str] | None = None) -> int:
             if r["warning"]:
                 print("  ⚠ " + r["warning"], file=sys.stderr)
         elif a.cmd == "new":
-            r = cmd_new(a.project, a.task, a.base, start=not a.no_start, from_id=a.from_id, title=a.title, codex=a.codex)
+            r = cmd_new(a.project, a.task, a.base, start=not a.no_start, from_id=a.from_id, title=a.title, codex=a.codex,
+                       gemini=a.gemini)
             print(f"✓ 세션: {r['project']}/{r['task']}")
             print(f"  Discord: {r['url']}")
             if r.get("kind") == "chat":
@@ -6627,7 +6688,8 @@ def main(argv: list[str] | None = None) -> int:
                           f"여기에 들일 사람에게 Discord 에서 {r['project']} 역할만 붙이면 돼")
             elif r.get("rcName"):
                 print(f"  Remote Control: {r['rcName']}  (claude.ai/code · 모바일 앱)")
-            print(f"  들여다보기: marina session attach {r['project']}/{r['task']}  (나오기: Ctrl-b d)")
+            if r.get("tmux"):
+                print(f"  들여다보기: marina session attach {r['project']}/{r['task']}  (나오기: Ctrl-b d)")
             if r["warning"]:
                 print("  ⚠ " + r["warning"], file=sys.stderr)
         elif a.cmd == "ls":
@@ -6650,6 +6712,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"✓ {ref} 별칭: {alias}" if alias else f"✓ {ref} 별칭을 지웠어")
         elif a.cmd == "attach":
             s = find_session(a.ref)
+            if is_gemini(s):
+                raise SessionError("제미나이 방은 tmux 세션이 없어 — Discord 채널에서 본다")
             os.execvp("tmux", _tmux_base() + ["attach", "-t", f"={s['tmux']}"])
         elif a.cmd == "start":
             _off_notice()
@@ -6676,7 +6740,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if a.force and a.all:
                 raise SessionError("--force 는 세션 이름을 줘야 한다(--all 과 같이 못 씀)")
-            refs = [f"{x['project']}/{x['task']}" for x in load_sessions()] if a.all else \
+            refs = [f"{x['project']}/{x['task']}" for x in load_sessions() if not is_gemini(x)] if a.all else \
                 [f"{find_session(r)['project']}/{find_session(r)['task']}" for r in a.refs]
             refs = list(dict.fromkeys(refs))          # 별칭+정식 이름이 같은 세션이면 한 번만
             me = _session_from_env()                  # 세션 안에서 부르면 자기 자신은 빼고(자기를 기다리며 멈춘다, 리뷰 I8)
@@ -6701,6 +6765,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if waiting else 0
         elif a.cmd == "stop":
             s = find_session(a.ref)
+            if is_gemini(s):
+                raise SessionError("제미나이 방은 멈출 세션이 없어 — 지우려면 marina session rm")
             tmux_stop(str(s["tmux"]))
             # (의도) 턴 도중 stop → start 하면 이어받기(resume_unanswered)가 안 걸린다 — 형이 끈 방은 '끊긴 방'이 아니다
             try:         # 끈 방은 '끊긴 방'(turn-at > stopped-at)이 아니다 — 재부팅 뒤 첫 훑기가 형이 끈 방을 살리지 않게

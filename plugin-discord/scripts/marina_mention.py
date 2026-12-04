@@ -563,6 +563,162 @@ def handle(llm: str, channel: str, message: str, run: Optional[Callable[..., Tup
     return "ok"
 
 
+# ── 제미나이 작업 방(형 2026-12-04) ─────────────────────────────────────────
+# tmux 세션 없이, 방 채널의 글마다 @제미나이 봇이 워크트리에서 agy 를 한 번 돌려(쓰기 가능) 답한다.
+# 같은 방은 한 번에 하나(채널 잠금) — 일하는 동안 온 글은 차례로 이어 받는다. 멘션 실행 슬롯(MAX_RUNS)은 안 쓴다(한 시간 잡을 수 있어서).
+
+ROOM_TIMEOUT = 3600
+ROOM_TYPING_S = 8
+
+
+def post_as(llm: str, channel: str, text: str, reply_to: str = "") -> None:
+    tok = available().get(llm)
+    if not tok:
+        raise ms.SessionError(f"{llm} 봇 토큰 없음")
+    dc = ms.Discord(tok)
+    for i, part in enumerate(chunks(text) or [""]):
+        body: Dict[str, Any] = {"content": part, "allowed_mentions": {"parse": []}}
+        if reply_to and i == 0:
+            body["message_reference"] = {"message_id": reply_to, "fail_if_not_exists": False}
+        dc._req("POST", f"/channels/{channel}/messages", body)
+
+
+def room_of(channel: str) -> Optional[Dict[str, Any]]:
+    return next((s for s in ms.load_sessions() if ms.is_gemini(s) and str(s.get("channelId")) == str(channel)), None)
+
+
+def room_prompt(rec: Dict[str, Any], msg: Dict[str, Any], ids: Dict[str, str], out: Path) -> str:
+    atts = [str(a.get("url") or "") for a in (msg.get("attachments") or []) if a.get("url")]
+    return (
+        f"너는 Discord '제미나이 작업 방'의 개발자다. 프로젝트 {rec.get('project')}, 작업 폴더(git 워크트리) {rec.get('root')}. "
+        "이 방의 글은 형(주인)이 너에게 직접 시키는 일이다.\n"
+        "규칙:\n"
+        "- 레포의 AGENTS.md(없으면 CLAUDE.md·GEMINI.md)를 먼저 따른다. 파일 수정·테스트 실행은 해도 된다.\n"
+        "- 커밋은 형이 시킬 때만. push·배포·운영 DB 쓰기·결제·계정 생성은 하지 않는다. 클라우드는 `~/IdeaProjects/sumin/shared/bin/cloud` 로만.\n"
+        "- dev 서버는 marina 로만(`marina start <서비스>`), 다 쓰면 내린다. rm 에 맨 변수·글롭을 쓰지 않는다.\n"
+        "- 형의 지시·결정은 받자마자 작업 폴더 `docs/handoff/owner-decisions.md` 에 한 줄(날짜·원문·상태)로 적고, 끝 보고 전에 그 목록과 대조한다.\n"
+        f"- 형에게 보일 그림·파일은 {out} 에 두면 답에 첨부된다. 그림이 필요하면 `{IMAGE_TOOL} {out}/<이름>.png \"<설명>\"`.\n"
+        "- 답은 한국어로 짧게: 첫 줄 결론, 형이 정할 게 있으면 다음 줄, 본문 3~5줄 불릿. 확인 안 한 건 했다고 쓰지 않는다.\n\n"
+        f"## 형의 글\n[{_who(msg, ids)}] {_plain(str(msg.get('content') or ''), ids)}\n"
+        + ("첨부: " + " ".join(atts) + "\n" if atts else "")
+    )
+
+
+def room_argv(prompt: str, conv: str) -> List[str]:
+    a = ["agy", "-p", prompt, "--output-format", "json", "--dangerously-skip-permissions",
+         "--print-timeout", f"{ROOM_TIMEOUT - 30}s"]
+    return a + (["--conversation", conv] if conv else [])
+
+
+def run_room(root: Path, prompt: str, conv: str) -> Tuple[str, str]:
+    env = _env()
+    for k in ("MARINA_AGY_READONLY", "MARINA_AGY_NOREAD", "MARINA_AGY_IMAGEONLY"):
+        env.pop(k, None)
+    p = None
+    try:
+        p = subprocess.Popen(room_argv(prompt, conv), cwd=str(root), env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+        stdout, stderr = p.communicate(timeout=ROOM_TIMEOUT)
+        ans, cid = parse_output("gemini", stdout or "")
+        if not ans:
+            _log(f"room rc={p.returncode} conv={conv}: " + " / ".join(((stderr or "") + (stdout or "")).strip().splitlines()[-4:]))
+            return f"{FAILED}(종료 코드 {p.returncode}). 자세한 건 마리나 로그(mention.log).", ""
+        return ans, cid
+    except subprocess.TimeoutExpired:
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (OSError, AttributeError):
+            pass
+        return f"{FAILED} — {ROOM_TIMEOUT // 60}분 안에 못 끝냈어. 더 작게 나눠 시켜 줘.", ""
+    except OSError as exc:
+        _log(f"room spawn failed: {exc}")
+        return f"{FAILED} — agy 를 못 띄웠어.", ""
+
+
+class _room_lock:
+    def __init__(self, channel: str):
+        self.channel, self.fh = channel, None
+
+    def __enter__(self) -> "_room_lock":
+        import fcntl
+        d = ms.marina_home() / "mention" / "locks"
+        d.mkdir(parents=True, exist_ok=True)
+        self.fh = open(d / f"room-{self.channel}.lock", "a")
+        fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self.fh:
+            self.fh.close()
+
+
+def handle_room(channel: str, message: str, run: Optional[Callable[..., Tuple[str, str]]] = None) -> str:
+    rec = room_of(channel)
+    if rec is None:
+        return "skip:not-room"
+    tokens = available()
+    if "gemini" not in tokens:
+        return "skip:no-token"
+    dc = ms.Discord(tokens["gemini"])
+    ids = bot_ids()
+    msg = dc._req("GET", f"/channels/{channel}/messages/{message}")
+    author = msg.get("author") or {}
+    if str(author.get("id")) == ids.get("gemini"):
+        return "skip:self"
+    if int(msg.get("type") or 0) not in (0, 19):
+        return "skip:system"               # 고정·스레드 생성 같은 시스템 글(글쓴이가 형이어도 지시가 아니다, 리뷰 I3)
+    if not str(msg.get("content") or "").strip() and not msg.get("attachments"):
+        return "skip:empty"
+    lead = leading(str(msg.get("content") or ""), ids)
+    if lead and "gemini" not in lead:
+        return "skip:other-bot"            # 다른 봇을 맨 앞에 부른 글은 그 봇 몫
+    project, root = str(rec.get("project") or ""), Path(str(rec.get("root") or ""))
+    if not root.is_dir():
+        return "skip:no-root"
+    # 쓰기 가능한 실행이라 사람만, 그 프로젝트 허용 목록에 있는 사람만 — 봇·웹훅 글은 받지 않는다(리뷰 I4)
+    if author.get("bot") or msg.get("webhook_id") or ms.is_chat_project(project) or not allowed(author, project, ids):
+        return "skip:not-allowed"
+    import threading
+    stop = threading.Event()
+
+    def typing() -> None:
+        while not stop.is_set():
+            try:
+                dc._req("POST", f"/channels/{channel}/typing")
+            except ms.SessionError:
+                pass
+            stop.wait(ROOM_TYPING_S)
+    out = Path(tempfile.mkdtemp(prefix="gemini-room-out."))
+    try:
+        with _room_lock(channel):
+            threading.Thread(target=typing, daemon=True).start()
+            prompt = room_prompt(rec, msg, ids, out)
+            key = f"room-{channel}"
+            conv = conv_get("gemini", key)
+            # 실패해도 다시 돌리지 않는다 — 쓰기 실행이 일부 하다 죽었을 수 있다(같은 지시 두 번 = 수정·커밋 겹침, 리뷰 I2)
+            ans, cid = (run or run_room)(root, prompt, conv)
+            conv_set("gemini", key, cid)
+        stop.set()
+        files = sorted(f for f in out.iterdir() if f.is_file() and 0 < f.stat().st_size <= 24 << 20)[:10]
+        parts = chunks(ans)
+        for i, part in enumerate(parts):
+            if files and i == len(parts) - 1:
+                import marina_share
+                marina_share.upload_message(dc.base, tokens["gemini"], channel, part, files,
+                                            reply_to=message if i == 0 else "", mention_users=list(ids.values()))
+            else:
+                body: Dict[str, Any] = {"content": part, "allowed_mentions": {"parse": [], "users": list(ids.values())}}
+                if i == 0:
+                    body["message_reference"] = {"message_id": message, "fail_if_not_exists": False}
+                dc._req("POST", f"/channels/{channel}/messages", body)
+    finally:
+        stop.set()
+        import shutil
+        shutil.rmtree(str(out), ignore_errors=True)
+    return "ok"
+
+
 # ── 방 세션 gate ───────────────────────────────────────────────────────────
 
 _CHANNEL_BODY = re.compile(r"<channel source=\\?\"plugin:discord:discord\\?\"[^>]*>(.*?)</channel>", re.S)
@@ -609,6 +765,20 @@ def main(argv: List[str]) -> int:
                 pass
         _log(f"handle {a.get('--llm')} {a.get('--channel')}/{a.get('--message')} → {res}")
         return 0
+    if argv[:1] == ["room"] and len(argv) >= 5:
+        a = dict(zip(argv[1::2], argv[2::2]))
+        try:
+            res = handle_room(a["--channel"], a["--message"])
+        except Exception as exc:
+            res = f"error:{type(exc).__name__}:{exc}"
+            try:
+                tok = available().get("gemini")
+                if tok:
+                    ms.Discord(tok)._req("PUT", f"/channels/{a['--channel']}/messages/{a['--message']}/reactions/%E2%9A%A0%EF%B8%8F/@me")
+            except Exception:
+                pass
+        _log(f"room {a.get('--channel')}/{a.get('--message')} → {res}")
+        return 0
     if argv[:1] == ["save-id"] and len(argv) == 3:
         save_bot_id(argv[1], argv[2])
         return 0
@@ -621,7 +791,7 @@ def main(argv: List[str]) -> int:
         if why:
             print(json.dumps({"decision": "block", "reason": why}, ensure_ascii=False))
         return 0
-    print("쓰는 법: marina_mention.py handle --llm L --channel C --message M | save-id L ID | gate < 훅입력", file=sys.stderr)
+    print("쓰는 법: marina_mention.py handle --llm L --channel C --message M | room --channel C --message M | save-id L ID | gate < 훅입력", file=sys.stderr)
     return 2
 
 
