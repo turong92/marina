@@ -33,7 +33,7 @@ LOG_FILE = MARINA_HOME / "auto-update.log"
 _SHA = re.compile(r"^[0-9a-f]{7,40}$")
 # 데몬이 부팅 때 import 하는 모듈 — 하나라도 실패하면 새 데몬이 안 뜬다
 PREFLIGHT_MODULES = ("marina_state", "marina_handler", "marina_compose_svc", "marina_lifecycle", "marina_sessions",
-                     "marina_docker_gc", "marina_worktree_gc", "marina_update", "marina_autoupdate",
+                     "marina_docker_gc", "marina_worktree_gc", "marina_stack_idle", "marina_update", "marina_autoupdate",
                      "marina_worktrees", "marina_liveness", "marina_runtimed", "marina_selfupdate")
 PREFLIGHT_FILES = ("marina-compose.py", "marina-control.py")   # 하이픈 이름 — 파일로 로드(실행은 안 함)
 

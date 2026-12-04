@@ -26,6 +26,7 @@ from marina_state import CLAUDE_CONFIG_DIR, MARINA_HOME, PLUGIN_ID, _GATEWAY_ON,
 
 GC_BOOT_DELAY_S = 60.0
 GC_EVERY_S = 600.0
+STACK_IDLE_EVERY_S = 600.0     # 유휴 스택 판정 주기 — 기준이 분 단위(30분·2시간)라 10분이면 충분
 
 
 CODE_CHECK_EVERY_S = 60.0
@@ -117,6 +118,32 @@ def _worktree_gc(primary: bool) -> None:
     auto_tick(0, primary=primary)
 
 
+_stack_idling = threading.Lock()
+
+
+def _stack_idle(primary: bool) -> None:
+    """유휴 스택 내림은 따로 스레드에서 — 도커·ssh·파일 스캔에 몇 분 걸릴 수 있어 5초 게이트웨이 루프를 막으면 안 된다.
+    앞선 실행이 아직 돌면 건너뛴다. 기록된 데몬만 실제로 내린다(tick 안의 가드)."""
+    if not primary or not _stack_idling.acquire(blocking=False):
+        return
+
+    def work() -> None:
+        try:
+            from marina_stack_idle import tick
+            res = tick(0, primary=primary)
+            if not res.startswith("skipped"):
+                _log(f"유휴 스택 내림: {res}")
+        except Exception as exc:
+            _log(f"유휴 스택 내림 실패(무시): {exc!r}")
+        finally:
+            _stack_idling.release()
+    try:
+        threading.Thread(target=work, daemon=True, name="marina-stack-idle").start()
+    except Exception:
+        _stack_idling.release()
+        raise
+
+
 _updating = threading.Lock()
 
 
@@ -175,8 +202,11 @@ class Loop:
                  docker_gc: Callable[[bool], None] = _docker_gc,
                  worktree_gc: Callable[[bool], None] = _worktree_gc,
                  primary: Optional[bool] = None, gateway_on: Optional[bool] = None,
-                 update: Callable[[bool], None] = _update) -> None:
+                 update: Callable[[bool], None] = _update,
+                 stack_idle: Callable[[bool], None] = _stack_idle) -> None:
         self.gateway, self.docker_gc, self.worktree_gc, self.update = gateway, docker_gc, worktree_gc, update
+        self.stack_idle = stack_idle
+        self.last_stack = float("-inf")
         self.primary = is_primary() if primary is None else primary
         self.gateway_on = _GATEWAY_ON if gateway_on is None else gateway_on
         self.started: Optional[float] = None
@@ -215,6 +245,9 @@ class Loop:
             self._safe("update", lambda: self.update(self.primary))   # 새 버전 받기 — 대시보드가 꺼져 있어도 최신으로. GC 보다 먼저:
             self._safe("docker-gc", lambda: self.docker_gc(self.primary))    # GC 가 고장 나도 고친 버전은 받는다
             self._safe("worktree-gc", lambda: self.worktree_gc(self.primary))
+        if now - self.started >= GC_BOOT_DELAY_S and now - self.last_stack >= STACK_IDLE_EVERY_S:
+            self.last_stack = now
+            self._safe("stack-idle", lambda: self.stack_idle(self.primary))
         return True
 
     @staticmethod
@@ -261,7 +294,7 @@ def run_forever() -> int:
             held = inst is not None and inst == hold[0] and now < hold[1]
             # 받는 중(_updating)엔 끝내지 않는다 — 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1)
             if (not _is_dev() and stale_code(HERE, inst) and inst is not None and not held
-                    and not _updating.locked() and (inst / "marina_runtimed.py").is_file()):
+                    and not _updating.locked() and not _stack_idling.locked() and (inst / "marina_runtimed.py").is_file()):
                 ok, wait = _new_code_ok(inst)
                 if ok:
                     _log(f"플러그인이 업데이트됨({HERE} → {inst}) — 끝내고 새 코드로 다시 뜬다")

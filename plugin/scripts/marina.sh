@@ -365,6 +365,12 @@ main() {
   case "$command" in
     start|stop|restart|rebuild|clean-rebuild|status|logs|ports)
       if [[ "$(project_kind)" == "compose" ]]; then
+        # 유휴 스택 자동 내림(marina_stack_idle)이 "마지막 marina 명령" 으로 읽는 표식. 사람·에이전트가 일으키는 명령만 —
+        # status·ports·stop 은 대시보드 폴링·내림 자체가 활동으로 잡히면 안 되므로 제외.
+        case "$command" in
+          start|restart|rebuild|clean-rebuild|logs)
+            { mkdir -p "$(session_dir)" && : > "$(session_dir)/last-command"; } 2>/dev/null || true ;;
+        esac
         compose_main "$command" "$@"
         return $?
       fi

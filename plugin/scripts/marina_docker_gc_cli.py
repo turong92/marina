@@ -7,6 +7,7 @@
   marina docker gc status          정책·마지막 실행·도커 디스크
   marina docker gc policy          정책 전체
   marina docker gc policy <key> <value>
+  marina docker stacks             안 쓰는 compose 스택 판정만 보인다(읽기만 — 내리는 건 데몬이 기록된 데몬에서만)
   --json 은 어느 형태든 JSON 으로. 종료코드: 실행 오류 1, 사용법·정책 키/값 오류 2."""
 from __future__ import annotations
 
@@ -80,7 +81,33 @@ def _print_status(st: dict, now: float) -> None:
     _print_policy(st["policy"])
 
 
+def _print_stacks(plan: list[dict]) -> None:
+    if not plan:
+        print("판정할 스택이 없습니다 (도는 스택 없음 또는 stack_idle_minutes=0)")
+        return
+    for p in sorted(plan, key=lambda x: (x["action"] != "stop", x["root"])):
+        idle = f"{p['idleMin']:.0f}분 쉼" if p.get("idleMin") is not None else "-"
+        print(f"{'내림' if p['action'] == 'stop' else '유지'}  {p['root']}  [{p['host'] or 'local'}]  {idle}  {p['why']}")
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["stacks"]:
+        unknown = [a for a in argv[1:] if a != "--json"]
+        if unknown:
+            print(f"error: 알 수 없는 인자 {unknown}\n{USAGE}", file=sys.stderr)
+            return 2
+        import marina_stack_idle as si
+        policy = gc.load_policy()
+        plan = si.plan(policy)
+        if "--json" in argv[1:]:
+            print(json.dumps({"plan": plan}, ensure_ascii=False, indent=2))
+            return 0
+        if int(policy.get("stack_idle_minutes") or 0) <= 0:
+            print("유휴 스택 자동 내림이 꺼져 있습니다 (stack_idle_minutes=0) — 켜려면 `marina docker gc policy stack_idle_minutes 120`")
+        elif not policy.get("enabled", True):
+            print("자동 정리 전체가 꺼져 있습니다 (enabled=false) — 데몬은 안 내립니다. 아래는 켰다면의 판정")
+        _print_stacks(plan)
+        return 0
     if argv[:1] != ["gc"]:
         print(USAGE, file=sys.stderr)
         return 2

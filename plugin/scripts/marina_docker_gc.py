@@ -80,6 +80,10 @@ DEFAULT_POLICY: dict[str, Any] = {
     "worktree_artifact_days": 2,
     # agent-* (서브에이전트 isolation 워크트리) 는 유휴 기준을 이 값으로(0 = worktree_auto_days 그대로).
     "worktree_agent_days": 2,
+    # 2026-12-04 빌드 박스 두 번 멈춤: 방 없는 워크트리(서브에이전트)의 스택이 안 내려져 쌓였다. 마지막 활동 후 이 분 넘게 쉰
+    # 스택을 `marina stop --all` 로 내린다(0 = 끔). 원격 박스 여유 메모리 <20% 면 압박 기준(분)으로.
+    "stack_idle_minutes": 120,
+    "stack_idle_pressure_minutes": 30,
 }
 _POLICY_TYPES: dict[str, str] = {
     "enabled": "bool",
@@ -95,6 +99,8 @@ _POLICY_TYPES: dict[str, str] = {
     "worktree_auto_days": "int",
     "worktree_artifact_days": "int",
     "worktree_agent_days": "int",
+    "stack_idle_minutes": "int",
+    "stack_idle_pressure_minutes": "int",
 }
 
 _TRUE = {"1", "true", "yes", "on", "y"}
