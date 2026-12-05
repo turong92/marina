@@ -2045,6 +2045,10 @@ KEEPALIVE_MARK = "[마리나 캐시 유지]"
 KEEPALIVE_TEXT = KEEPALIVE_MARK + " 답하지 말고 '.' 만 출력해. 도구·Discord 도 쓰지 마."
 COMPACT_KEEP_TEXT = ("/compact 지금 하던 일·형이 정한 것(원문)·건드린 파일 경로·확인한 숫자와 검증 상태·다음 할 일·막힌 것은 빠짐없이 남기고, "
                      "끝난 탐색 과정과 도구 출력은 줄여라.")
+# 자동 /compact 직전에 한 턴 — 압축이 사실을 요약에 묻어 잃지 않게 메모리에 먼저 저장시킨다(memory flush). 캐시 유지 글과 같은 머리말 = 사람 말이 아니다.
+FLUSH_TEXT = (KEEPALIVE_MARK + " 곧 대화를 압축한다. 그 전에 이번 대화에서 오래 갈 것(형의 지시·선호, 결정, 진행 상황, 알아낸 절차)을 "
+              "메모리 규칙대로 메모리 폴더에 저장하고(이미 있으면 그 파일을 고침), 형 지시는 docs/handoff/owner-decisions.md 와 대조해라. "
+              "저장만 하고 Discord 엔 보내지 마라.")
 # 컨텍스트가 차서 마리나가 압축을 친 방(HARD)에 압축이 끝난 뒤 한 번 치는 글 — 사람 글처럼 다룬다(일을 다시 시작하는 턴).
 CONTINUE_TEXT = "[마리나] 압축 끝났어 — 압축 전에 하던 일을 진행 문서·요약 기준으로 이어서 진행해. 끝나면 Discord 로 보고."
 
@@ -2053,7 +2057,8 @@ def _keepalive_flag(sd: Path) -> Path:
     return sd / "keepalive-turn"
 
 
-KEEPALIVE_FLAG_FRESH = 600.0       # 표식이 이만큼 지나면 그 턴의 Stop 은 안 온 것 — 다음 Stop 은 정상 처리
+FLUSH_MAX_WAIT = 900.0            # 메모리 저장(flush) 턴을 친 뒤 이 안에 압축을 못 쳤으면 flush 표시를 버리고 평소 로직으로(idle.py 가 쓴다)
+KEEPALIVE_FLAG_FRESH = FLUSH_MAX_WAIT + 300.0   # flush 턴은 길 수 있어 FLUSH_MAX_WAIT 보다 길어야 그 Stop 이 사람 활동(stopped-at)으로 새지 않는다. 표식이 이만큼 지나면 그 턴의 Stop 은 안 온 것 — 다음 Stop 은 정상 처리
 
 
 def is_keep_prompt(text: str) -> bool:

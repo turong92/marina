@@ -41,7 +41,7 @@ mb.restart_status = lambda: None
 mi._work_stale = lambda *a: False
 attached = [False]
 mi._attached = lambda name: attached[0]
-cfg = {}
+cfg = {"memoryFlush": False}                 # flush 턴은 test-discord-compact-flush 가 본다 — 여기선 compact 만 본다
 K = mi.Idler(started=0.0)
 def ksf(t, c=None):
     global K
