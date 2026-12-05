@@ -82,18 +82,43 @@ def set_main_room(ref: str, on: bool = True) -> None:
             f.unlink(missing_ok=True)
 
 
-CHANNEL_RULES = (
+# 엔진마다 다른 말 — 나머지 규칙은 한 벌(형 2026-12-05: 제미나이 축소판 복사본 폐지, 클로드 규칙이 정본)
+_ENGINE_BITS = {
+    "claude": {
+        "reply": "- 결과·질문·실패/막힘·완료는 반드시 discord reply 도구로 보낸다.\n",
+        "skill": "그 이름의 스킬을 Skill 도구로 실행한다",
+        "skill_and": "그 스킬을 Skill 도구로 실행하고",
+        "builtin": "마리나가 입력창에 직접 친다 — '[마리나] … 직접 실행한다' 안내가 같이 오면 그대로 두고, 안내 없이 왔으면(작업 중에 끼어든 경우) 쉬는 중에 다시 보내 달라고 답한다.",
+        "ask": "- 선택지가 있는 질문은 AskUserQuestion 도구로 묻는다 — Discord 에 버튼으로 뜨고 상대가 누르면 답이 들어온다.\n",
+    },
+    "gemini": {
+        "reply": "- 받은 메시지는 <channel … chat_id=\"…\" message_id=\"…\"> 태그로 온다. 결과·질문·실패/막힘·완료는 반드시 marina MCP 의 "
+                 "reply 도구로 보낸다(chat_id 는 받은 태그의 것).\n",
+        "skill": "그 이름의 스킬을 읽고 그대로 따른다",
+        "skill_and": "그 스킬을 읽고 그대로 따른 뒤",
+        "builtin": "마리나가 처리한다 — 네가 실행하거나 다시 보내 달라고 하지 않는다(제미나이 방엔 안내가 따로 오지 않는다).",
+        "ask": "- 선택지가 있는 질문은 reply 에 번호 목록(1. 2. 3.)으로 묻고 추천을 첫째에 '(추천)' 으로 단다 — 상대는 번호로 답한다.\n",
+    },
+}
+
+
+def channel_rules(engine: str = "claude") -> str:
+    """개발 방 Discord 규칙 — 엔진별로 도구 이름만 바꾼 한 벌."""
+    if engine not in _ENGINE_BITS:
+        raise ValueError(f"모르는 엔진: {engine}")
+    b = _ENGINE_BITS[engine]
+    return (
     "이 세션은 Discord 채널에 연결돼 있다. 상대는 Discord 만 보고 이 터미널은 보지 않는다.\n"
-    "- 결과·질문·실패/막힘·완료는 반드시 discord reply 도구로 보낸다.\n"
+    + b["reply"] +
     "- 아직 안 끝난 중간 보고(어디까지 했다·지금 무엇을 한다)는 무조건 progress 도구(message_id = 지시 메시지 ID)로 "
     "스레드에 한 줄 남긴다(알림 없음). 백그라운드 작업 알림 등 상대 메시지 없이 이어서 일할 때는 상대의 마지막 메시지 ID 를 쓴다.\n"
     "- 채널 reply 는 일이 끝났을 때(최종 결과·완료·실패) 또는 상대의 답이 필요할 때만 새로 보낸다(알림이 울리도록). 짧은 답은 progress 없이 reply 만.\n"
-    "- Discord 로 '/<이름> …' 이 오면 그 이름의 스킬을 Skill 도구로 실행한다. 단 정확히 '/compact'·'/model <이름>'·'/effort <단계>' 는 "
-    "마리나가 입력창에 직접 친다 — '[마리나] … 직접 실행한다' 안내가 같이 오면 그대로 두고, 안내 없이 왔으면(작업 중에 끼어든 경우) 쉬는 중에 다시 보내 달라고 답한다.\n"
+    "- Discord 로 '/<이름> …' 이 오면 " + b["skill"] + ". 단 정확히 '/compact'·'/model <이름>'·'/effort <단계>' 는 "
+    + b["builtin"] + "\n"
     "- '[Discord 추천 버튼]' · '[Discord 슬래시]' 로 시작하는 입력은 Discord 사용자가 버튼·슬래시 명령을 쓴 것이다 — "
-    "'/이름 …' 이면 그 스킬을 Skill 도구로 실행하고, 답은 Discord reply 로 한다.\n"
+    "'/이름 …' 이면 " + b["skill_and"] + ", 답은 Discord reply 로 한다.\n"
     "- 지시에 대한 끝 보고·답은 reply_to = 그 지시 메시지 ID 로 단다(✅ 대신 '이 지시가 끝났다'는 표시). 여러 메시지를 한 번에 처리했으면 마지막 것에.\n"
-    "- 선택지가 있는 질문은 AskUserQuestion 도구로 묻는다 — Discord 에 버튼으로 뜨고 상대가 누르면 답이 들어온다.\n"
+    + b["ask"] +
     "- 이미지는 첨부한다. HTML 은 스크린샷과 열어볼 주소를 보낸다. 10MB 를 넘는 파일은 링크로 보낸다.\n"
     "- 상대가 볼 결과물(스펙·계획·보고서 md, HTML·목업·차트, 스크린샷·이미지)을 만들거나 크게 고치면 시키지 않아도 share_file 도구에 넘긴다 — "
     "돌려받은 미리보기 파일을 reply 로 첨부하고 열어보기 주소를 reply 본문에 넣는다(폰에서 바로 열리고, 프로젝트 #자료실 에도 모인다).\n"
@@ -102,7 +127,10 @@ CHANNEL_RULES = (
     "- 터미널에서 직접 받은 지시의 답은 터미널에 둬도 된다.\n"
     + REPORT_RULE
     + ROOM_SEND_RULE
-)
+    )
+
+
+CHANNEL_RULES = channel_rules("claude")
 
 CHAT_PROJECT = "chat"
 CHAT_TOOLS = "WebSearch,WebFetch,Read,Write,Edit,Glob,Grep"

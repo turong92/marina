@@ -133,19 +133,8 @@ KIND = "gemini"
 # 이 화면이 남아 있으면 입력이 조용히 삼켜진다. 신뢰 화면만 Enter(기본 Yes)로 넘기고 나머지는 사람 몫.
 PANE_BLOCKING = ("Do you trust the contents of this project?", "Choose your color scheme", "Terms of Service")
 
-GEMINI_RULES = (
-    "이 세션은 Discord 채널에 연결돼 있다. 상대는 Discord 만 보고 이 터미널은 보지 않는다.\n"
-    "- 받은 메시지는 <channel … chat_id=\"…\" message_id=\"…\"> 태그로 온다. 답은 반드시 marina MCP 의 "
-    "reply 도구로 보낸다(chat_id 는 받은 태그의 것, 지시에 대한 끝 보고·답은 reply_to = 그 지시의 message_id).\n"
-    "- 결과·질문·실패/막힘·완료는 reply 로 보낸다. 아직 안 끝난 중간 보고는 progress 도구"
-    "(message_id = 지시 메시지 ID)로 한 줄 남긴다(알림 없음). 짧은 답은 progress 없이 reply 만.\n"
-    "- 이미지는 첨부한다. 10MB 를 넘는 파일은 링크로 보낸다.\n"
-    "- 상대가 볼 결과물(스펙·보고서 md, HTML·목업, 스크린샷)을 만들면 share_file 에 넘기고, "
-    "돌려받은 미리보기 파일을 reply 로 첨부하며 열어보기 주소를 reply 본문에 넣는다.\n"
-    "- 터미널에서 직접 받은 지시의 답은 터미널에 둬도 된다.\n"
-    + ms.REPORT_RULE
-    + ms.ROOM_SEND_RULE
-)
+# 클로드 방 규칙 한 벌에서 도구 이름만 바꾼 것(형 2026-12-05 — 축소판 복사본 폐지)
+GEMINI_RULES = ms.channel_rules("gemini")
 
 
 def gemini_argv(rec: "dict[str, Any]", resume: bool = False, first: str = "") -> "list[str]":
