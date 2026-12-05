@@ -5,7 +5,7 @@ description: Use when starting, stopping, or restarting a dev server, or checkin
 
 # marina dev-server
 
-이 프로젝트의 dev 서버는 marina 가 worktree 별로 격리 실행한다. 직접 실행(`npm run dev`·`./gradlew bootRun`·`docker compose up`)은 PreToolUse 훅이 차단한다 — 워크트리 간 포트 충돌·상태 간섭 때문이다.
+이 프로젝트의 dev 서버는 marina 가 worktree 별로 격리 실행한다. 직접 실행(`npm run dev`·`./gradlew bootRun`·`docker compose up`)은 하지 않는다(클로드 방은 PreToolUse 훅이 막는다) — 워크트리 간 포트 충돌·상태 간섭 때문이다.
 
 ## 명령
 
