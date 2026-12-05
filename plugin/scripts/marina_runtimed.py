@@ -118,6 +118,32 @@ def _worktree_gc(primary: bool) -> None:
     auto_tick(0, primary=primary)
 
 
+_transcript_gcing = threading.Lock()
+
+
+def _transcript_gc(primary: bool) -> None:
+    """대화 기록 GC 는 수 GB 를 압축할 수 있어 따로 스레드에서 — 5초 게이트웨이 루프를 막으면 안 된다(_stack_idle 과 같은 방식).
+    앞선 실행이 아직 돌면 건너뛴다."""
+    if not primary or not _transcript_gcing.acquire(blocking=False):
+        return
+
+    def work() -> None:
+        try:
+            from marina_transcript_gc import auto_tick
+            res = auto_tick(0, primary=primary)
+            if res.startswith("failed"):
+                _log(f"대화 기록 GC 실패(무시): {res}")
+        except Exception as exc:
+            _log(f"대화 기록 GC 실패(무시): {exc!r}")
+        finally:
+            _transcript_gcing.release()
+    try:
+        threading.Thread(target=work, daemon=True, name="marina-transcript-gc").start()
+    except Exception:
+        _transcript_gcing.release()
+        raise
+
+
 _stack_idling = threading.Lock()
 
 
@@ -201,11 +227,13 @@ class Loop:
     def __init__(self, gateway: Callable[[], None] = _refresh_gateway,
                  docker_gc: Callable[[bool], None] = _docker_gc,
                  worktree_gc: Callable[[bool], None] = _worktree_gc,
+                 transcript_gc: Callable[[bool], None] = _transcript_gc,
                  primary: Optional[bool] = None, gateway_on: Optional[bool] = None,
                  update: Callable[[bool], None] = _update,
                  stack_idle: Callable[[bool], None] = _stack_idle) -> None:
         self.gateway, self.docker_gc, self.worktree_gc, self.update = gateway, docker_gc, worktree_gc, update
         self.stack_idle = stack_idle
+        self.transcript_gc = transcript_gc
         self.last_stack = float("-inf")
         self.primary = is_primary() if primary is None else primary
         self.gateway_on = _GATEWAY_ON if gateway_on is None else gateway_on
@@ -245,6 +273,7 @@ class Loop:
             self._safe("update", lambda: self.update(self.primary))   # 새 버전 받기 — 대시보드가 꺼져 있어도 최신으로. GC 보다 먼저:
             self._safe("docker-gc", lambda: self.docker_gc(self.primary))    # GC 가 고장 나도 고친 버전은 받는다
             self._safe("worktree-gc", lambda: self.worktree_gc(self.primary))
+            self._safe("transcript-gc", lambda: self.transcript_gc(self.primary))
         if now - self.started >= GC_BOOT_DELAY_S and now - self.last_stack >= STACK_IDLE_EVERY_S:
             self.last_stack = now
             self._safe("stack-idle", lambda: self.stack_idle(self.primary))

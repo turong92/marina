@@ -16,13 +16,14 @@ def check(c, m):
 calls = []
 lp = rd.Loop(gateway=lambda: calls.append("gw"), docker_gc=lambda primary: calls.append(("dgc", primary)),
              worktree_gc=lambda primary: calls.append(("wgc", primary)), primary=False, gateway_on=True,
+             transcript_gc=lambda primary: calls.append(("tgc", primary)),
              update=lambda primary: calls.append(("upd", primary)))
 t0 = 1000.0
 check(lp.step(t0) is True and calls == ["gw"], f"첫 바퀴는 게이트웨이만(GC 는 부팅 60초 뒤): {calls}")
 calls.clear(); lp.step(t0 + 3)
 check(calls == [], f"5초 안엔 아무것도: {calls}")
 calls.clear(); lp.step(t0 + 61)
-check(calls == ["gw", ("upd", False), ("dgc", False), ("wgc", False)],
+check(calls == ["gw", ("upd", False), ("dgc", False), ("wgc", False), ("tgc", False)],
       f"60초 뒤 GC·업데이트 확인 — 격리 홈이면 primary=False 로 넘겨 지우지도 받지도 않게: {calls}")
 calls.clear(); lp.step(t0 + 120)
 check(("dgc", False) not in calls, f"GC 는 600초마다: {calls}")
@@ -38,6 +39,23 @@ from pathlib import Path
 check(rd.stale_code(Path("/x/old/scripts"), Path("/x/new/scripts")) is True, "설치 경로가 바뀌면 옛 코드")
 check(rd.stale_code(Path("/x/new/scripts"), Path("/x/new/scripts")) is False, "같으면 계속")
 check(rd.stale_code(Path("/x/dev/scripts"), None) is False, "설치 기록 없음(개발 실행)이면 계속")
+# 대화 기록 GC 는 수 GB 를 압축할 수 있다 — 5초 루프를 막지 않게 따로 스레드(앞선 실행이 돌면 건너뜀)
+import threading, time as _t
+import marina_transcript_gc as _tg
+_gate, _started, _ran = threading.Event(), threading.Event(), []
+def _slow(port, primary=None):
+    _ran.append(primary); _started.set(); _gate.wait(5)
+_tg.auto_tick = _slow
+_t0 = _t.time(); rd._transcript_gc(True)
+check(_t.time() - _t0 < 1.0, "transcript GC 가 루프를 막았다(스레드로 안 돌림)")
+check(_started.wait(2), "transcript GC 스레드가 안 돈다")
+rd._transcript_gc(True)
+check(len(_ran) == 1, f"앞선 실행이 도는 중엔 건너뛴다: {_ran}")
+rd._transcript_gc(False)
+check(len(_ran) == 1, "primary 가 아니면 스레드도 안 띄운다")
+_gate.set(); _t.sleep(0.3); _started.clear()
+rd._transcript_gc(True)
+check(_started.wait(2) and len(_ran) == 2, f"끝난 뒤엔 다시 돈다: {_ran}")
 import os
 os.environ.pop("MARINA_RUNTIMED_PRIMARY", None)
 check(rd.is_primary() is False, "표식 없으면 primary 아님")

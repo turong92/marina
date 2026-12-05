@@ -20,6 +20,7 @@ CLI="$SCRIPT_DIR/marina_cli.py"
 AUTH_CLI="$SCRIPT_DIR/marina_auth_cli.py"
 REMOTE_CLI="$SCRIPT_DIR/marina_remote_cli.py"
 DOCKER_GC_CLI="$SCRIPT_DIR/marina_docker_gc_cli.py"
+TRANSCRIPT_GC_CLI="$SCRIPT_DIR/marina_transcript_gc.py"
 CHAIN_CLI="$SCRIPT_DIR/marina_chain_cli.py"
 # shellcheck source=/dev/null
 source "$RESOLVE"
@@ -71,6 +72,8 @@ usage (marina = 전역 CLI):
   docker GC (워크트리에 안 묶인 산출물 — 빌드캐시·dangling 이미지·익명 볼륨·e2e 잔재, 데몬이 정책 주기로 자동 실행):
     marina docker gc [--dry-run] [--now] [--json]   # 인자 없으면 주기가 됐을 때만 실행
     marina docker gc status | policy [<key> <value>] # 정책: ~/.marina/docker-gc.json
+  클로드 대화 기록 GC (~/.claude/projects — 30일 지난 건 gzip 보관, 보관본 90일 지나면 삭제; 데몬이 주기 실행, 첫 주기는 예고만):
+    marina transcripts gc [--dry-run] [--json]      # 기준: MARINA_TRANSCRIPT_{ARCHIVE_DAYS,DELETE_DAYS,MAX_ITEMS,MAX_BYTES}
   고아 프로세스 (Claude 세션이 남긴 ppid=1 고아 — 데몬이 주기적으로 같은 판정으로 정리):
     marina reap [--dry-run] [--min-age-hours N]     # 로그: ~/.marina/reaper.log · MARINA_REAPER=0 으로 끔
   dashboard (:3900):
@@ -231,6 +234,10 @@ case "$command" in
   docker)
     # 도커 GC — 워크트리에 안 묶인 산출물(빌드캐시·dangling·익명 볼륨·e2e 잔재) 정책 정리. 데몬이 주기 실행, 여기선 수동/정책.
     exec "${MARINA_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}" "$DOCKER_GC_CLI" "$@"
+    ;;
+  transcripts)
+    # 클로드 대화 기록 보관·삭제 GC — 데몬이 주기 실행, 여기선 수동/dry-run.
+    exec "${MARINA_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}" "$TRANSCRIPT_GC_CLI" "$@"
     ;;
   chain)
       exec "${MARINA_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}" "$CHAIN_CLI" "$@"
