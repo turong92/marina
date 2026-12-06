@@ -20,6 +20,7 @@ marina_selfupdate
 marina_docker_gc
 marina_docker_gc_cli
 marina_transcript_gc
+marina_worklog
 marina_reaper
 marina_term_requests
 marina_lifecycle

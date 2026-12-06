@@ -38,6 +38,9 @@ export MARINA_E2E=1
 # 원격 박스 접속 확인(꺼지면 로컬 폴백)을 끈다 — 시험의 가짜 주소로 진짜 ssh 를 열지 않게. 폴백 시험은 스스로 켠다
 export MARINA_REMOTE_PROBE=0
 
+# 업무일지(marina_worklog)는 데몬 틱에서 실 ~/.claude·~/.codex 를 읽는다 — 테스트가 데몬 Loop 를 돌려도 안 읽게 끈다. 시험하는 test-worklog 가 스스로 켠다.
+export MARINA_WORKLOG=0
+
 # 마리나 세션 안에서 돌려도 그 세션의 상태 폴더를 물려받지 않는다 — marina_session.launched_by() 가 "session" 으로 읽는다.
 # (세션 상태를 쓰는 테스트는 스스로 세운다.)
 unset DISCORD_STATE_DIR

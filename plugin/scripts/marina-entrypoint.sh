@@ -21,6 +21,7 @@ AUTH_CLI="$SCRIPT_DIR/marina_auth_cli.py"
 REMOTE_CLI="$SCRIPT_DIR/marina_remote_cli.py"
 DOCKER_GC_CLI="$SCRIPT_DIR/marina_docker_gc_cli.py"
 TRANSCRIPT_GC_CLI="$SCRIPT_DIR/marina_transcript_gc.py"
+WORKLOG_CLI="$SCRIPT_DIR/marina_worklog.py"
 CHAIN_CLI="$SCRIPT_DIR/marina_chain_cli.py"
 # shellcheck source=/dev/null
 source "$RESOLVE"
@@ -74,6 +75,9 @@ usage (marina = 전역 CLI):
     marina docker gc status | policy [<key> <value>] # 정책: ~/.marina/docker-gc.json
   클로드 대화 기록 GC (~/.claude/projects — 30일 지난 건 gzip 보관, 보관본 90일 지나면 삭제; 데몬이 주기 실행, 첫 주기는 예고만):
     marina transcripts gc [--dry-run] [--json]      # 기준: MARINA_TRANSCRIPT_{ARCHIVE_DAYS,DELETE_DAYS,MAX_ITEMS,MAX_BYTES}
+  업무일지·반복 지적 (모든 방 대화 기록을 스크립트로 거르고 요약만 haiku — ~/.marina/worklog/, 데몬이 매일 04시 이후·월요일엔 지적도; MARINA_WORKLOG=0 으로 끔):
+    marina worklog daily [--date YYYY-MM-DD] [--dry-run]    # 기본 어제. dry-run 은 요약기를 안 부르고 추린 원문만 출력
+    marina worklog corrections [--days 7] [--dry-run]       # 형이 반복한 지적 집계 → 훅·규칙 후보
   고아 프로세스 (Claude 세션이 남긴 ppid=1 고아 — 데몬이 주기적으로 같은 판정으로 정리):
     marina reap [--dry-run] [--min-age-hours N]     # 로그: ~/.marina/reaper.log · MARINA_REAPER=0 으로 끔
   dashboard (:3900):
@@ -238,6 +242,10 @@ case "$command" in
   transcripts)
     # 클로드 대화 기록 보관·삭제 GC — 데몬이 주기 실행, 여기선 수동/dry-run.
     exec "${MARINA_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}" "$TRANSCRIPT_GC_CLI" "$@"
+    ;;
+  worklog)
+    # 업무일지·반복 지적 — 대화 기록을 스크립트로 거르고 요약만 작은 모델로. 데몬이 하루 한 번(월요일엔 지적도) 실행, 여기선 수동/dry-run.
+    exec "${MARINA_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}" "$WORKLOG_CLI" "$@"
     ;;
   chain)
       exec "${MARINA_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}" "$CHAIN_CLI" "$@"
