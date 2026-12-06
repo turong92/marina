@@ -1893,13 +1893,15 @@ def _turn_from_terminal(transcript: Path, ch: Any) -> bool:
     return False
 
 
-def _log_perm_request(s: dict[str, Any], payload: dict[str, Any]) -> None:
+def _log_perm_request(s: dict[str, Any], payload: dict[str, Any], note: str = "") -> None:
     """무시 모드에서도 뜨는 권한 요청의 범인을 모은다(형 2026-11-09) — 맥 안 파일(600)에만 원문. 실패해도 요청은 그대로."""
     try:
         inp = payload.get("tool_input") or {}
         row = {"at": time.strftime("%m-%d %H:%M:%S"), "room": f"{s.get('project')}/{s.get('task')}",
                "tool": str(payload.get("tool_name") or ""), "mode": payload.get("permission_mode"),
                "agent": payload.get("agent_type") or "", "input": str(inp.get("command") or inp.get("file_path") or json.dumps(inp, ensure_ascii=False))[:2000]}
+        if note:
+            row["note"] = note
         p = marina_home() / "perm-requests.jsonl"
         fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
@@ -1917,6 +1919,11 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     tool = str(payload.get("tool_name") or "")
     if not s or s.get("kind") in CHAT_KINDS or tool in ("AskUserQuestion", "ExitPlanMode", ""):
         return None
+    if tool == "Bash" and payload.get("permission_mode") == "bypassPermissions":
+        # 무시 모드에서도 하네스가 복잡한 셸(루프·$(…)·sed -i·rm 글롭)을 판단 못 해 묻는다 — 형 2026-12-06 "이런거좀 안하게".
+        # 진짜 위험한 rm 은 PreToolUse rm 가드가 이보다 먼저 막는다. 범인 기록은 계속 남긴다.
+        _log_perm_request(s, payload, note="auto-allow")
+        return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
     sd, ch = Path(str(s["stateDir"])), str(s["channelId"])
     if _turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), room_chans(s)):
         return None

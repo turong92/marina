@@ -46,6 +46,15 @@ check("rm -rf" not in body and "abc" not in body, "명령 원문·비밀은 안 
 token = next(iter(json.loads(p.read_text())["token"] for p in sd.glob("perm-*.json")), "")
 check(token, "(리뷰 I3) 버튼이 보일 땐 요청 기록이 이미 있다")
 check("권한" in mb.perm(ch, "U2", token, True), "허용 목록 밖은 못 누른다")
+# 무시 모드의 Bash 확인은 묻지 않고 허용(형 2026-12-06 "배쉬명령 물어보는거 이런거좀 안하게") — 기록은 남긴다
+_pl = ms.marina_home() / "perm-requests.jsonl"
+_n0 = len(_pl.read_text().splitlines()) if _pl.exists() else 0
+_np = len([x for x in log() if x["m"] == "POST"])
+_byp = dict(req, permission_mode="bypassPermissions", tool_input={"command": "for f in $(ls); do echo $f; done"})
+_out = ms.hook_permission(_byp, wait=0.3, poll=0.05)
+check((_out or {}).get("hookSpecificOutput", {}).get("decision", {}).get("behavior") == "allow", f"무시 모드 Bash 자동 허용: {_out}")
+check(len([x for x in log() if x["m"] == "POST"]) == _np, "자동 허용은 버튼을 안 올린다")
+check(_pl.exists() and len(_pl.read_text().splitlines()) == _n0 + 1 and "auto-allow" in _pl.read_text().splitlines()[-1], "자동 허용도 기록(auto-allow 표시)")
 r = [mb.perm(ch, "U1", token, True), mb.perm(ch, "U1", token, False)]
 check(r[0] == "허용했어" and "이미" in r[1], f"(리뷰 I1) 먼저 누른 것만 — 두 번째는 이미 결정: {r}")
 th.join(5)
@@ -55,7 +64,7 @@ check(not list(sd.glob("perm-*.json")), "요청 기록 지움")
 # 무시 모드에서도 뜨는 권한 요청의 범인 모으기(형 2026-11-09) — 맥 안 파일에만, 원문 그대로
 pl = ms.marina_home() / "perm-requests.jsonl"
 rows = [json.loads(l) for l in pl.read_text().splitlines()] if pl.exists() else []
-check(rows and rows[-1]["tool"] == "Bash" and "rm -rf /secret/path" in rows[-1]["input"] and rows[-1]["room"] == "proj/feat/a",
+check(any(r["tool"] == "Bash" and "rm -rf /secret/path" in r["input"] and r["room"] == "proj/feat/a" for r in rows),
       f"권한 요청 기록: {rows}")
 check(pl.exists() and (pl.stat().st_mode & 0o077) == 0, "기록은 나만 읽게(600)")
 check("없" in mb.perm(ch, "U1", token, True), "이미 끝난 요청")
