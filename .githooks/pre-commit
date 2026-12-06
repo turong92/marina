@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# 시험 개수 상한 — 시험 파일이 이번 커밋에 들었을 때만 돈다(무엇이 시험인지는 check.py 한 곳이 정한다).
+# 넘으면 커밋 막힘(새 시험은 기존 파일에 합치거나 덜 중요한 시험을 지운다 · 상한 올리기는 형 승인),
+# 줄었으면 상한을 내려 budget.json 을 같이 커밋한다.
+# 켜는 법(한 번): git config core.hooksPath .githooks  (모든 워크트리가 같은 설정을 쓴다) · 급할 때: git commit --no-verify
+root="$(git rev-parse --show-toplevel)" || exit 0
+check="$root/scripts/test-budget/check.py"
+python3 "$check" --root "$root" --staged-has-tests || exit 0
+python3 "$check" --root "$root" --index --ratchet || exit 1
+git diff --quiet -- "$root/scripts/test-budget/budget.json" \
+  || git add "$root/scripts/test-budget/budget.json"
