@@ -2729,6 +2729,13 @@ def cmd_watch(a):
         return _denied
     argv = watch_argv(a.stored, _overlay_path(a.session_dir), a.project_dir, name, a.service)
     print("compose watch: " + " ".join(argv), flush=True)
+    import marina_watch_guard
+    if marina_watch_guard.enabled(env):       # 원격: 멈춘 업로드가 컨테이너를 잠그면 다시 띄운다(2026-12-06 a2-1)
+        try:
+            return marina_watch_guard.run(argv, env, name, list(a.service or []))
+        except FileNotFoundError:
+            sys.stderr.write("error: docker 미설치 — Compose Watch를 시작할 수 없습니다.\n")
+            return 2
     try:
         os.execvpe(argv[0], argv, env)
     except FileNotFoundError:
