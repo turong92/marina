@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import marina_session as ms
 _CONV = re.compile(r"[0-9A-Fa-f-]{8,64}")
 _RULES_MARK = "gemini-rules-injected"          # 방 상태 폴더 — 규칙을 이미 넣은 대화 ID 들(한 줄에 하나)
 PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "plugin-gemini"
+PRESENCE = Path.home() / ".gemini" / "antigravity-cli" / "presence"   # agy 가 연 대화마다 flock 하는 파일
 
 
 def _room() -> "dict[str, Any] | None":
@@ -36,9 +38,39 @@ def _default(event: str) -> "dict[str, Any]":
     return {"decision": "allow"} if event in ("PreToolUse", "Stop") else {}
 
 
+def _conv_live(sid: str) -> bool:
+    """그 대화를 지금 어떤 agy 가 열고 있나 — agy 는 연 대화의 presence 잠금(flock)을 쥔다(실측 1.5.22). 모르면 False."""
+    if not _CONV.fullmatch(sid):
+        return False
+    try:
+        fd = os.open(str(PRESENCE / f"{sid}.lock"), os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _other_conv(rec: "dict[str, Any]", conv: str) -> bool:
+    """방 대화가 아닌 대화(하위 에이전트 등)의 훅인가. 방 대화가 아직 없으면 아니다."""
+    sid = str(rec.get("sessionId") or "")
+    return bool(sid and conv and conv != sid)
+
+
 def _session_start(rec: "dict[str, Any]", payload: "dict[str, Any]") -> None:
     sid = str(payload.get("conversationId") or "")
     if not _CONV.fullmatch(sid):
+        return
+    old = str(rec.get("sessionId") or "")
+    if old and old != sid and _conv_live(old):
+        # 방 대화가 살아 있는데 새 대화가 시작됐다 = 하위 에이전트(invoke_subagent). 하위 에이전트도 같은 환경으로 훅을 부른다.
+        # 2026-12-06 pixel-game/gemini: 리뷰어 하위 대화 id 로 덮어써, 재시작 뒤 방이 그 리뷰어 대화로 이어 붙었다("읽기 전용 리뷰어").
         return
     items = ms.load_sessions()
     hit = next((x for x in items if x.get("stateDir") == rec.get("stateDir")), None)
@@ -51,9 +83,9 @@ def _session_start(rec: "dict[str, Any]", payload: "dict[str, Any]") -> None:
 def _pre_invocation(rec: "dict[str, Any]", payload: "dict[str, Any]") -> "dict[str, Any]":
     """이어가기(--conversation)는 첫 지시(-i)가 없어 방 규칙이 안 들어간다 — 첫 호출에 systemMessage 로 한 번 넣는다.
     첫 지시에 규칙이 이미 붙어 있으면(새 대화) 넣지 않는다. 대화마다 한 번(systemMessage 는 대화 기록에 남는다)."""
-    if payload.get("invocationNum") != 0:
-        return {}
-    try:                                   # 턴 시작 — 재부팅·충돌로 끊긴 턴을 이어받는 기준(interrupted·resume_unanswered), 안전 재시작도 이걸 본다(리뷰 I5)
+    if payload.get("invocationNum") != 0 or _other_conv(rec, str(payload.get("conversationId") or "")):
+        return {}            # 하위 에이전트엔 방 규칙(Discord 로 답하라)을 넣지 않는다
+    try:                                  # 턴 시작 — 재부팅·충돌로 끊긴 턴을 이어받는 기준(interrupted·resume_unanswered), 안전 재시작도 이걸 본다(리뷰 I5)
         (Path(str(rec.get("stateDir"))) / "turn-at").write_text(f"{time.time()}\n")
     except OSError:
         pass
@@ -103,8 +135,8 @@ def handle(event: str, payload: "dict[str, Any]") -> "dict[str, Any]":
             return _pre_invocation(rec, payload)
         elif event == "PreToolUse":
             return _pre_tool(payload)
-        elif event == "Stop":
-            _stop(payload)
+        elif event == "Stop" and not _other_conv(rec, str(payload.get("conversationId") or "")):
+            _stop(payload)           # 하위 에이전트 턴 끝은 방 턴 끝이 아니다
     except Exception:
         pass
     return out

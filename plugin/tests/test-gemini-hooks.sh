@@ -54,6 +54,25 @@ check(gh.handle("SessionStart", ev("SessionStart")) == {}, "SessionStart 출력�
 check(sess()["sessionId"] == CONV, "SessionStart: conversationId 를 sessionId 로")
 check(gh.handle("SessionStart", ev("SessionStart", conversationId="not a uuid/../x")) == {} and sess()["sessionId"] == CONV, "이상한 ID 는 받지 않는다")
 
+# 3-1) 하위 에이전트 — 방 대화가 살아 있는(presence 잠금) 동안 시작한 새 대화는 방 대화가 아니다(2026-12-06 pixel-game/gemini)
+import fcntl
+gh.PRESENCE = home / "presence"; gh.PRESENCE.mkdir()
+SUB = "33333333-2222-3333-4444-555555555555"
+held = open(gh.PRESENCE / f"{CONV}.lock", "w"); fcntl.flock(held, fcntl.LOCK_EX)
+gh.handle("SessionStart", ev("SessionStart", conversationId=SUB))
+check(sess()["sessionId"] == CONV, "방 대화가 살아 있으면 하위 대화 id 로 덮지 않는다")
+seen_sub = []; _orig = ms.hook_stop; ms.hook_stop = lambda p: seen_sub.append(p)
+gh.handle("Stop", ev("Stop", conversationId=SUB))
+ms.hook_stop = _orig
+check(not seen_sub, "하위 대화의 Stop 은 방 턴 끝으로 넘기지 않는다")
+check(gh.handle("PreInvocation", ev("PreInvocation", conversationId=SUB, invocationNum=0)) == {} and not (sd / "turn-at").exists(),
+      "하위 대화엔 방 규칙을 안 넣고 turn-at 도 안 적는다")
+fcntl.flock(held, fcntl.LOCK_UN); held.close()
+NEW = "44444444-2222-3333-4444-555555555555"
+gh.handle("SessionStart", ev("SessionStart", conversationId=NEW))
+check(sess()["sessionId"] == NEW, "방 대화가 닫혀 있으면(재시작해 새 대화) 새 id 를 받는다")
+items = ms.load_sessions(); next(x for x in items if x["name"] == "p/gem")["sessionId"] = CONV; ms.save_sessions(items)
+
 # 4) PreInvocation — 첫 호출·규칙이 안 들어간 대화에만, 대화당 한 번
 inv = gh.handle("PreInvocation", ev("PreInvocation", invocationNum=0, initialNumSteps=0))
 steps = inv.get("injectSteps") or []
