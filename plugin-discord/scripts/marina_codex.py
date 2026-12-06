@@ -39,7 +39,7 @@ CODEX_RULES = (
     "(message_id = 지시 메시지 ID)로 한 줄 남긴다(알림 없음). 짧은 답은 progress 없이 reply 만.\n"
     "- 이미지는 첨부한다. 10MB 를 넘는 파일은 링크로 보낸다.\n"
     "- 상대가 볼 결과물(스펙·보고서 md, HTML·목업, 스크린샷)을 만들면 mcp__marina__share_file 에 넘기고, "
-    "돌려받은 미리보기 파일을 reply 로 첨부하며 열어보기 주소를 reply 본문에 넣는다.\n"
+    "돌려받은 파일을 reply 로 첨부하며 열어보기 주소를 reply 본문에 넣는다.\n"
     "- 터미널에서 직접 받은 지시의 답은 터미널에 둬도 된다.\n"
     + ms.REPORT_RULE
     + ms.ROOM_SEND_RULE

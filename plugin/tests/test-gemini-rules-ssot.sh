@@ -13,7 +13,7 @@ check(ms.CHANNEL_RULES == ms.channel_rules("claude"), "클로드 규칙 = channe
 g = ms.channel_rules("gemini")
 check(mg.GEMINI_RULES == g, "제미나이 규칙 = channel_rules('gemini')")
 for must in ("ask_terminal", "owner-decisions.md", "[Discord 슬래시]", "[Discord 추천 버튼]", "명령은 먼저 직접",
-             "share_file", "progress", "room-send", "reply_to", "HTML 은 스크린샷"):
+             "share_file", "progress", "room-send", "reply_to", "열어볼 주소를 보낸다"):
     check(must in g, f"제미나이 규칙에 '{must}'")
 for claude_only in ("AskUserQuestion", "Skill 도구", "discord reply 도구"):
     check(claude_only not in g, f"제미나이 규칙에 클로드 전용 '{claude_only}' 없음")

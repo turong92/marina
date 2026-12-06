@@ -48,6 +48,23 @@ _c = ms.load_config(); _c["projects"]["proj"]["archiveChannelId"] = "999"; ms.sa
 out = ms.chat_tool("share_file", {"path": "out/r.html"})
 check("열어보기:" not in out and "설정 전" in out and str(root / "out" / "r.html") in out, f"publicBase 없음: {out}")
 check(not (Path(os.environ["MARINA_HOME"]) / "discord-view").exists(), "설정 전엔 토큰도 안 만든다")
+# ── 열어보기 주소가 없을 때만 미리보기 사진을 찍는다(형 2026-12-06 "전부 다 찍지 말자") — md: 미리보기 이미지(크롬이 가짜라 1장)
+out = ms.chat_tool("share_file", {"path": "out/n.md"})
+files = [l for l in out.splitlines() if l.startswith("/")]
+check(files and files[-1] == str(root / "out" / "n.md") and any(f.endswith(".png") for f in files[:-1]), f"주소 없으면 md 미리보기 png + 원본: {files}")
+# 공식 Discord 플러그인은 자기 상태 폴더(DISCORD_STATE_DIR) 안 파일 첨부를 거부한다("refusing to send channel state", 2026-10-05 실측)
+# — 미리보기는 상태 폴더 밖·워크트리 밖에 둔다
+sdir = os.path.realpath(rec["stateDir"])
+check(not any(os.path.realpath(f).startswith(sdir + os.sep) for f in files) and not any(os.path.realpath(f).startswith(str(root) + os.sep) and f.endswith(".png") for f in files),
+      f"미리보기는 상태 폴더·워크트리 밖: {files}")
+page = (tmp / "chrome-page").read_text()
+check("marked" in page and "integrity=" in page and "제목" in page and "</script> &" not in page, f"크롬이 받은 가상 페이지: {page[:200]}")
+check("<base href=\"/out/\">" in page, "md 폴더 기준 base(상대 이미지)")
+# ── 크롬이 없으면 md 만(+이유)
+os.environ["MARINA_CHROME"] = "/nonexistent/chrome"
+out = ms.chat_tool("share_file", {"path": "out/n.md"})
+check(str(root / "out" / "n.md") in out and "미리보기를 만들지 못했어" in out and not [l for l in out.splitlines() if l.endswith(".png")], f"크롬 없음: {out}")
+os.environ["MARINA_CHROME"] = str(tmp / "bin" / "fake-chrome")
 cfg = ms.load_config(); cfg["view"] = {"port": 3905, "publicBase": "https://box.example.ts.net:10000"}; ms.save_config(cfg)
 
 # ── share_file: 열어보기 주소
@@ -65,21 +82,16 @@ check("열어보기: " in out, f"png 도 열어보기: {out}")
 out = ms.chat_tool("share_file", {"path": "out/z.zip"})
 check("열어보기:" not in out and "설정 전" not in out and str(root / "out" / "z.zip") in out, f"zip 은 주소 없음: {out}")
 
-# ── md: 열어보기 + 미리보기 이미지(크롬이 가짜라 1장)
+# ── md·html: 열어보기 주소가 있으면 사진 없이 원본 + 주소만
+(tmp / "chrome-page").unlink(missing_ok=True)
 out = ms.chat_tool("share_file", {"path": "out/n.md"})
-lines = out.splitlines()
-files = [l for l in lines if l.startswith("/")]
-check(files and files[-1] == str(root / "out" / "n.md") and any(f.endswith(".png") for f in files[:-1]), f"md: 미리보기 png + 원본: {files}")
+files = [l for l in out.splitlines() if l.startswith("/")]
+check(files == [str(root / "out" / "n.md")], f"md: 주소 있으면 사진 없이 원본만: {files}")
+check(not (tmp / "chrome-page").exists(), "주소 있으면 크롬을 안 띄운다")
 check("열어보기: " in out, "md 도 열어보기")
 check(uploads and "/v/" in uploads[-1], f"#자료실 글에도 열어보기 주소: {uploads[-1:]}")
-# 공식 Discord 플러그인은 자기 상태 폴더(DISCORD_STATE_DIR) 안 파일 첨부를 거부한다("refusing to send channel state", 2026-10-05 실측)
-# — 미리보기는 상태 폴더 밖·워크트리 밖에 둔다
-sdir = os.path.realpath(rec["stateDir"])
-check(not any(os.path.realpath(f).startswith(sdir + os.sep) for f in files) and not any(os.path.realpath(f).startswith(str(root) + os.sep) and f.endswith(".png") for f in files),
-      f"미리보기는 상태 폴더·워크트리 밖: {files}")
-page = (tmp / "chrome-page").read_text()
-check("marked" in page and "integrity=" in page and "제목" in page and "</script> &" not in page, f"크롬이 받은 가상 페이지: {page[:200]}")
-check("<base href=\"/out/\">" in page, "md 폴더 기준 base(상대 이미지)")
+out = ms.chat_tool("share_file", {"path": "out/r.html"})
+check([l for l in out.splitlines() if l.startswith("/")] == [str(root / "out" / "r.html")], f"html: 사진 없이 원본만: {out}")
 
 # ── runtime(marina CLI)이 없어도 링크는 나온다 — discord 혼자
 os.environ["MARINA_RUNTIME_BIN"] = "none"
@@ -92,19 +104,13 @@ os.environ["MARINA_RUNTIME_BIN"] = str(tmp / "bin" / "marina")
 out = ms.chat_tool("share_file", {"path": "out/.env.png"})
 check("열어보기:" not in out and "만들지 못했어" in out, f"비밀 이름: {out}")
 
-# ── 크롬이 없으면 md 만(+이유)
-os.environ["MARINA_CHROME"] = "/nonexistent/chrome"
-out = ms.chat_tool("share_file", {"path": "out/n.md"})
-check(str(root / "out" / "n.md") in out and "미리보기를 만들지 못했어" in out and not [l for l in out.splitlines() if l.endswith(".png")], f"크롬 없음: {out}")
-os.environ["MARINA_CHROME"] = str(tmp / "bin" / "fake-chrome")
-
-# ── 채팅 세션도 링크(채팅 폴더 안 파일, 그 채널 기록) + 미리보기
+# ── 채팅 세션도 링크(채팅 폴더 안 파일, 그 채널 기록) — 주소가 있으니 사진 없음
 crec = ms.find_session("chat/room")
 croot = Path(os.path.realpath(crec["root"]))
 (croot / "m.md").write_text("# c")
 os.environ["DISCORD_STATE_DIR"] = crec["stateDir"]
 out = ms.chat_tool("share_file", {"path": "m.md"})
-check("열어보기: https://box.example.ts.net:10000/v/" in out and any(l.endswith(".png") for l in out.splitlines()), f"채팅 세션: {out}")
+check("열어보기: https://box.example.ts.net:10000/v/" in out and not any(l.endswith(".png") for l in out.splitlines()), f"채팅 세션: {out}")
 ctok = [l for l in out.splitlines() if l.startswith("열어보기:")][0].split()[1].rstrip("/").rsplit("/", 1)[1]
 cvl = json.loads((Path(os.environ["MARINA_HOME"]) / "discord-view" / f"{ctok}.json").read_text())
 check(cvl["root"] == str(croot) and cvl["rel"] == "m.md" and cvl["channel"] == crec["channelId"], f"채팅 토큰: {cvl}")

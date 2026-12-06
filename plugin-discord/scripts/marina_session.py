@@ -119,9 +119,9 @@ def channel_rules(engine: str = "claude") -> str:
     "'/이름 …' 이면 " + b["skill_and"] + ", 답은 Discord reply 로 한다.\n"
     "- 지시에 대한 끝 보고·답은 reply_to = 그 지시 메시지 ID 로 단다(✅ 대신 '이 지시가 끝났다'는 표시). 여러 메시지를 한 번에 처리했으면 마지막 것에.\n"
     + b["ask"] +
-    "- 이미지는 첨부한다. HTML 은 스크린샷과 열어볼 주소를 보낸다. 10MB 를 넘는 파일은 링크로 보낸다.\n"
+    "- 이미지는 첨부한다. HTML·md 는 열어볼 주소를 보낸다(미리보기 사진은 찍지 않는다). 10MB 를 넘는 파일은 링크로 보낸다.\n"
     "- 상대가 볼 결과물(스펙·계획·보고서 md, HTML·목업·차트, 스크린샷·이미지)을 만들거나 크게 고치면 시키지 않아도 share_file 도구에 넘긴다 — "
-    "돌려받은 미리보기 파일을 reply 로 첨부하고 열어보기 주소를 reply 본문에 넣는다(폰에서 바로 열리고, 프로젝트 #자료실 에도 모인다).\n"
+    "돌려받은 파일을 reply 로 첨부하고 열어보기 주소를 reply 본문에 넣는다(폰에서 바로 열리고, 프로젝트 #자료실 에도 모인다).\n"
     "- 명령은 먼저 직접 돌린다(`cloud prod db --admin` 포함). 실제로 돌려 사람 입력(금고 잠금 해제, 로그인의 비번·2FA, 래퍼의 확인 입력)에 막혔을 때만 `!` 부탁 대신 ask_terminal 도구에 넘긴다 "
     "(Discord 에 [터미널에서 열기] 버튼이 뜨고, 상대가 열어 Enter 를 친다). 래퍼의 안전장치를 우회해 직접 붙지 않는다. 비밀번호 같은 값이 출력되는 명령은 터미널로 넘기지 말고 출력을 권한 600 파일로 보낸다.\n"
     "- 터미널에서 직접 받은 지시의 답은 터미널에 둬도 된다.\n"
@@ -149,7 +149,7 @@ CHAT_RULES = (
     "목록·인용 사용. Discord 는 표를 못 그리니 표 대신 항목별 카드(이름 줄 + 들여쓴 세부 줄)로 쓴다. "
     "길면 메시지를 나눠 보낸다.\n"
     "- 배치가 중요한 결과(컨셉보드·기획안·슬라이드)만 HTML 로 만든다. CSS 는 파일 안에 넣는다. "
-    "HTML·md 결과물을 만들면 시키지 않아도 share_file 도구에 넘기고, 돌려받은 미리보기 파일을 reply 의 files 로 첨부하고 "
+    "HTML·md 결과물을 만들면 시키지 않아도 share_file 도구에 넘기고, 돌려받은 파일을 reply 의 files 로 첨부하고 "
     "열어보기 주소를 reply 본문에 넣는다 — 그 주소를 누르면 폰에서 바로 열리고 버튼·클릭도 된다.\n"
     "- 이 폴더 밖 파일은 읽거나 보낼 수 없다.\n"
     "- 상대가 보낸 첨부는 download_attachment 로 받아 읽는다.\n"
@@ -4761,7 +4761,7 @@ def lobby_tool(name: str, args: dict[str, Any]) -> str:
 
 _CHAT_TOOLS_MCP = [
     {"name": "share_file",
-     "description": "만든 결과물을 Discord 로 보낼 준비를 한다. HTML·md 이면 미리보기 이미지를 만들고, #자료실 에도 모아 올린다. "
+     "description": "만든 결과물을 Discord 로 보낼 준비를 한다. 열어보기 주소를 만들고(주소를 못 만들 때만 HTML·md 미리보기 사진), #자료실 에도 모아 올린다. "
                     "결과물을 만들면 **시키지 않아도** 하나씩 이걸로 넘기고, 돌려받은 파일을 **전부** reply 의 files 로 "
                     "첨부하고 열어보기 주소를 reply 본문에 넣어라 — 파일 이름만 적어 주는 것은 안 보낸 것이다"
                     "(상대는 이 컴퓨터의 폴더를 볼 수 없다).",
@@ -5611,26 +5611,6 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
     files, notes = [path], []
     if rec.get("kind") not in CHAT_KINDS:
         prune_previews()
-    if path.suffix.lower() in (".html", ".htm"):
-        # 개발 세션은 레포 밖(상태 폴더)에 — 워크트리에 두면 git add 로 커밋에 딸려 간다(리뷰)
-        # 채팅방 미리보기는 아직 방 폴더 밖(맨 위)이라 다른 방이 읽을 수 있다 — make_image·make_pdf 는 rooms/<방>/ 안으로 옮겼다(별건)
-        outdir = root / "미리보기" if rec.get("kind") in CHAT_KINDS else _dev_preview_dir(rec)
-        prev, why = marina_share.render_html(path, serve_root, outdir, block=block)
-        if not prev:
-            notes.append(f"미리보기를 만들지 못했어({why}) — HTML 파일만 보내")
-        else:
-            files = [marina_share.compact_image(prev)] + files     # 보기용이라 WebP·JPEG 로 줄여 보낸다(4MB PNG)
-            if why:
-                notes.append(why)
-    if path.suffix.lower() in (".md", ".markdown"):
-        outdir = root / "미리보기" if rec.get("kind") in CHAT_KINDS else _dev_preview_dir(rec)
-        imgs, why = marina_share.render_md(path, serve_root, outdir, block=block)
-        if not imgs:
-            notes.append(f"미리보기를 만들지 못했어({why}) — md 파일만 보내")
-        else:
-            files = [marina_share.compact_image(i) for i in imgs] + files
-            if why:
-                notes.append(why)
     cfg = load_config()
     view_url = ""
     if path.suffix.lower() in _VIEW_SUFFIXES:
@@ -5645,6 +5625,28 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
                 notes.append(f"열어보기: {url} — reply 본문에 이 주소를 넣어")
             except (ValueError, OSError) as exc:
                 notes.append(f"열어보기 링크를 만들지 못했어({exc}) — 첨부만 보내")
+    if not view_url:
+        # 미리보기 사진은 열어보기 주소가 없을 때만 — 주소가 있으면 폰에서 바로 열린다(형 2026-12-06 "전부 다 찍지 말자", 크롬 렌더 아낌)
+        if path.suffix.lower() in (".html", ".htm"):
+            # 개발 세션은 레포 밖(상태 폴더)에 — 워크트리에 두면 git add 로 커밋에 딸려 간다(리뷰)
+            # 채팅방 미리보기는 아직 방 폴더 밖(맨 위)이라 다른 방이 읽을 수 있다 — make_image·make_pdf 는 rooms/<방>/ 안으로 옮겼다(별건)
+            outdir = root / "미리보기" if rec.get("kind") in CHAT_KINDS else _dev_preview_dir(rec)
+            prev, why = marina_share.render_html(path, serve_root, outdir, block=block)
+            if not prev:
+                notes.append(f"미리보기를 만들지 못했어({why}) — HTML 파일만 보내")
+            else:
+                files = [marina_share.compact_image(prev)] + files     # 보기용이라 WebP·JPEG 로 줄여 보낸다(4MB PNG)
+                if why:
+                    notes.append(why)
+        if path.suffix.lower() in (".md", ".markdown"):
+            outdir = root / "미리보기" if rec.get("kind") in CHAT_KINDS else _dev_preview_dir(rec)
+            imgs, why = marina_share.render_md(path, serve_root, outdir, block=block)
+            if not imgs:
+                notes.append(f"미리보기를 만들지 못했어({why}) — md 파일만 보내")
+            else:
+                files = [marina_share.compact_image(i) for i in imgs] + files
+                if why:
+                    notes.append(why)
     title = str(args.get("title") or path.stem).replace("@", "").replace("\n", " ")[:80]
     if is_codex(rec):
         import marina_codex
