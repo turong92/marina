@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import datetime
+import http.client
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -142,13 +144,15 @@ EARLY = datetime.timedelta(minutes=10)
 LATE = datetime.timedelta(hours=2)
 
 
-def run(now: "datetime.datetime | None" = None) -> str:
-    """launchd 가 부른다: none | skip:weekday | skip:early | skip:late | skip:done | sent | unconfirmed.
+def run(now: "datetime.datetime | None" = None, confirm: "bool | None" = None) -> str:
+    """launchd 가 부른다: none | skip:weekday | skip:early | skip:late | skip:done | sent | sent (<확인>) | unconfirmed.
     같은 날 한 번 — launchd 가 잠든 맥에서 밀린 걸 몰아 돌려도 안 겹친다.
-    보내기에 실패하면 SessionError 가 그대로 올라가고, 입력창에 글이 남은 채 들어간 게 확인 안 되면(unconfirmed) 기록하지 않는다(다음 기회에 다시)."""
+    보내기에 실패하면 SessionError 가 그대로 올라가고, 입력창에 글이 남은 채 들어간 게 확인 안 되면(unconfirmed) 기록하지 않는다(다음 기회에 다시).
+    confirm(기본: 시각을 고정하지 않은 실제 실행일 때만)이면 방이 채널에 실제로 올렸는지 ensure_posted 로 확인한다."""
     cfg = load()
     if cfg is None:
         return "none"
+    now_was_none = now is None
     now = now or datetime.datetime.now()
     if now.isoweekday() % 7 not in cfg["weekdays"]:
         return "skip:weekday"                # 금요일 몫이 주말에 늦게 깨어나 돌지 않게
@@ -166,8 +170,94 @@ def run(now: "datetime.datetime | None" = None) -> str:
     import marina_discord_wake as mw
     if mw.say(cfg["ref"], cfg["message"], source="brief") == "typed":
         return "unconfirmed"
+    sent_at = time.time() - 5     # 넣은 뒤에 잰다 — 떠 있는 방은 쉬는 순간까지 기다렸다 치므로, 그 사이 올라온 직전 턴 답을 브리핑으로 착각하지 않게(리뷰 I2)
     _last_path().write_text(today + "\n")
+    if now_was_none if confirm is None else confirm:
+        return f"sent ({ensure_posted(cfg, sent_at)})"
     return "sent"
+
+
+# 넣었다고 끝이 아니다 — 2026-12-07 꺼진 비서방을 깨워 넣었는데, 막 뜬 방의 Discord 도구가 아직 연결 전이라
+# 방이 브리핑만 만들고 "못 보냄"으로 끝났다(도구는 9초 뒤 붙었다). 아무도 몰랐다. 그래서 채널에 봇 글이 올라왔는지 보고,
+# 안 올라왔으면 한 번 다시 시키고, 그래도 없으면 채널에 직접 한 줄 알린다.
+CONFIRM_WAIT_S = 480.0       # 브리핑은 날씨·메일·일정 도구를 돌려서 1~3분 걸린다
+NUDGE_WAIT_S = 300.0
+CONFIRM_GAP_S = 30.0
+POLL_ERRORS_MAX = 3          # 잠깐의 5xx·타임아웃은 넘긴다
+NUDGE = ("방금 넣은 아침 브리핑이 채널에 올라온 게 안 보여. 이미 채널에 올렸으면 아무것도 하지 마. "
+         "못 올렸으면(Discord 도구는 지금 연결돼 있어) 만든 브리핑을 그대로, 없으면 새로 만들어 reply 로 올려 줘.")
+_DISCORD_EPOCH_MS = 1420070400000
+_POLL_ERRORS = (ms.SessionError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException)
+
+
+def _snowflake(ts: float) -> str:
+    """그 시각 직전의 Discord 글 id — get_messages(after=) 에 넣으면 그 뒤에 올라온 글만 온다."""
+    return str((int(ts * 1000) - _DISCORD_EPOCH_MS) << 22)
+
+
+def _bot_posted(dc: Any, ch: str, bot: str, after: str) -> bool:
+    return any(str((m.get("author") or {}).get("id") or "") == bot for m in dc.get_messages(ch, after, pages=1))
+
+
+def _wait_posted(dc: Any, ch: str, bot: str, after: str, wait: float, gap: float, sleep: Any) -> bool:
+    """wait 초 안에 봇 글이 올라오면 True. 조회 오류는 POLL_ERRORS_MAX 번까지 넘기고 그 뒤엔 올린다."""
+    waited, errors = 0.0, 0
+    while True:
+        try:
+            if _bot_posted(dc, ch, bot, after):
+                return True
+        except _POLL_ERRORS:
+            errors += 1
+            if errors > POLL_ERRORS_MAX:
+                raise
+        if waited >= wait:
+            return False
+        sleep(gap)
+        waited += gap
+
+
+def _room_dc(rec: "dict[str, Any]", ref: str) -> Any:
+    """방이 실제로 말하는 봇 — 방 .env 의 토큰(엔진·별칭 ref 와 무관, marina_codex.discord_tool 과 같다). 없으면 프로젝트 봇."""
+    env = Path(str(rec.get("stateDir") or "/nonexistent")) / ".env"
+    if env.is_file():
+        return ms.Discord(ms.read_token_file(env))
+    return ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or ref.split("/")[0]))))
+
+
+def ensure_posted(cfg: "dict[str, Any]", since: float, dc: Any = None, wait: float = CONFIRM_WAIT_S,
+                  nudge_wait: float = NUDGE_WAIT_S, gap: float = CONFIRM_GAP_S, sleep: Any = time.sleep) -> str:
+    """posted | nudged(다시 시켜서 올라옴) | unposted[(이유)](안 올라옴 — 채널에 알림) | unknown:<이유>(확인 자체를 못 함 — 아무것도 안 보낸다)."""
+    import marina_discord_wake as mw
+    try:
+        rec = ms.find_session(cfg["ref"])
+        ch = str(rec.get("channelId") or "")
+        if not ch:
+            return "unknown:채널 모름"
+        dc = dc or _room_dc(rec, cfg["ref"])
+        bot, after = str(dc.me()), _snowflake(since)
+        if _wait_posted(dc, ch, bot, after, wait, gap, sleep):
+            return "posted"
+    except _POLL_ERRORS as exc:
+        return f"unknown:{str(exc)[:120]}"
+    # 여기부터는 '안 올라옴'이 확인된 상태 — 무엇이 실패해도 채널에 알린다(리뷰 I1)
+    why = ""
+    try:
+        if mw.say(cfg["ref"], NUDGE, source="brief") == "typed":
+            why = "다시 시킨 글이 들어갔는지 확인 못 함"
+    except _POLL_ERRORS as exc:
+        why = f"다시 시키기 실패: {str(exc)[:120]}"
+    if not why.startswith("다시 시키기 실패"):
+        try:
+            if _wait_posted(dc, ch, bot, after, nudge_wait, gap, sleep):
+                return "nudged"
+        except _POLL_ERRORS as exc:
+            why = why or f"채널 조회 실패: {str(exc)[:120]}"
+    note = "⏰ 아침 브리핑을 방에 넣었는데 채널에 안 올라왔어" + (f"({why})" if why else "(한 번 더 시켜도 안 옴)") + " — 방 상태를 봐 줘."
+    try:
+        dc.send_message(ch, note)
+    except _POLL_ERRORS as exc:
+        return f"unposted(알림도 실패: {str(exc)[:80]})"
+    return f"unposted({why})" if why else "unposted"
 
 
 def due_reminders(rows: list, now: "datetime.datetime") -> bool:

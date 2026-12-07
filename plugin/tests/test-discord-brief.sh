@@ -20,7 +20,7 @@ SH
 chmod +x "$TMPROOT/bin/fake-launchctl"
 export MARINA_LAUNCH_AGENTS_DIR="$MARINA_HOME/LaunchAgents" LC MARINA_DISCORD_LAUNCHCTL="$TMPROOT/bin/fake-launchctl"
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
-import datetime, json, os, plistlib, sys
+import datetime, json, os, pathlib, plistlib, sys
 from pathlib import Path
 import marina_session as ms
 import marina_discord_brief as br
@@ -119,6 +119,63 @@ check(br.run(mon2.replace(hour=8, minute=29)) == "sent", "정시 몫은 그 뒤�
 check(br.run(mon2.replace(hour=9, minute=0)) == "skip:done", "정시 몫을 보낸 뒤엔 skip:done")
 tue = datetime.datetime(2026, 10, 20)
 check(br.run(tue.replace(hour=10, minute=29)) == "sent", "늦음 허용 창 안(2시간)")
+# ⑤ 넣은 뒤 채널에 실제로 올라왔나(2026-12-07: 막 뜬 방이 Discord 도구 연결 전이라 못 올리고 끝남)
+class FakeDC:
+    def __init__(self, posts): self.posts, self.sent, self.polls = posts, [], 0
+    def me(self): return "BOT"
+    def get_messages(self, ch, after, limit=100, pages=3):
+        self.polls += 1
+        return self.posts(self.polls)
+    def send_message(self, ch, text): self.sent.append((ch, text))
+ms.find_session = lambda ref: {"channelId": "CH"}
+cfg = br.load()
+nudges = []
+mw.say = lambda ref, text, source="say": (nudges.append(text), "delivered")[1]
+kw = dict(wait=60, nudge_wait=60, gap=30, sleep=lambda s: None)
+dc = FakeDC(lambda n: [{"author": {"id": "BOT"}}] if n >= 2 else [{"author": {"id": "HUMAN"}}])
+check(br.ensure_posted(cfg, 0, dc=dc, **kw) == "posted" and nudges == [] and dc.sent == [], f"봇 글이 오면 posted: {nudges} {dc.sent}")
+dc = FakeDC(lambda n: [{"author": {"id": "BOT"}}] if n >= 5 else [])
+check(br.ensure_posted(cfg, 0, dc=dc, **kw) == "nudged" and len(nudges) == 1 and br.NUDGE in nudges[0] and dc.sent == [], f"안 오면 한 번 다시 시킨다: {nudges}")
+nudges.clear()
+dc = FakeDC(lambda n: [])
+check(br.ensure_posted(cfg, 0, dc=dc, **kw) == "unposted" and len(nudges) == 1 and len(dc.sent) == 1 and dc.sent[0][0] == "CH", f"끝내 안 오면 채널에 알린다: {dc.sent}")
+check(int(br._snowflake(1420070401.0)) == 1000 << 22, "시각→글 id")
+def dc_boom(*a, **k): raise ms.SessionError("토큰 없음")
+nudges.clear()
+dc = FakeDC(lambda n: [])
+dc.me = dc_boom
+check(br.ensure_posted(cfg, 0, dc=dc, **kw).startswith("unknown:") and nudges == [] and dc.sent == [], "확인을 못 하면 unknown(아무것도 안 보냄)")
+# 안 올라온 게 확인된 뒤 다시 시키기가 실패해도 채널에는 알린다(리뷰 I1)
+mw.say = boom
+dc = FakeDC(lambda n: [])
+r = br.ensure_posted(cfg, 0, dc=dc, **kw)
+check(r.startswith("unposted(") and "다시 시키기 실패" in r and len(dc.sent) == 1 and "다시 시키기 실패" in dc.sent[0][1], f"재지시 실패도 알림: {r} {dc.sent}")
+mw.say = lambda ref, text, source="say": "typed"
+dc = FakeDC(lambda n: [])
+r = br.ensure_posted(cfg, 0, dc=dc, **kw)
+check(r.startswith("unposted(") and "확인 못 함" in dc.sent[0][1], f"재지시가 들어갔는지 모르면 그렇게 적는다: {r}")
+# 잠깐의 조회 오류는 넘긴다
+mw.say = lambda ref, text, source="say": (nudges.append(text), "delivered")[1]
+def flaky(n):
+    if n == 1: raise OSError("timeout")
+    return [{"author": {"id": "BOT"}}]
+dc = FakeDC(flaky)
+check(br.ensure_posted(cfg, 0, dc=dc, **kw) == "posted", "조회 오류 한 번은 넘긴다")
+# 방이 실제로 쓰는 봇: 방 .env 토큰
+sdir = pathlib.Path(os.environ["MARINA_HOME"]) / "roomstate"; sdir.mkdir(exist_ok=True)
+(sdir / ".env").write_text("DISCORD_BOT_TOKEN=room-token\n")
+seen_tok = []
+orig_dc = ms.Discord
+ms.Discord = lambda tok, base=None: (seen_tok.append(tok), FakeDC(lambda n: [{"author": {"id": "BOT"}}]))[1]
+ms.find_session = lambda ref: {"channelId": "CH", "stateDir": str(sdir), "project": "secretary"}
+check(br.ensure_posted(cfg, 0, **kw) == "posted" and seen_tok == ["room-token"], f"방 .env 토큰으로 본다: {seen_tok}")
+ms.Discord = orig_dc
+ms.find_session = lambda ref: {"channelId": "CH"}
+called = []
+br.ensure_posted = lambda c, since, **k: (called.append(since), "posted")[1]
+wed = datetime.datetime(2026, 10, 21, 8, 31)
+check(br.run(wed, confirm=True) == "sent (posted)" and len(called) == 1, "run 이 확인을 부른다")
+check(br.run(wed + datetime.timedelta(days=1)) == "sent" and len(called) == 1, "시각을 고정한 run 은 확인 안 함")
 # 격리 홈 + 실제 LaunchAgents 경로: 아무것도 쓰지 않는다
 os.environ.pop("MARINA_LAUNCH_AGENTS_DIR")
 check(br.install(prog).startswith("failed:") and br.uninstall() == "absent", "격리 홈은 LaunchAgent 를 안 건드린다")
