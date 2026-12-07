@@ -89,7 +89,8 @@ _ENGINE_BITS = {
         "skill": "그 이름의 스킬을 Skill 도구로 실행한다",
         "skill_and": "그 스킬을 Skill 도구로 실행하고",
         "builtin": "마리나가 입력창에 직접 친다 — '[마리나] … 직접 실행한다' 안내가 같이 오면 그대로 두고, 안내 없이 왔으면(작업 중에 끼어든 경우) 쉬는 중에 다시 보내 달라고 답한다.",
-        "ask": "- 선택지가 있는 질문은 AskUserQuestion 도구로 묻는다 — Discord 에 버튼으로 뜨고 상대가 누르면 답이 들어온다.\n",
+        "ask": "- 선택지가 있는 질문은 AskUserQuestion 도구로 묻는다 — Discord 에 버튼으로 뜨고 상대가 누르면 답이 들어온다. "
+               "질문 칸은 짧고 평범한 말로만 쓴다 — 'ㅋㅋ 인정' 같은 말투·감탄은 질문 밖 reply 로 뺀다(질문 칸에서 오타가 몰렸다, 2026-12-07).\n",
     },
     "gemini": {
         "reply": "- 받은 메시지는 <channel … chat_id=\"…\" message_id=\"…\"> 태그로 온다. 결과·질문·실패/막힘·완료는 반드시 marina MCP 의 "
@@ -1782,6 +1783,15 @@ def _inferred_reply_to(s: dict[str, Any], payload: dict[str, Any]) -> str:
     return ids[-1] if ids else ""
 
 
+def _outgoing_guard(tool: str, tool_input: Any, s: dict[str, Any]) -> "dict[str, Any] | None":
+    """형에게 나가는 글 검사(marina_outgoing_guard) — 검사가 깨져도 답장·질문 카드는 그대로 나가게 따로 감싼다."""
+    try:
+        import marina_outgoing_guard as og
+        return og.check(tool, tool_input, Path(str(s["stateDir"])) if s.get("stateDir") else None)
+    except Exception:
+        return None
+
+
 def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
     """답장 도구에 reply_to 가 빠졌으면 그 턴에 받은 마지막 지시 메시지로 채운다 — 답장이 곧 끝 표시(✅ 없음).
     규칙 문구만으론 Claude 가 잊는다(실사용) — 훅이 기계적으로."""
@@ -1789,6 +1799,9 @@ def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
     inp = payload.get("tool_input") or {}
     if not s or s.get("kind") in CHAT_KINDS or payload.get("tool_name") != _REPLY_TOOL or not isinstance(inp, dict):
         return None
+    deny = _outgoing_guard(_REPLY_TOOL, inp, s)      # 영어 답장은 한 번 돌려보낸다(2026-12-07)
+    if deny:
+        return deny
     new = dict(inp)
     if not inp.get("reply_to"):
         mid = _inferred_reply_to(s, payload)
@@ -1984,16 +1997,21 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     return None
 
 
-def hook_question(payload: dict[str, Any]) -> None:
-    """AskUserQuestion 이 뜨는 순간: 채널에 질문 메시지(떼어 낸 프로세스가 올린다 — 질문 창을 막지 않게)."""
+def hook_question(payload: dict[str, Any]) -> "dict[str, Any] | None":
+    """AskUserQuestion 이 뜨는 순간: 채널에 질문 메시지(떼어 낸 프로세스가 올린다 — 질문 창을 막지 않게).
+    올리기 전에 글 검사(영어·오타 의심) — 걸리면 올리지 않고 deny 를 돌려준다(형 2026-12-07 "오타 왜 자꾸 나냐")."""
     s = _session_from_env()
     if not s or s.get("kind") in CHAT_KINDS or payload.get("tool_name") != "AskUserQuestion":
-        return
+        return None
+    deny = _outgoing_guard("AskUserQuestion", payload.get("tool_input") or {}, s)
+    if deny:
+        return deny
     ask = Path(__file__).resolve().with_name("marina_discord_ask.py")
     p = subprocess.Popen([sys.executable, str(ask), "post", str(s["stateDir"]), str(s["channelId"]), str(time.time())],
                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     p.stdin.write(json.dumps(payload.get("tool_input") or {}).encode())
     p.stdin.close()
+    return None
 
 
 def hook_question_done(payload: dict[str, Any]) -> None:
@@ -3240,7 +3258,7 @@ def _newest_scripts(me: "Path | None" = None, home: "Path | None" = None) -> "Pa
 
 UPDATE_EVERY_S = 3600.0
 _DISCORD_PLUGIN = "marina-discord@marina-dev"
-_PREFLIGHT_MODULES = ("marina_session", "marina_discord_bot", "marina_discord_ask", "marina_share", "marina_discord_usage",
+_PREFLIGHT_MODULES = ("marina_session", "marina_discord_bot", "marina_discord_ask", "marina_outgoing_guard", "marina_share", "marina_discord_usage",
                        "marina_discord_launchd", "marina_discord_wake", "marina_discord_idle",
                        "marina_discord_brief", "marina_codex")
 
@@ -6715,7 +6733,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd in ("hook-question", "hook-question-done"):
         try:
-            (hook_question if a.cmd == "hook-question" else hook_question_done)(json.loads(sys.stdin.read() or "{}"))
+            out = (hook_question if a.cmd == "hook-question" else hook_question_done)(json.loads(sys.stdin.read() or "{}"))
+            if out:
+                print(json.dumps(out, ensure_ascii=False))
         except Exception:
             pass
         return 0

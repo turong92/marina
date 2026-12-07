@@ -149,6 +149,36 @@ ask.post_question(str(sd), ch, {"questions": [Q1]}, started=time.time())
 tag = f'<channel source="plugin:discord:discord" chat_id="{ch}" message_id="8800" user="u">\nnext\n</channel>'
 ms.hook_activity({"hook_event_name": "UserPromptSubmit", "prompt": tag, "transcript_path": "/nonexistent"}, min_gap=0)
 check(not (sd / "question.json").exists(), "새 지시 오면 지난 질문 정리")
+
+# 글 검사(2026-12-07): 질문의 오타 의심 낱말·영어 글은 올리기 전에 한 번 돌려보낸다 — 같은 글을 다시 내면 통과
+import marina_outgoing_guard as og
+check(og.odd_words("내가 봐도 엉거주춤으로 쵤싸리는 느낌이야, 뢸대로 가자") == ["쵤싸리는", "뢸대로"], f"오타 의심: {og.odd_words('엉거주춤으로 쵤싸리는 뢸대로')}")
+check(og.odd_words("서서 베는 모캡으로 갈까? 칼 렌더도 고칠게") == [], "멀쩡한 질문은 안 걸림")
+check(og.is_english("Should dev's database connections go through PgBouncer (port 6432)? Everyday queries would") , "영어 글")
+check(not og.is_english("`marina session ls` 로 보면 PgBouncer 6432 가 떠 있어. 지금 붙일까?"), "한국어 글(코드·이름 섞임)")
+check(not og.is_english("ok"), "짧은 글은 안 봄")
+BAD = {"questions": [{"question": "엉거주춤으로 쵤싸리는 느낌이야. 다음엔?", "header": "다음", "multiSelect": False,
+                      "options": [{"label": "서서 베기", "description": ""}, {"label": "그대로", "description": ""}]}]}
+n_log = len(log())
+out = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": BAD})
+check(out and out["hookSpecificOutput"]["permissionDecision"] == "deny" and "쵤싸리는" in out["hookSpecificOutput"]["permissionDecisionReason"], f"오타 질문 돌려보냄: {out}")
+time.sleep(1.0)
+check(not any("쵤싸리는" in json.dumps(e, ensure_ascii=False) for e in log()[n_log:]), "돌려보낸 질문은 채널에 안 올린다")
+out2 = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": BAD})
+check(out2 is None, f"같은 질문을 다시 내면 통과: {out2}")
+for _ in range(60):                                   # 통과한 질문은 떼어 낸 프로세스가 올린다 — 끝날 때까지 기다려 잔재를 안 남긴다
+    if any("쵤싸리는" in json.dumps(e, ensure_ascii=False) for e in log()[n_log:]):
+        break
+    time.sleep(0.5)
+check(any("쵤싸리는" in json.dumps(e, ensure_ascii=False) for e in log()[n_log:]), "다시 낸 질문은 채널에 올라간다")
+EN = {"chat_id": ch, "text": "Windows itself is fine. The problem is on the Mac: the Tailscale app is signed in to another account."}
+r = ms.hook_reply_to({"tool_name": "mcp__plugin_discord_discord__reply", "tool_input": EN, "transcript_path": "/nonexistent"})
+check(r and r["hookSpecificOutput"]["permissionDecision"] == "deny" and "영어" in r["hookSpecificOutput"]["permissionDecisionReason"], f"영어 답장 돌려보냄: {r}")
+r2 = ms.hook_reply_to({"tool_name": "mcp__plugin_discord_discord__reply", "tool_input": EN, "transcript_path": "/nonexistent"})
+check(not (r2 and r2["hookSpecificOutput"].get("permissionDecision") == "deny"), f"같은 영어 답장을 다시 내면 통과: {r2}")
+KO = {"chat_id": ch, "text": "윈도우는 켜져 있어. 맥 쪽 Tailscale 앱이 다른 계정이라 안 보였던 거야."}
+r3 = ms.hook_reply_to({"tool_name": "mcp__plugin_discord_discord__reply", "tool_input": KO, "transcript_path": "/nonexistent"})
+check(not (r3 and r3["hookSpecificOutput"].get("permissionDecision") == "deny"), f"한국어 답장은 통과: {r3}")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
