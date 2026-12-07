@@ -58,6 +58,24 @@ body += ca("2026-12-05T03:00:00.000Z", [{"type": "tool_use", "id": "t", "name": 
 body += cu("2026-12-05T04:00:00.000Z", '<channel source="plugin:discord:discord" chat_id="1" user="me">\n또 안 했네 ;;\n</channel>', REPO)
 body += cu("2026-12-05T04:10:00.000Z", '<channel source="plugin:discord:discord" chat_id="2" user="other">\n남의말(비서방)\n</channel>', REPO)
 body += cu("2026-12-05T04:20:00.000Z", "비밀 sk-abcdefghijklmnopqrstuvwx 와 BW_SESSION=zzzTOPSECRET 와 password=hunter2 끝", REPO)
+# 실제 Discord 글은 isMeta 로 기록되거나, 일하는 중에 오면 대기열(queued_command 첨부 → 나중에 user 줄로 한 번 더)로 남는다(2026-12-07: 둘 다 버려 7일 23건만 잡힘)
+meta = json.loads(cu("2026-12-05T05:00:00.000Z", '<channel source="plugin:discord:discord" chat_id="1" message_id="91" user="me">\n메타디스코드E\n</channel>', REPO)); meta["isMeta"] = True
+body += line(meta)
+metat = json.loads(cu("2026-12-05T05:01:00.000Z", "메타비디스코드F", REPO)); metat["isMeta"] = True
+body += line(metat)
+QTXT = '<channel source="plugin:discord:discord" chat_id="1" message_id="92" user="me">\n대기열말G\n</channel>'
+body += line({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-05T05:10:00.000Z", "content": QTXT})
+body += line({"type": "attachment", "timestamp": "2026-12-05T05:11:00.000Z", "cwd": REPO, "isSidechain": False, "attachment": {"type": "queued_command", "prompt": QTXT}})
+body += cu("2026-12-05T05:12:00.000Z", QTXT, REPO)
+# 흔한 경우: 대기열 첨부만 있고 뒤따르는 user 줄이 없다(실측 529건 중 520건)
+body += line({"type": "attachment", "timestamp": "2026-12-05T05:20:00.000Z", "cwd": REPO, "isSidechain": False, "attachment": {"type": "queued_command",
+              "prompt": '<channel source="plugin:discord:discord" chat_id="1" message_id="93" user="me">\n대기열만H\n</channel>'}})
+# 그림이 붙은 대기열 글 — prompt 가 블록 목록
+body += line({"type": "attachment", "timestamp": "2026-12-05T05:21:00.000Z", "cwd": REPO, "isSidechain": False, "attachment": {"type": "queued_command",
+              "prompt": [{"type": "image", "source": {"data": "BASE64JUNK"}}, {"type": "text", "text": "그림과함께I"}]}})
+# 다른 글인데 본문이 같다(ㄱㄱ 두 번) — message_id 로 가른다
+body += cu("2026-12-05T05:30:00.000Z", '<channel source="plugin:discord:discord" chat_id="1" message_id="94" user="me">\n같은말J ;;\n</channel>', REPO)
+body += cu("2026-12-05T05:40:00.000Z", '<channel source="plugin:discord:discord" chat_id="1" message_id="95" user="me">\n같은말J ;;\n</channel>', REPO)
 body += cu("2026-12-05T15:00:00.000Z", "내일말", REPO)                                  # 현지 12-06 00:00 — 다음날(경계 제외)
 put(f"{PROJ}/-proj-a/{SID1}.jsonl", body, new)
 # claude -p(sdk-cli) 세션 — 터미널 글은 사람이 아니다, 단 허용 사용자의 Discord 태그는 센다
@@ -114,6 +132,23 @@ hasnt "$out" "도구결과Y" "tool_result"
 hasnt "$out" "시스템알림X" "system-reminder"
 hasnt "$out" "브리핑Z" "[마리나] 알림"
 hasnt "$out" "비답변" "Discord 답이 아닌 도구 호출"
+has "$out" "메타디스코드E" "isMeta 로 기록된 Discord 글도 형의 말"
+hasnt "$out" "메타비디스코드F" "isMeta 인 Discord 밖 글은 여전히 제외"
+has "$out" "대기열말G" "대기열(queued_command)로 남은 Discord 글"
+[ "$(printf '%s' "$out" | grep -o "대기열말G" | wc -l | tr -d ' ')" = "1" ] || fail "대기열 글이 겹쳐 들어감(첨부·enqueue·user 줄)"
+has "$out" "대기열만H" "뒤따르는 user 줄 없는 대기열 글"
+has "$out" "그림과함께I" "블록 목록 prompt 의 글"
+hasnt "$out" "BASE64JUNK" "블록 목록 prompt 를 문자열로 뭉개지 않는다"
+python3 - "$SCRIPTS" "$CLAUDE_CONFIG_DIR/projects" <<'PY' || fail "message_id 로 중복 판단"
+import sys
+from datetime import datetime
+sys.path.insert(0, sys.argv[1])
+import marina_worklog as wl
+ex = wl.collect(datetime(2026, 12, 5), datetime(2026, 12, 6), kinds=("discord",))
+texts = [t for s in ex["sessions"] for _, _, t in s["items"]]
+assert texts.count("같은말J ;;") == 2, texts       # 다른 글(message_id 94·95)은 둘 다
+assert texts.count("대기열말G") == 1, texts         # 같은 글(첨부·user 줄)은 한 번
+PY
 hasnt "$out" "어제말" "날짜 경계(전날 23:59)"
 hasnt "$out" "내일말" "날짜 경계(다음날 00:00)"
 hasnt "$out" "옛파일말" "mtime 이 그날 이전인 파일"

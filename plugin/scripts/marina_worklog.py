@@ -46,6 +46,7 @@ ENV_KEEP = ("CLAUDE_CODE_OAUTH_TOKEN",)  # 계정 인증은 남긴다
 
 _TS_RE = re.compile(r'"timestamp":\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
 _CHANNEL_USER_RE = re.compile(r'<channel [^>]*\buser="([^"]*)"')
+_CHANNEL_MID_RE = re.compile(r'<channel [^>]*\bmessage_id="([^"]*)"')
 _CHANNEL_RE = re.compile(r'<channel [^>]*>\n?(.*?)\n?</channel>', re.S)
 _CODEX_SKIP = ('"function_call_output"', '"custom_tool_call_output"', '"reasoning"')
 
@@ -123,15 +124,28 @@ def _is_reply_tool(name: Any) -> bool:
     return "discord" in n and n.endswith("reply")
 
 
-def _claude_items(d: Dict[str, Any], ts: str, users_: List[str]) -> List[Item]:
+def _claude_items(d: Dict[str, Any], ts: str, users_: List[str], seen: Optional[set] = None) -> List[Item]:
+    """seen: 이 파일에서 이미 담은 Discord 글 id — 대기열 글은 첨부로 한 번, 나중에 user 줄로 또 한 번 남는다."""
     msg = d.get("message") or {}
-    if d.get("type") == "user":
-        if d.get("isMeta") or d.get("isSidechain"):
+    att = d.get("attachment") or {}
+    if d.get("type") == "user" or (d.get("type") == "attachment" and att.get("type") == "queued_command"):
+        if d.get("isSidechain"):
             return []
+        # Discord 글은 isMeta 로 기록되기도 하고, 일하는 중에 오면 queued_command 첨부로 먼저 남는다 — 둘 다 형의 말이다.
+        # isMeta 인 다른 글(시스템이 넣은 것)은 여전히 버린다.
+        blocks = _text_blocks(msg.get("content") if d.get("type") == "user" else att.get("prompt"))
         out = []
-        for t in _text_blocks(msg.get("content")):
+        for t in blocks:
             c = classify(t, users_)
-            if c and not (c[0] == "term" and d.get("entrypoint") == "sdk-cli"):   # sdk-cli(claude -p 등) 가 받은 글은 사람이 친 게 아니다
+            if not c or (d.get("isMeta") and c[0] != "discord"):
+                continue
+            if c[0] == "discord" and seen is not None:
+                mid = _CHANNEL_MID_RE.match(t.strip())
+                if mid:
+                    if mid.group(1) in seen:
+                        continue
+                    seen.add(mid.group(1))
+            if not (c[0] == "term" and d.get("entrypoint") == "sdk-cli"):   # sdk-cli(claude -p 등) 가 받은 글은 사람이 친 게 아니다
                 out.append((ts, c[0], c[1]))
         return out
     out = []
@@ -182,7 +196,8 @@ def _stream(path: Path, s: str, e: str, codex: bool):
             if codex:
                 if '"response_item"' not in line or any(k in line for k in _CODEX_SKIP):
                     continue
-            elif '"type":"tool_result"' in line or not ('"type":"user"' in line or ('"type":"assistant"' in line and "reply" in line)):
+            elif '"type":"tool_result"' in line or not ('"type":"user"' in line or '"queued_command"' in line
+                                                         or ('"type":"assistant"' in line and "reply" in line)):
                 continue
             m = _TS_RE.search(line)
             if not m or not (s <= m.group(1) < e):
@@ -248,9 +263,10 @@ def collect(start: datetime, end: datetime, kinds: Optional[Tuple[str, ...]] = N
                     continue
                 items: List[Item] = []
                 cwd = ""
+                seen_dc: set = set()
                 for ts, d in _stream(f, s, e, False):
                     cwd = cwd or str(d.get("cwd") or "")
-                    items += _claude_items(d, ts, people)
+                    items += _claude_items(d, ts, people, seen_dc)
                 if cwd.startswith(str(run_dir())):
                     continue
                 add("claude", f, cwd, items)
@@ -405,16 +421,19 @@ def corrections_raw(ex: Dict[str, Any]) -> Tuple[str, int]:
 
 # ── 요약기 ──────────────────────────────────────────────────
 
+# 형 말투 — 요약기가 오독한 적 있는 말(2026-12-07: "애들 윈도우도 활용"을 아이들로 읽어 틀린 메모리 후보를 냄)
+GLOSSARY = ("말뜻: '형'은 이 컴퓨터 주인(지시하는 사람)이다. '애들'·'쟤'·'얘'는 에이전트(방·서브에이전트)를 가리킨다 — 사람 아이가 아니다. "
+            "'방'은 Discord 채널마다 붙은 에이전트 세션이다.\n")
 DAILY_PROMPT = (
     "아래는 {label} 하루 동안 모든 방의 대화에서 스크립트로 추린 원본이다. 업무일지 한 장을 한국어로 써라.\n"
     "형식: 맨 위에 '## 3줄 요약'(정확히 3줄). 이어서 프로젝트마다 '## <프로젝트>' 아래에 "
     "'- 한 일', '- 형이 정한 것'(형 원문을 짧게 인용), '- 커밋', '- 막힌 것' — 해당 없는 항목은 생략.\n"
-    "원문에 없는 내용은 지어내지 마라. 도구를 쓰지 말고 완성된 글만 출력해라.\n\n---\n")
+    "원문에 없는 내용은 지어내지 마라. 도구를 쓰지 말고 완성된 글만 출력해라.\n" + GLOSSARY + "\n---\n")
 CORRECTIONS_PROMPT = (
     "아래는 최근 {label} 동안 형이 에이전트에게 한 말 중 질책·반복 지적 표현이 든 것만 모은 원본이다.\n"
     "같은 지적끼리 묶어서 한국어로 정리해라. 맨 위에 횟수가 많은 순으로 `TOP: <횟수>회 · <지적 한 줄>` 줄을 5개 이하로 쓰고, "
     "그 아래에 묶음마다 '## 지적 한 줄' + 횟수 + 대표 원문 한두 개 + '재발을 막을 훅/규칙 후보'를 써라.\n"
-    "원문에 없는 건 지어내지 마라. 도구를 쓰지 말고 완성된 글만 출력해라.\n\n---\n")
+    "원문에 없는 건 지어내지 마라. 도구를 쓰지 말고 완성된 글만 출력해라.\n" + GLOSSARY + "\n---\n")
 
 
 _LAST: Dict[str, str] = {"fail": ""}     # 마지막 요약 실패 이유 — auto_tick 이 데몬 로그에 싣는다
