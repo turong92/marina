@@ -146,7 +146,8 @@ def account_tick() -> None:
                                                               "allowed_mentions": {"parse": []}})
         except ms.SessionError as exc:
             _log(f"account_tick {ch}: {type(exc).__name__}")
-            continue
+            if getattr(exc, "code", 0) not in (403, 404):     # 지워졌거나 못 만지는 채널은 다시 시도해도 같다 — 기록하고 넘어간다
+                continue
         (sd / "account-shown").write_text(cur + "\n", encoding="utf-8")
         (sd / "account-label-shown").write_text(label + "\n", encoding="utf-8")
 

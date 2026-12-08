@@ -78,6 +78,13 @@ check(not any(x["m"] == "POST" for x in new)
       and any(x["m"] == "PATCH" and str((x["b"] or {}).get("topic", "")).startswith("🔑 O · ") for x in new), f"글자 바뀌면 주제만: {new}")
 n = len(fdlog()); mb.account_tick()
 check(len(fdlog()) == n, "글자 그대로면 다시 안 고침")
+# 채널이 지워졌으면(404) 기록하고 넘어간다 — tick 마다 다시 찌르지 않게(2026-12-08 지워진 코덱스 방이 30초마다 DiscordError)
+(ms.accounts_dir() / "labels.json").write_text('{"b": "K"}')
+_ls = ms.load_sessions
+ms.load_sessions = lambda: [dict(r, channelId="GONE1") if r.get("channelId") == ch else r for r in _ls()]
+mb.account_tick(); n = len(fdlog()); mb.account_tick()
+check(len(fdlog()) == n, f"지워진 채널은 한 번만 시도: {fdlog()[n:]}")
+ms.load_sessions = _ls
 (ms.accounts_dir() / "labels.json").unlink()
 # 한도로 바꾼 직후(failover 가 이미 '…계정으로 바꿔 이어 띄울게' 라고 알렸다)엔 주제만 고치고 글은 안 쓴다(형 2026-11-17 '상황에 안 맞는 메시지 남발')
 (sd / "account-shown").write_text("a\n"); (sd / "account-failover-at").write_text(f"{time.time()}\n")
