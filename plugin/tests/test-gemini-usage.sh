@@ -98,7 +98,7 @@ mg.rate_windows = lambda run=None: ws
 n = len(log()); meters = {}
 mb.gemini_meter_tick(meters)
 names = sorted(c["b"]["name"] for c in creates(n) if c["b"].get("type") == 4)
-check(names == ["📊 제미나이 5시간 60%", "📊 제미나이 주간 27%"], f"제미나이 숫자판: {names}")
+check(len(names) == 1 and names[0].startswith("📊 제미나이 주간 27% (5시간 60% ↻"), f"제미나이 숫자판 한 칸: {names}")
 n = len(log()); mb.gemini_meter_tick(meters)
 check([x for x in log()[n:] if x["m"] in ("POST", "PATCH")] == [], "10분 안 재호출은 요청 0")
 mg.rate_windows = lambda run=None: []

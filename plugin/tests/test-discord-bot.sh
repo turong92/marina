@@ -141,16 +141,18 @@ mb.mark_dirty()
 check(mb.dirty_mtime() > before, "신호 파일")
 
 # ── 사용량 숫자판(형만 보이는 빈 카테고리 — 음성 채널은 서버 주인이 눌러서 들어가져 바꿈, 형 2026-10-02) ──
-#  - 5시간·주간 각각 한 줄. 카테고리는 눌러도 접히기만 한다
+#  - 계정당 한 칸 '주간 N% (5시간 M% ↻HH:MM)'(형 2026-12-08 "한칸인데 5시간 리셋 시간도 같이 깔아줘"). 카테고리는 눌러도 접히기만 한다
 mh_state = json.loads((mh / "discord-bot.json").read_text()) if (mh / "discord-bot.json").exists() else {}
 mh_state["weekly"] = {"channelId": "OLDVOICE", "name": "📊 주간 5%", "renamedAt": 0}   # 예전 음성 숫자판
+mh_state["fiveHour"] = {"channelId": "OLD5H", "kind": 4, "name": "📊 5시간 1%", "renamedAt": 0}   # 예전 5시간 칸 — 합치며 지운다
 (mh / "discord-bot.json").write_text(json.dumps(mh_state))
 meters = {}
 n0 = len(log()); mb.meter_tick(meters)
 check(any(x["m"] == "DELETE" and x["p"] == "/channels/OLDVOICE" for x in log()[n0:]), "예전 음성 숫자판은 지운다")
 vc = [x for x in log()[n0:] if x["m"] == "POST" and x["p"] == "/guilds/G1/channels"]
 names = [x["b"]["name"] for x in vc]
-check(len(vc) == 2 and all(x["b"].get("type") == 4 for x in vc) and names == ["📊 5시간 20%", "📊 주간 6%"], f"숫자판 둘(카테고리): {names} {vc}")
+check(len(vc) == 1 and all(x["b"].get("type") == 4 for x in vc) and names == ["📊 주간 6% (5시간 20%)"], f"숫자판 한 칸(카테고리): {names} {vc}")
+check(any(x["m"] == "DELETE" and x["p"] == "/channels/OLD5H" for x in log()[n0:]) and "fiveHour" not in meters, "예전 5시간 칸은 지운다")
 vow = {o["id"]: o for o in vc[0]["b"]["permission_overwrites"]} if vc else {}
 check(int(vow.get("G1", {}).get("deny", 0)) & ms._VIEW, "숫자판: @everyone 못 봄")
 check(int(vow.get("U1", {}).get("allow", 0)) & ms._VIEW, "숫자판: 형은 봄")
@@ -164,6 +166,22 @@ check(not any(x["m"] == "PATCH" for x in log()[n:]), "이름은 10분에 한 번
 wk["renamedAt"] = time.time() - 601; n = len(log()); mb.meter_tick(meters)
 ren = [x for x in log()[n:] if x["m"] == "PATCH"]
 check(len(ren) == 1 and ren[0]["p"] == f"/channels/{wk['channelId']}" and "주간 7%" in ren[0]["b"]["name"], f"바뀐 것만 이름 변경: {ren}")
+# 5시간 리셋 시각은 고정 시각(이름은 10분 2회만 바뀌어 '몇 시간 후'는 금방 틀린다)
+mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0, "resetsAt": 1792315200}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
+wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
+hm = time.strftime("%H:%M", time.localtime(1792315200))
+ren = [x for x in log()[n:] if x["m"] == "PATCH"]
+check(ren and ren[0]["b"]["name"] == f"📊 주간 7% (5시간 20% ↻{hm})", f"5시간 리셋 시각: {ren}")
+# 주간 창이 빠져도 같은 칸 하나를 5시간으로 고쳐 쓴다 — 칸을 새로 만들거나 둘로 늘리지 않는다(리뷰 I1)
+mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 30.0, "resetsAt": 1792315200}]
+wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
+new = [x for x in log()[n:] if x["m"] in ("POST", "PATCH", "DELETE")]
+check(len(new) == 1 and new[0]["m"] == "PATCH" and new[0]["b"]["name"] == f"📊 5시간 30% ↻{hm}", f"5시간만이면 같은 칸: {new}")
+mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
+# 합친 칸이 안 다루는 옛 칸(코덱스 w60 같은 창)은 지운다(리뷰 I2)
+mb._save_section("codex:w60", {"channelId": "OLDW60", "kind": 4, "name": "📊 코덱스 w60 3%"})
+n = len(log()); mb._meter_pair(mb._dc(cfg), cfg, {}, mb._load_state(), "codex:", "코덱스", [{"key": "weekly", "usedPercent": 1}], 0)
+check(any(x["m"] == "DELETE" and x["p"] == "/channels/OLDW60" for x in log()[n:]), "옛 코덱스 창 칸 지움")
 # 봇이 못 만지는 채널(403 Missing Access)이 되면 새로 만든다
 (fd / "forbid").write_text(wk["channelId"])
 mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 9.0}]
@@ -172,7 +190,7 @@ check(wk["channelId"] != old_id and any(x["m"] == "POST" and x["b"].get("type") 
 (fd / "forbid").unlink()
 s2 = json.loads((mh / "discord-bot.json").read_text())
 check(s2.get("dashboard", {}).get("channelId") == st["channelId"] and s2.get("weekly", {}).get("channelId") == wk["channelId"]
-      and s2.get("fiveHour", {}).get("channelId") == meters["fiveHour"]["channelId"],
+      and not s2.get("fiveHour", {}).get("channelId"),
       f"채널 기억(재시작해도 새로 안 만든다): {s2}")
 
 # ── 🛑 정지 ──

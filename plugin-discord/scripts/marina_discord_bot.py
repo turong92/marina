@@ -1331,12 +1331,9 @@ def dashboard_tick(st: dict[str, Any], snap: dict[str, Any] | None = None, codex
     _save_section(key, dict(st))
 
 
-METERS = (("fiveHour", "5시간"), ("weekly", "주간"))
-
-
 def _meter_apply(dc: ms.Discord, cfg: dict[str, Any], meters: dict[str, dict[str, Any]], saved: dict[str, Any],
-                 key: str, label: str, w: "dict[str, Any] | None", pos: int) -> None:
-    """숫자판 하나(빈 카테고리 이름 `📊 라벨 N%`)를 맞춘다 — 클로드·코덱스 판이 같이 쓴다."""
+                 key: str, label: str, w: "dict[str, Any] | None", pos: int, name: "str | None" = None) -> None:
+    """숫자판 하나(빈 카테고리 이름 `📊 라벨 N%`, name 을 주면 그 이름)를 맞춘다 — 클로드·코덱스 판이 같이 쓴다."""
     st = meters.setdefault(key, {})
     if not st:
         st.update(saved.get(key) or {})
@@ -1349,7 +1346,7 @@ def _meter_apply(dc: ms.Discord, cfg: dict[str, Any], meters: dict[str, dict[str
         st.clear()
     if w is None:
         return
-    name = f"📊 {label} {round(float(w.get('usedPercent') or 0))}%"
+    name = name or f"📊 {label} {round(float(w.get('usedPercent') or 0))}%"
     if st.get("channelId") and st.get("name") == name:
         return
     # 이름 변경은 10분 2회 제한 — 데몬을 연달아 재시작해도 넘지 않게 마지막 변경 시각을 저장해 둔다(리뷰 M5)
@@ -1370,22 +1367,55 @@ def _meter_apply(dc: ms.Discord, cfg: dict[str, Any], meters: dict[str, dict[str
     _save_section(key, dict(st))
 
 
+def _meter_drop(dc: ms.Discord, meters: dict[str, dict[str, Any]], saved: dict[str, Any], key: str) -> None:
+    """더 안 쓰는 숫자판(합치기 전 5시간 칸)을 지운다. 이미 없으면 아무것도 안 한다."""
+    cid = (meters.pop(key, None) or saved.get(key) or {}).get("channelId")
+    if not cid:
+        return
+    try:
+        dc._req("DELETE", f"/channels/{cid}")
+    except ms.DiscordError as exc:
+        if exc.code not in (403, 404):
+            raise
+    _save_section(key, {})
+
+
+def _meter_pair(dc: ms.Discord, cfg: dict[str, Any], meters: dict[str, dict[str, Any]], saved: dict[str, Any],
+                prefix: str, label: str, ws: "list[dict[str, Any]]", pos: int) -> None:
+    """한 계정(엔진)의 5시간·주간을 한 칸으로 — `📊 라벨 주간 N% (5시간 M% ↻HH:MM)`(형 2026-12-08 "한칸인데 5시간 리셋 시간도 같이").
+    리셋은 고정 시각 — 칸 이름은 10분 2회만 바뀌어 '몇 시간 후'는 금방 틀린다. 주간 창이 없으면 5시간 칸 하나."""
+    by = {x.get("key"): x for x in ws}
+    lab = f"{label} " if label else ""
+    def pct(k: str) -> int:
+        return round(float(by[k].get("usedPercent") or 0))
+    five = ""
+    if "fiveHour" in by:
+        at = by["fiveHour"].get("resetsAt")
+        five = f"5시간 {pct('fiveHour')}%" + (f" ↻{time.strftime('%H:%M', time.localtime(at))}" if isinstance(at, (int, float)) and at > 0 else "")
+    # 칸은 계정당 `<prefix>weekly` 하나 — 주간 창이 잠깐 빠져도(파싱 실패) 같은 칸을 5시간으로 고쳐 쓴다(리뷰 I1)
+    if "weekly" in by:
+        _meter_apply(dc, cfg, meters, saved, f"{prefix}weekly", label, by["weekly"], pos,
+                     f"📊 {lab}주간 {pct('weekly')}%" + (f" ({five})" if five else ""))
+    elif five:
+        _meter_apply(dc, cfg, meters, saved, f"{prefix}weekly", label, by["fiveHour"], pos, f"📊 {lab}{five}")
+    else:
+        return
+    # 합치기 전 칸(5시간·코덱스 w<분> 창)은 지운다(리뷰 I2). 기본 계정은 접두사가 없어 'fiveHour' 만 — 다른 상태 키를 건드리지 않게
+    stale = {f"{prefix}fiveHour"} | ({k for k in list(meters) + list(saved) if k.startswith(prefix)} - {f"{prefix}weekly"} if prefix else set())
+    for k in sorted(stale):
+        _meter_drop(dc, meters, saved, k)
+
+
 def meter_tick(meters: dict[str, dict[str, Any]]) -> None:
     """사용량 숫자판 — 형만 보이는 빈 카테고리 이름에 5시간·주간 %."""
     cfg = ms.load_config()
     dc = _dc(cfg)
-    usage = {x.get("key"): x for x in claude_usage()}
     others = account_usage()
-    plan = [(key, (f"{ms.account_label(ms.ACCOUNT_DEFAULT)} " if others else "") + label) for key, label in METERS]      # 계정이 둘 이상이면 계정 이름을 붙인다
-    for n, ws in sorted(others.items()):
-        by = {x.get("key"): x for x in ws}
-        for key, label in METERS:
-            if key in by:
-                usage[f"{n}:{key}"] = by[key]
-            plan.append((f"{n}:{key}", f"{ms.account_label(n)} {label}"))
+    plan = [("", ms.account_label(ms.ACCOUNT_DEFAULT) if others else "", claude_usage())]      # 계정이 둘 이상이면 계정 글자를 붙인다
+    plan += [(f"{n}:", ms.account_label(n), ws) for n, ws in sorted(others.items())]
     saved = _load_state()
-    for pos, (key, label) in enumerate(plan):
-        _meter_apply(dc, cfg, meters, saved, key, label, usage.get(key), pos)
+    for pos, (prefix, label, ws) in enumerate(plan):
+        _meter_pair(dc, cfg, meters, saved, prefix, label, ws, pos)
 
 
 def codex_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
@@ -1397,8 +1427,7 @@ def codex_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
         return
     dc = _dc(cfg)
     saved = _load_state()
-    for pos, w in enumerate(windows):
-        _meter_apply(dc, cfg, meters, saved, f"codex:{w['key']}", f"코덱스 {w['label']}", w, pos)
+    _meter_pair(dc, cfg, meters, saved, "codex:", "코덱스", windows, 0)
 
 
 def gemini_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
@@ -1410,8 +1439,7 @@ def gemini_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
     cfg = ms.load_config()
     dc = _dc(cfg)
     saved = _load_state()
-    for pos, w in enumerate(windows):
-        _meter_apply(dc, cfg, meters, saved, f"gemini:{w['key']}", f"제미나이 {w['label']}", w, pos)
+    _meter_pair(dc, cfg, meters, saved, "gemini:", "제미나이", windows, 0)
 
 
 def typing_tick(snap: dict[str, Any], ty: dict[str, float], now: float, agents: "set[str] | None" = None) -> None:
