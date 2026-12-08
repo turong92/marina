@@ -198,8 +198,20 @@ snap = {"usage": [{"key": "fiveHour", "label": "5시간", "usedPercent": 12, "re
         "accountUsage": {"b": [{"key": "fiveHour", "label": "5시간", "usedPercent": 3}, {"key": "weekly", "label": "주간", "usedPercent": 1}]},
         "sessions": [], "roleUsage": None}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
-check("A 5시간" in top and "B 5시간" in top and "3%" in top, f"사용량 줄 계정별: {top}")
-check("↻ <t:1792315200:R>" in top and top.count("↻") == 1, f"리셋 시각(있는 창만): {top}")
+check("A 주간" in top and "B 주간" in top and "1% (5시간 3%)" in top, f"사용량 줄 계정별(주간 + 괄호 5시간): {top}")
+check("↻" not in top, f"주간 리셋을 모르면 리셋 표시 없음(5시간 리셋은 거의 찼을 때만): {top}")
+snap["usage"][0]["usedPercent"] = 95
+top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
+check("↻ <t:1792315200:R>" in top and top.count("↻") == 1, f"5시간이 거의 차면 5시간 리셋: {top}")
+snap["usage"][0]["usedPercent"] = 89; snap["usage"][1]["resetsAt"] = 1792900000
+top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
+check("↻ <t:1792900000:R>" in top and "1792315200" not in top, f"5시간 89% 면 주간 리셋: {top}")
+snap["usage"][0]["usedPercent"] = 90
+top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
+check("↻ <t:1792315200:R>" in top and "1792900000" not in top, f"5시간 90% 면 5시간 리셋: {top}")
+one = json.dumps(mb.render(dict(snap, usage=[snap["usage"][0]], accountUsage={}))[0], ensure_ascii=False)
+check("5시간 `" in one and "주간" not in one and "↻ <t:1792315200:R>" in one, f"5시간 창만 있으면 5시간 막대·리셋: {one}")
+snap["usage"][0]["usedPercent"] = 12; snap["usage"][1].pop("resetsAt")
 # 로그인 만료(형 2026-11-17 "갱신해야되는거도 상태 채널에 넣어줘"): 사흘 안이면 그 계정 줄에 🔑, 지났으면 만료됨
 import time as _t
 now = _t.time()
@@ -207,10 +219,10 @@ check("🔑" not in top, "만료 정보 없으면 표시 없음")
 snap["loginExpiry"] = {"a": now + 3600, "b": now + 30 * 86400}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
 check(top.count("🔑") == 1 and f"<t:{int(now + 3600)}:R>" in top, f"A 만 곧 만료 표시: {top}")
-check(top.index("🔑") < top.index("B 5시간"), f"A 줄에 붙는다: {top}")
+check(top.index("🔑") < top.index("B 주간"), f"A 줄에 붙는다: {top}")
 snap["loginExpiry"] = {"a": now + 30 * 86400, "b": now - 10}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
-check(top.count("🔑") == 1 and "만료됨" in top and top.index("🔑") > top.index("B 5시간"), f"B 만료됨: {top}")
+check(top.count("🔑") == 1 and "만료됨" in top and top.index("🔑") > top.index("B 주간"), f"B 만료됨: {top}")
 # 만료 시각 읽기: A = claude auth status 의 loginExpiresAt, 토큰 계정 = 토큰 파일 만든 때 + 1년(setup-token)
 check(mb._parse_login_expiry('{"loggedIn": true, "loginExpiresAt": "2026-12-16T16:02:53.782Z"}') == 1797436973.782, "auth status 파싱")
 check(mb._parse_login_expiry("not json") == 0.0 and mb._parse_login_expiry('{"loggedIn": false}') == 0.0, "모르면 0")
@@ -227,10 +239,21 @@ mb._login_cache["at"] = 99.0
 check(rt(1000.0 + mb.LOGIN_RENEW_RETRY_S + 1, 1000.0 + 86400) and len(ran) == 2 and mb._login_cache["at"] == 0.0, "6시간 뒤 다시 · 성공하면 만료 캐시 비움")
 snap["accountUsage"] = {}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
-check("A 5시간" not in top and "5시간" in top, f"계정 하나면 예전 그대로: {top}")
+check("A 주간" not in top and "(5시간" in top, f"계정 하나면 계정 글자 없음: {top}")
 rb = mb._row({"ref": "proj/feat/a", "account": "b", "busy": False, "alive": True, "channelId": "1"}, 4)
 ra = mb._row({"ref": "proj/feat/a", "account": "a", "busy": False, "alive": True, "channelId": "1"}, 4)
 check("B  proj" in rb and "A  proj" in ra and rb.index("<#") == ra.index("<#"), f"방 줄: 모든 줄에 계정 칸(정렬 유지): {rb} / {ra}")
+# 계정 글자 = 이메일 첫 글자(형 2026-12-08 "A/B/C 대신 계정 앞 글자" · "b 는 T 고 c 는 O 야") — accounts/labels.json, 없으면 이름 대문자
+(ms.accounts_dir() / "labels.json").write_text(json.dumps({"a": "R", "b": "t"}))
+rb = mb._row({"ref": "proj/feat/a", "account": "b", "busy": False, "alive": True, "channelId": "1"}, 4)
+check("T  proj" in rb, f"방 줄 계정 글자: {rb}")
+snap["accountUsage"] = {"b": [{"key": "weekly", "label": "주간", "usedPercent": 1}]}
+top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
+check("R 주간" in top and "T 주간" in top and "A 주간" not in top, f"사용량 줄 계정 글자: {top}")
+check(ms.account_label("c") == "C", "labels 에 없는 계정은 이름 대문자")
+(ms.accounts_dir() / "labels.json").write_text("깨진 json")
+check(ms.account_label("b") == "B", "labels 가 깨졌으면 이름 대문자")
+(ms.accounts_dir() / "labels.json").unlink()
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

@@ -48,7 +48,8 @@ def txt(comps):
     return "\n".join(x for x in out if x)
 body = txt(posts[0]["b"].get("components")) if posts else ""
 check(posts and posts[0]["b"].get("flags") == 1 << 15, "Components V2 메시지")
-check("5시간 `██░░░░░░░░` 20%" in body and "주간 `█░░░░░░░░░` 6%" in body, f"구독 사용량 막대: {body}")
+# 한 줄 = 주간 막대 + 괄호 안 5시간(형 2026-12-08 "주간(시간) 이런 느낌") — 폰에서 두 줄로 꺾이지 않게 막대는 하나
+check("주간 `█░░░░░░░░░` 6% (5시간 20%)" in body and "5시간 `" not in body, f"구독 사용량 한 줄: {body}")
 check("### 🔧 작업 중 0" in body and f"### 💤 대기 1\n`   -  proj` <#{ch}>" in body, f"섹션 + 고정폭 칸 + 끝에 채널 링크: {body}")
 check("디스크" in body and "갱신" in body.splitlines()[-1], "디스크·시각은 꼬리말")
 check(posts and posts[0]["b"].get("allowed_mentions") == {"parse": []}, "멘션 알림 없음")

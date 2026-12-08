@@ -643,13 +643,14 @@ def snapshot(full: bool = True) -> dict[str, Any]:
     try:
         import marina_gemini
         gemini = marina_gemini.rate_windows()
+        agy_claude = marina_gemini.claude_windows()
     except Exception:
-        gemini = []
+        gemini, agy_claude = [], []
     try:
         images = marina_gemini.images_today()
     except Exception:
         images = {}
-    return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "geminiUsage": gemini, "geminiImages": images, "diskFree": free, "load": load, "sessions": rows,
+    return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "geminiUsage": gemini, "agyClaudeUsage": agy_claude, "geminiImages": images, "diskFree": free, "load": load, "sessions": rows,
             "boxes": boxes, "resources": resources,
             "anyBusy": any(r["busy"] for r in rows)}
 
@@ -704,7 +705,7 @@ def _row(r: dict[str, Any], proj_w: int) -> str:
     proj = r["ref"].split("/", 1)[0]
     warn = " ⚠" if isinstance(c, (int, float)) and c >= 70 else ""
     # 계정이 둘 이상이면 모든 줄에 계정 칸(고정폭 안 — 세로 줄이 맞게)
-    acct = f"{str(r.get('account') or ms.ACCOUNT_DEFAULT).upper()}  " if len(ms.accounts()) > 1 else ""
+    acct = f"{ms.account_label(str(r.get('account') or ms.ACCOUNT_DEFAULT))}  " if len(ms.accounts()) > 1 else ""
     return f"`{ctx:>4}  {acct}{proj:<{proj_w}}` <#{r['channelId']}>{warn}"
 
 
@@ -836,21 +837,33 @@ def _render(snap: dict[str, Any], lean: bool) -> list[dict[str, Any]]:
     디스크·부하·시각은 꼬리말로 따로 — 매번 바뀌는 값이 비교를 흔들지 않게."""
     expiry, now = snap.get("loginExpiry") or {}, time.time()
     def line(ws: list[dict[str, Any]], tag: str = "", acct: str = ms.ACCOUNT_DEFAULT) -> str:
-        # 리셋 시각은 Discord 시간 표시(<t:…:R> — 보는 사람 언어로 'N시간 후', 저절로 줄어든다)
-        use = [f"{tag}{w.get('label')} `{_bar(float(w.get('usedPercent') or 0))}` {round(float(w.get('usedPercent') or 0))}%"
-               + (f" ↻ <t:{int(w['resetsAt'])}:R>" if isinstance(w.get("resetsAt"), (int, float)) and w["resetsAt"] > 0 else "")
-               for w in ws if w.get("key") in ("fiveHour", "weekly")]
+        # 한 줄 = 주간 막대 + 괄호 안 5시간(형 2026-12-08 "주간(시간) 이런 느낌" — 막대 둘이면 폰에서 두 줄로 꺾였다).
+        # 리셋은 하나만: 5시간이 거의 찼으면(90%+) 5시간 리셋, 아니면 주간 리셋. Discord 시간 표시(<t:…:R>)라 저절로 줄어든다
+        by = {w.get("key"): w for w in ws if w.get("key") in ("fiveHour", "weekly")}
+        pct = {k: round(float(w.get("usedPercent") or 0)) for k, w in by.items()}
+        use = ""
+        if "weekly" in by:
+            use = f"{tag}주간 `{_bar(pct['weekly'])}` {pct['weekly']}%" + (f" (5시간 {pct['fiveHour']}%)" if "fiveHour" in by else "")
+        elif "fiveHour" in by:
+            use = f"{tag}5시간 `{_bar(pct['fiveHour'])}` {pct['fiveHour']}%"
+        hot = by.get("fiveHour") if pct.get("fiveHour", 0) >= 90 or "weekly" not in by else by.get("weekly")
+        at = (hot or {}).get("resetsAt")
+        if use and isinstance(at, (int, float)) and at > 0:
+            use += f" ↻ <t:{int(at)}:R>"
         exp = float(expiry.get(acct) or 0)
         warn = ("" if not exp or exp - now > LOGIN_WARN_S else
                 "  ·  🔑 로그인 만료됨 — 갱신 필요" if exp <= now else f"  ·  🔑 로그인 만료 <t:{int(exp)}:R>")
-        return ("  ·  ".join(use) or (tag + "알 수 없음")) + warn
+        return (use or (tag + "알 수 없음")) + warn
     others = snap.get("accountUsage") or {}
-    if others:      # 계정이 둘 이상이면 계정마다 한 줄(A = 키체인 로그인)
-        body = "\n".join([line(snap["usage"], "A ")] + [line(ws, f"{n.upper()} ", n) for n, ws in sorted(others.items())])
+    if others:      # 계정이 둘 이상이면 계정마다 한 줄(첫 줄 = 키체인 로그인 계정, 글자는 accounts/labels.json)
+        body = "\n".join([line(snap["usage"], f"{ms.account_label(ms.ACCOUNT_DEFAULT)} ")]
+                         + [line(ws, f"{ms.account_label(n)} ", n) for n, ws in sorted(others.items())])
     else:
         body = line(snap["usage"])
     if snap.get("geminiUsage"):     # 제미나이(agy) 구독 — 모든 방이 나눠 쓴다(형 2026-12-03)
         body += "\n" + line(snap["geminiUsage"], "제미나이 ", "")
+    if snap.get("agyClaudeUsage"):  # agy 클로드 몫 — 조사자가 먼저 쓴다(형 2026-12-08 "사용량 상태에 찍어줄거지?")
+        body += "\n" + line(snap["agyClaudeUsage"], "agy 클로드 ", "")
     imgs = snap.get("geminiImages") or {}
     if imgs.get("agy") or imgs.get("gcp"):     # 그림 한도는 글과 따로(5시간 13장쯤), 넘치면 GCP 장당 과금(형 2026-12-03)
         body += f"\n-# 제미나이 그림 오늘 {int(imgs.get('agy') or 0) + int(imgs.get('gcp') or 0)}장" + \
@@ -1252,7 +1265,7 @@ def board_snap(snap: dict[str, Any], codex: bool) -> dict[str, Any]:
     if codex:
         import marina_codex
         out.update(usage=marina_codex.rate_windows(ms.load_sessions(), marina_codex.codex_cfg(ms.load_config())["account"]),
-                   accountUsage={}, loginExpiry={}, roleUsage=[], geminiUsage=[], geminiImages={})
+                   accountUsage={}, loginExpiry={}, roleUsage=[], geminiUsage=[], agyClaudeUsage=[], geminiImages={})
     return out
 
 
@@ -1355,13 +1368,13 @@ def meter_tick(meters: dict[str, dict[str, Any]]) -> None:
     dc = _dc(cfg)
     usage = {x.get("key"): x for x in claude_usage()}
     others = account_usage()
-    plan = [(key, ("A " if others else "") + label) for key, label in METERS]      # 계정이 둘 이상이면 계정 이름을 붙인다
+    plan = [(key, (f"{ms.account_label(ms.ACCOUNT_DEFAULT)} " if others else "") + label) for key, label in METERS]      # 계정이 둘 이상이면 계정 이름을 붙인다
     for n, ws in sorted(others.items()):
         by = {x.get("key"): x for x in ws}
         for key, label in METERS:
             if key in by:
                 usage[f"{n}:{key}"] = by[key]
-            plan.append((f"{n}:{key}", f"{n.upper()} {label}"))
+            plan.append((f"{n}:{key}", f"{ms.account_label(n)} {label}"))
     saved = _load_state()
     for pos, (key, label) in enumerate(plan):
         _meter_apply(dc, cfg, meters, saved, key, label, usage.get(key), pos)

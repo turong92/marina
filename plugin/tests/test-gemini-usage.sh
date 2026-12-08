@@ -34,6 +34,13 @@ check(by.get("weekly", {}).get("usedPercent") == 27.0 and by.get("fiveHour", {})
 check(by.get("weekly", {}).get("label") == "주간" and by.get("fiveHour", {}).get("label") == "5시간", f"라벨: {ws}")
 check(abs(by["weekly"]["resetsAt"] - 1796878497) < 2, f"리셋 시각(epoch): {by['weekly'].get('resetsAt')}")
 check(mg.parse_usage("") == [] and mg.parse_usage("Authentication required.\n") == [], "모르는 출력이면 빈 목록")
+# agy 클로드 몫(형 2026-12-08 "사용량 상태에 찍어줄거지?") — 'Claude and GPT models' 묶음, 리셋 1970(안 씀)이면 리셋 시각 없음
+cw = {w["key"]: w for w in mg.parse_usage(OUT, group="Claude")}
+check(cw.get("weekly", {}).get("usedPercent") == 0.0 and "resetsAt" not in cw.get("weekly", {}), f"클로드 묶음: {cw}")
+OUT2 = OUT.replace("Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z",
+                   "Claude and GPT models\tWeekly Limit Remaining\t98%\t2026-12-15T02:28:05Z")
+cw = {w["key"]: w for w in mg.parse_usage(OUT2, group="Claude")}
+check(cw["weekly"]["usedPercent"] == 2.0 and cw["weekly"].get("resetsAt"), f"클로드 주간 2%: {cw}")
 
 # 2) agy 가 없거나 실패하면 빈 목록(#상태를 깨뜨리지 않는다), 10분 캐시
 calls = []
@@ -64,11 +71,25 @@ mg._cache.clear()
 snap = {"sessions": [], "usage": [{"key": "weekly", "label": "주간", "usedPercent": 6.0}], "accountUsage": {}, "loginExpiry": {},
         "geminiUsage": ws}
 body = json.dumps(mb.render(snap), ensure_ascii=False)
-check("제미나이" in body and "27%" in body and "60%" in body, f"#상태 제미나이 줄: {body[:500]}")
+check("제미나이 주간" in body and "27% (5시간 60%)" in body, f"#상태 제미나이 줄: {body[:500]}")
+check("agy 클로드" not in body, "클로드 창이 없으면 그 줄 없음")
+snap["agyClaudeUsage"] = mg.parse_usage(OUT2, group="Claude")
+body = json.dumps(mb.render(snap), ensure_ascii=False)
+check("agy 클로드 주간" in body and "2% (5시간 0%)" in body, f"#상태 agy 클로드 줄: {body[:600]}")
+snap.pop("agyClaudeUsage")
+mg._cache.clear()
+calls = []
+def run2():
+    calls.append(1); return OUT2
+mg.rate_windows(run=run2, wait=True)
+check([w["key"] for w in mg.claude_windows(run=run2, wait=True)] == ["fiveHour", "weekly"] and len(calls) == 1,
+      f"claude_windows 는 같은 agy usage 한 번을 같이 쓴다: {len(calls)}")
+mg._cache.clear()
 snap["geminiUsage"] = []
 check("제미나이" not in json.dumps(mb.render(snap), ensure_ascii=False), "창이 없으면 제미나이 줄 없음")
 # 코덱스 판엔 제미나이 줄을 안 붙인다
-cs = mb.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {}, "geminiUsage": ws}, codex=True)
+cs = mb.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {}, "geminiUsage": ws, "agyClaudeUsage": ws}, codex=True)
+check("agy 클로드" not in json.dumps(mb.render(cs), ensure_ascii=False), "코덱스 판엔 agy 클로드 없음")
 check("제미나이" not in json.dumps(mb.render(cs), ensure_ascii=False), "코덱스 판엔 제미나이 없음")
 
 # 4) 숫자판 — 창마다 type 4 카테고리 하나, 10분 안 재호출은 요청 0, 창 없으면 안 만든다

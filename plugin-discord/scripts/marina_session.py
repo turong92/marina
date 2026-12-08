@@ -2806,6 +2806,16 @@ def accounts() -> list[str]:
     return [ACCOUNT_DEFAULT] + names
 
 
+def account_label(name: str) -> str:
+    """#상태에 보일 계정 글자 — accounts/labels.json({"a": "R", …}, 이메일 첫 글자), 없거나 깨졌으면 이름 대문자.
+    (형 2026-12-08 "A/B/C 대신 계정 앞 글자" — 토큰 계정은 권한이 좁아 이메일을 못 읽어 손으로 적는다)"""
+    try:
+        got = json.loads((accounts_dir() / "labels.json").read_text(encoding="utf-8")).get(name)
+    except (OSError, ValueError, AttributeError):
+        got = None
+    return got.strip()[:1].upper() if isinstance(got, str) and got.strip() and got.strip()[:1] != "`" else str(name or "").upper()
+
+
 def failover_order(cur: str) -> list[str]:
     """cur 가 바닥일 때 넘어갈 계정 순서 — accounts/order 에 적힌 순서가 먼저, 안 적힌 계정은 이름 순으로 그 뒤
     (형 2026-11-17 "A 토큰 다 쓰면 B 쓰지말고 C로"). 쓸 수 없는 계정(토큰 없음)은 뺀다."""

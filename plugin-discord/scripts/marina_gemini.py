@@ -1,6 +1,6 @@
 """제미나이(agy, 형 구독) 사용량 창 — `agy usage` 를 읽어 #상태·숫자판이 쓰는 창 모양으로 바꾼다.
 출력(실측 2026-12-03, 탭 구분): `Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-10T04:54:57Z`.
-'Claude and GPT models' 줄도 나오지만 리셋이 1970(= 안 씀)이라 뺀다.
+'Claude and GPT models' 줄(agy 클로드 몫)은 claude_windows 로 따로 낸다 — 리셋이 1970(= 안 씀)이면 리셋 시각 없음.
 
 같은 모듈에 대화형 agy 방(kind "gemini") 코드도 둔다 — 아래 "대화형 방" 절. 함수 이름·시그니처는 marina_codex 와 같다(스펙 4.10).
 """
@@ -22,11 +22,12 @@ _cache: Dict[str, Any] = {}
 _KINDS = (("Five Hour", "fiveHour", "5시간"), ("Weekly", "weekly", "주간"))
 
 
-def parse_usage(text: str) -> List[Dict[str, Any]]:
+def parse_usage(text: str, group: str = "Gemini") -> List[Dict[str, Any]]:
+    """group = 'Gemini' 또는 'Claude'(= 'Claude and GPT models', agy 클로드 몫 — 형 2026-12-08). 리셋이 1970 이면(안 씀) 리셋 시각을 뺀다."""
     found: Dict[str, Dict[str, Any]] = {}
     for line in (text or "").splitlines():
         cols = [c.strip() for c in line.split("\t")]
-        if len(cols) < 4 or not cols[0].startswith("Gemini"):
+        if len(cols) < 4 or not cols[0].startswith(group):
             continue
         for head, key, label in _KINDS:
             if cols[1].startswith(head):
@@ -36,7 +37,9 @@ def parse_usage(text: str) -> List[Dict[str, Any]]:
                     break
                 w: Dict[str, Any] = {"key": key, "label": label, "usedPercent": round(100.0 - left, 1)}
                 try:
-                    w["resetsAt"] = datetime.fromisoformat(cols[3].replace("Z", "+00:00")).timestamp()
+                    at = datetime.fromisoformat(cols[3].replace("Z", "+00:00")).timestamp()
+                    if at > 0:
+                        w["resetsAt"] = at
                 except ValueError:
                     pass
                 found[key] = w
@@ -69,15 +72,15 @@ def _refresh(run: Callable[[], str]) -> None:
     """agy usage 를 한 번 읽는다(4~5초, 실측). 실패하면 마지막 성공값을 두고 시도 시각만 남긴다(줄이 깜빡이지 않게)."""
     try:
         out = run()
-        val = parse_usage(out)
+        val, claude = parse_usage(out), parse_usage(out, group="Claude")
         if not val:
             _log(f"gemini usage: 창 없음 — {(out or '').strip().splitlines()[:1]}")
     except (OSError, subprocess.SubprocessError) as exc:
-        val = []
+        val, claude = [], []
         _log(f"gemini usage failed: {type(exc).__name__}: {exc}")
     now = time.time()
     if val:
-        _cache.update(ok=now, val=val)
+        _cache.update(ok=now, val=val, claude=claude)
     _cache.update(tried=now, busy=False)
 
 
@@ -123,6 +126,14 @@ def rate_windows(run: Optional[Callable[[], str]] = None, wait: bool = False) ->
             threading.Thread(target=_refresh, args=(run or _run_usage,), name="gemini-usage", daemon=True).start()
     if now - float(_cache.get("ok") or 0) <= TTL * 3:
         return list(_cache.get("val") or [])
+    return []
+
+
+def claude_windows(run: Optional[Callable[[], str]] = None, wait: bool = False) -> List[Dict[str, Any]]:
+    """agy 클로드 몫('Claude and GPT models') 5시간·주간 창 — 같은 `agy usage` 한 번에서 읽은 값(따로 부르지 않는다)."""
+    rate_windows(run=run, wait=wait)
+    if time.time() - float(_cache.get("ok") or 0) <= TTL * 3:
+        return list(_cache.get("claude") or [])
     return []
 
 
