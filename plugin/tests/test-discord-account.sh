@@ -251,6 +251,12 @@ snap["accountUsage"] = {"b": [{"key": "weekly", "label": "주간", "usedPercent"
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
 check("R 주간" in top and "T 주간" in top and "A 주간" not in top, f"사용량 줄 계정 글자: {top}")
 check(ms.account_label("c") == "C", "labels 에 없는 계정은 이름 대문자")
+# 나머지 표시도 같은 글자(형 2026-12-08 "abc 저거 다 빼야 직관적이지") — /account 선택지 이름, 계정 바꿈 답
+acc = [c for c in mb.slash_commands() if c["name"] == "account"][0]
+check({x["name"]: x["value"] for x in acc["options"][0]["choices"]}.get("T") == "b", f"/account 선택지 = 계정 글자: {acc['options'][0]['choices']}")
+import inspect
+src = inspect.getsource(mb)
+check(".upper()} 계정" not in src and "{name.upper()}" not in src and "cur.upper()" not in src, "봇 글에 계정 이름 대문자(A/B/C)가 남지 않는다")
 (ms.accounts_dir() / "labels.json").write_text("깨진 json")
 check(ms.account_label("b") == "B", "labels 가 깨졌으면 이름 대문자")
 (ms.accounts_dir() / "labels.json").unlink()

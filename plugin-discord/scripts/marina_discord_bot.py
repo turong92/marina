@@ -130,7 +130,7 @@ def account_tick() -> None:
             continue
         ch = str(rec["channelId"])
         codex = ms.is_codex(rec)
-        label = "코덱스" if codex else cur.upper()     # 코덱스 계정 이름(b)을 클로드 B 계정과 헷갈리지 않게
+        label = "코덱스" if codex else ms.account_label(cur)     # 코덱스 계정 이름(b)을 클로드 b 계정과 헷갈리지 않게
         try:
             dc = dc or _dc(ms.load_config())
             topic = str((dc._req("GET", f"/channels/{ch}") or {}).get("topic") or "")
@@ -1813,7 +1813,7 @@ def slash_commands() -> list[dict[str, Any]]:
     """등록할 길드 명령 — /account 선택지는 지금 있는 계정(새 토큰을 넣으면 봇이 다시 뜰 때 반영)."""
     return SLASH_COMMANDS + [{"name": "account", "description": "이 방 구독 계정 바꾸기(쉬는 순간 같은 대화로 다시 띄움)", "type": 1,
                               "options": [{"type": 3, "name": "name", "description": "계정", "required": True,
-                                           "choices": [{"name": n.upper(), "value": n} for n in ms.accounts()]},
+                                           "choices": [{"name": ms.account_label(n), "value": n} for n in ms.accounts()]},
                                           {"type": 3, "name": "args", "description": "어디에", "required": False,
                                            "choices": [{"name": "이 방", "value": "room"},
                                                        {"name": "이 프로젝트 전체(따로 안 정한 방이 다음에 뜰 때)", "value": "project"},
@@ -1833,23 +1833,23 @@ def account_cmd(rec: dict[str, Any], name: str, scope: str = "") -> str:
     try:
         if scope == "project":
             ms.set_project_account(str(rec.get("project") or ""), name)
-            return (f"🔑 {rec.get('project')} 프로젝트 계정 = {name.upper()} — 따로 정하지 않은 방이 다음에 뜰 때부터"
+            return (f"🔑 {rec.get('project')} 프로젝트 계정 = {ms.account_label(name)} — 따로 정하지 않은 방이 다음에 뜰 때부터"
                     "(지금 떠 있는 방은 그대로, 바로 바꾸려면 그 방에서 /account)")
         if scope == "default":
             ms.set_default_account(name)
-            return f"🔑 기본 계정 = {name.upper()} — 따로 정하지 않은 방이 다음에 깨어날 때부터(지금 떠 있는 방은 그대로)"
+            return f"🔑 기본 계정 = {ms.account_label(name)} — 따로 정하지 않은 방이 다음에 깨어날 때부터(지금 떠 있는 방은 그대로)"
         ms.set_account(sd, name)
     except ms.SessionError as exc:
         return str(exc)
     if not ms.tmux_alive(str(rec.get("tmux") or "")):
-        return f"🔑 이 방 계정 = {name.upper()} — 다음에 깨어날 때 {name.upper()} 로 떠"
+        return f"🔑 이 방 계정 = {ms.account_label(name)} — 다음에 깨어날 때 {ms.account_label(name)} 로 떠"
     if ms.running_account(sd) == name:
-        return f"🔑 이 방은 이미 {name.upper()} 로 떠 있어"
+        return f"🔑 이 방은 이미 {ms.account_label(name)} 로 떠 있어"
     if restart_status():
-        return (f"🔑 이 방 계정 = {name.upper()} — 그런데 다른 재시작 대기가 돌고 있어 지금은 못 걸어. "
+        return (f"🔑 이 방 계정 = {ms.account_label(name)} — 그런데 다른 재시작 대기가 돌고 있어 지금은 못 걸어. "
                 "그게 끝난 뒤 /account 를 한 번 더 쳐 줘(아니면 다음에 깨어날 때 바뀐다)")
     _spawn_account_restart(f"{rec.get('project')}/{rec.get('task')}")
-    return (f"🔑 이 방 계정 = {name.upper()} — 지금 턴이 끝나길 최대 3분만 기다리고(셸·대기·에이전트는 안 기다려) 같은 대화로 다시 띄울게. "
+    return (f"🔑 이 방 계정 = {ms.account_label(name)} — 지금 턴이 끝나길 최대 3분만 기다리고(셸·대기·에이전트는 안 기다려) 같은 대화로 다시 띄울게. "
             "바꾼 뒤 첫 턴은 캐시가 없어 문맥을 한 번 다시 읽어")
 
 
@@ -3677,7 +3677,7 @@ def account_failover_tick(now: "float | None" = None, limited=None, usage=None, 
             except OSError:
                 told = ""
             if told != when:
-                say(ch, f"⏳ {cur.upper()} 계정 한도에 걸렸는데 다른 계정도 바닥이야 — 다시 쓸 수 있는 가장 빠른 때: {when}"
+                say(ch, f"⏳ {ms.account_label(cur)} 계정 한도에 걸렸는데 다른 계정도 바닥이야 — 다시 쓸 수 있는 가장 빠른 때: {when}"
                         " (풀리면 내가 이 방을 깨워 이어서 하게 할게)")
                 wait.write_text(when + "\n", encoding="utf-8")
             _mark_stalled(sd, min(ats) if ats else now + 3600.0)
@@ -3685,7 +3685,7 @@ def account_failover_tick(now: "float | None" = None, limited=None, usage=None, 
         to = free[0]
         ms.fallback_account(sd, to)
         ref = f"{rec.get('project')}/{rec.get('task')}"
-        say(ch, f"🔑 {cur.upper()} 계정 한도라 {to.upper()} 계정으로 바꿔 같은 대화를 이어 띄울게")
+        say(ch, f"🔑 {ms.account_label(cur)} 계정 한도라 {ms.account_label(to)} 계정으로 바꿔 같은 대화를 이어 띄울게")
         _mark_stalled(sd, 0.0, restarted=True)   # 다시 뜬 뒤 '이어서 해' 를 넣는다 — 재시작만으론 멈췄던 일이 다시 안 굴러간다
         moved.append(ref)
         _log(f"account_failover {ref}: {cur} → {to}")
@@ -3757,7 +3757,7 @@ def account_return_tick(now: "float | None" = None, usage=None, blockers=None, l
         if back or restarting() or limited(name) or blockers(rec):
             continue                      # 한 tick 에 한 방만 — 재시작 잠금 하나를 두고 다투지 않게
         ms.restore_account(sd)
-        say(ch, f"🔑 원래 {origin.upper()} 계정이 풀려서 {cur.upper()} 에서 되돌려 같은 대화로 다시 띄울게")
+        say(ch, f"🔑 원래 {ms.account_label(origin)} 계정이 풀려서 {ms.account_label(cur)} 에서 되돌려 같은 대화로 다시 띄울게")
         back.append(ref)
         _log(f"account_return {ref}: {cur} → {origin}")
     if back:
@@ -3774,7 +3774,7 @@ def _revive_texts(acct: str) -> "tuple[str, str]":
     """(방 안 글, 방 채널 한 줄). acct = 떠 있는 방이 쓰는 계정(잠든 방은 '' — 깨울 때 여유 계정을 고른다).
     2026-11-20 형: '한도 풀려서 이어서 하게 했대' 를 보고 B 로 넘어간 줄 알았다 — 어느 계정이 풀렸는지·계정은 그대로인지 밝힌다."""
     if acct:
-        who = f"이 방이 쓰는 {acct.upper()} 계정 한도가 다시 풀렸어(계정은 그대로야)"
+        who = f"이 방이 쓰는 {ms.account_label(acct)} 계정 한도가 다시 풀렸어(계정은 그대로야)"
         return f"[마리나] {who}. {LIMIT_REVIVE_TAIL}", f"🔄 {who}. 한도로 멈췄던 이 방을 깨워 이어서 하게 했어"
     return (f"[마리나] 한도로 멈춰 잠들었던 방이라 지금 여유 있는 계정으로 다시 띄웠어. {LIMIT_REVIVE_TAIL}",
             "🔄 한도로 멈춰 잠들었던 방을 지금 여유 있는 계정으로 깨워 멈췄던 일을 이어서 하게 했어")
