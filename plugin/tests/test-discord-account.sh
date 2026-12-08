@@ -71,6 +71,14 @@ check(any(x["m"] == "POST" and "B 계정" in json.dumps(x["b"], ensure_ascii=Fal
       and any(x["m"] == "PATCH" and str((x["b"] or {}).get("topic", "")).startswith("🔑 B · ") for x in new), f"전환 알림·주제: {new}")
 n = len(fdlog()); mb.account_tick()
 check(len(fdlog()) == n, "같은 계정이면 다시 안 알림")
+# 계정 글자가 바뀌면(labels.json) 계정은 그대로라도 주제만 다시 쓴다 — 글은 안 쓴다(형 2026-12-08 "방 제목에 B 아직 남아있는데")
+(ms.accounts_dir() / "labels.json").write_text('{"b": "O"}')
+n = len(fdlog()); mb.account_tick(); new = fdlog()[n:]
+check(not any(x["m"] == "POST" for x in new)
+      and any(x["m"] == "PATCH" and str((x["b"] or {}).get("topic", "")).startswith("🔑 O · ") for x in new), f"글자 바뀌면 주제만: {new}")
+n = len(fdlog()); mb.account_tick()
+check(len(fdlog()) == n, "글자 그대로면 다시 안 고침")
+(ms.accounts_dir() / "labels.json").unlink()
 # 한도로 바꾼 직후(failover 가 이미 '…계정으로 바꿔 이어 띄울게' 라고 알렸다)엔 주제만 고치고 글은 안 쓴다(형 2026-11-17 '상황에 안 맞는 메시지 남발')
 (sd / "account-shown").write_text("a\n"); (sd / "account-failover-at").write_text(f"{time.time()}\n")
 n = len(fdlog()); mb.account_tick(); new = fdlog()[n:]

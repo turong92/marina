@@ -126,23 +126,29 @@ def account_tick() -> None:
             prev = (sd / "account-shown").read_text(encoding="utf-8").strip() or ms.ACCOUNT_DEFAULT
         except OSError:
             prev = ms.ACCOUNT_DEFAULT
-        if cur == prev:
-            continue
-        ch = str(rec["channelId"])
         codex = ms.is_codex(rec)
         label = "코덱스" if codex else ms.account_label(cur)     # 코덱스 계정 이름(b)을 클로드 b 계정과 헷갈리지 않게
+        shown = codex or cur != ms.ACCOUNT_DEFAULT
+        try:
+            prev_label = (sd / "account-label-shown").read_text(encoding="utf-8").strip()
+        except OSError:
+            prev_label = ""      # 기록 전 방(2026-12-08 이전)은 주제에 옛 글자(B)가 있을 수 있다 — 한 번 다시 쓴다
+        if cur == prev and (prev_label == label or not shown):
+            continue             # 계정 글자만 바뀌었으면(labels.json) 주제만 다시 쓴다(형 2026-12-08 "방 제목에 B 아직 남아있는데")
+        ch = str(rec["channelId"])
         try:
             dc = dc or _dc(ms.load_config())
             topic = str((dc._req("GET", f"/channels/{ch}") or {}).get("topic") or "")
             rest = _TOPIC_ACCOUNT.sub("", topic)
-            dc._req("PATCH", f"/channels/{ch}", {"topic": ((f"🔑 {label} · " if codex or cur != ms.ACCOUNT_DEFAULT else "") + rest)[:1024]})
-            if not _recent_failover(sd):     # 한도로 바꾼 직후면 failover 알림이 이미 같은 말을 했다(형 2026-11-17 '상황에 안 맞는 메시지 남발')
+            dc._req("PATCH", f"/channels/{ch}", {"topic": ((f"🔑 {label} · " if shown else "") + rest)[:1024]})
+            if cur != prev and not _recent_failover(sd):     # 한도로 바꾼 직후면 failover 알림이 이미 같은 말을 했다(형 2026-11-17 '상황에 안 맞는 메시지 남발')
                 dc._req("POST", f"/channels/{ch}/messages", {"content": f"🔑 이 방은 이제 **{label} 계정**으로 떠 있어",
                                                               "allowed_mentions": {"parse": []}})
         except ms.SessionError as exc:
             _log(f"account_tick {ch}: {type(exc).__name__}")
             continue
         (sd / "account-shown").write_text(cur + "\n", encoding="utf-8")
+        (sd / "account-label-shown").write_text(label + "\n", encoding="utf-8")
 
 
 def account_usage() -> dict[str, list[dict[str, Any]]]:
