@@ -71,11 +71,11 @@ mg._cache.clear()
 snap = {"sessions": [], "usage": [{"key": "weekly", "label": "주간", "usedPercent": 6.0}], "accountUsage": {}, "loginExpiry": {},
         "geminiUsage": ws}
 body = json.dumps(mb.render(snap), ensure_ascii=False)
-check("제미나이 주간" in body and "27% (5시간 60%)" in body, f"#상태 제미나이 줄: {body[:500]}")
+check("제미나이 주간" in body and "27% ↻ <t:" in body and "(5시간 60% ↻ <t:" in body, f"#상태 제미나이 줄: {body[:500]}")
 check("agy 클로드" not in body, "클로드 창이 없으면 그 줄 없음")
 snap["agyClaudeUsage"] = mg.parse_usage(OUT2, group="Claude")
 body = json.dumps(mb.render(snap), ensure_ascii=False)
-check("agy 클로드 주간" in body and "2% (5시간 0%)" in body, f"#상태 agy 클로드 줄: {body[:600]}")
+check("agy 클로드 주간" in body and "2% ↻ <t:" in body and "(5시간 0%)" in body, f"#상태 agy 클로드 줄: {body[:600]}")
 snap.pop("agyClaudeUsage")
 mg._cache.clear()
 calls = []

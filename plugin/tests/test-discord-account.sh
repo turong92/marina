@@ -199,16 +199,11 @@ snap = {"usage": [{"key": "fiveHour", "label": "5시간", "usedPercent": 12, "re
         "sessions": [], "roleUsage": None}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
 check("A 주간" in top and "B 주간" in top and "1% (5시간 3%)" in top, f"사용량 줄 계정별(주간 + 괄호 5시간): {top}")
-check("↻" not in top, f"주간 리셋을 모르면 리셋 표시 없음(5시간 리셋은 거의 찼을 때만): {top}")
-snap["usage"][0]["usedPercent"] = 95
+# 리셋은 각자 숫자 옆에(형 2026-12-08 "5시간 초기화 언제인지 안 나오잖아") — 주간 리셋은 주간 % 뒤, 5시간 리셋은 괄호 안
+check("61% (5시간 12% ↻ <t:1792315200:R>)" in top and top.count("↻") == 1, f"주간 리셋 모르면 5시간 리셋만: {top}")
+snap["usage"][1]["resetsAt"] = 1792900000
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
-check("↻ <t:1792315200:R>" in top and top.count("↻") == 1, f"5시간이 거의 차면 5시간 리셋: {top}")
-snap["usage"][0]["usedPercent"] = 89; snap["usage"][1]["resetsAt"] = 1792900000
-top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
-check("↻ <t:1792900000:R>" in top and "1792315200" not in top, f"5시간 89% 면 주간 리셋: {top}")
-snap["usage"][0]["usedPercent"] = 90
-top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
-check("↻ <t:1792315200:R>" in top and "1792900000" not in top, f"5시간 90% 면 5시간 리셋: {top}")
+check("61% ↻ <t:1792900000:R> (5시간 12% ↻ <t:1792315200:R>)" in top, f"주간·5시간 리셋 둘 다: {top}")
 one = json.dumps(mb.render(dict(snap, usage=[snap["usage"][0]], accountUsage={}))[0], ensure_ascii=False)
 check("5시간 `" in one and "주간" not in one and "↻ <t:1792315200:R>" in one, f"5시간 창만 있으면 5시간 막대·리셋: {one}")
 snap["usage"][0]["usedPercent"] = 12; snap["usage"][1].pop("resetsAt")

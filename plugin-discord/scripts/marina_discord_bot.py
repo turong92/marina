@@ -838,18 +838,19 @@ def _render(snap: dict[str, Any], lean: bool) -> list[dict[str, Any]]:
     expiry, now = snap.get("loginExpiry") or {}, time.time()
     def line(ws: list[dict[str, Any]], tag: str = "", acct: str = ms.ACCOUNT_DEFAULT) -> str:
         # 한 줄 = 주간 막대 + 괄호 안 5시간(형 2026-12-08 "주간(시간) 이런 느낌" — 막대 둘이면 폰에서 두 줄로 꺾였다).
-        # 리셋은 하나만: 5시간이 거의 찼으면(90%+) 5시간 리셋, 아니면 주간 리셋. Discord 시간 표시(<t:…:R>)라 저절로 줄어든다
+        # 리셋은 각자 숫자 옆에(형 2026-12-08 "5시간 초기화 언제인지 안 나오잖아"): "주간 … 60% ↻ 5일 후 (5시간 62% ↻ 2시간 후)".
+        # Discord 시간 표시(<t:…:R>)라 저절로 줄어든다
         by = {w.get("key"): w for w in ws if w.get("key") in ("fiveHour", "weekly")}
         pct = {k: round(float(w.get("usedPercent") or 0)) for k, w in by.items()}
+        def rs(k: str) -> str:
+            at = by[k].get("resetsAt")
+            return f" ↻ <t:{int(at)}:R>" if isinstance(at, (int, float)) and at > 0 else ""
         use = ""
         if "weekly" in by:
-            use = f"{tag}주간 `{_bar(pct['weekly'])}` {pct['weekly']}%" + (f" (5시간 {pct['fiveHour']}%)" if "fiveHour" in by else "")
+            use = f"{tag}주간 `{_bar(pct['weekly'])}` {pct['weekly']}%{rs('weekly')}" + (
+                f" (5시간 {pct['fiveHour']}%{rs('fiveHour')})" if "fiveHour" in by else "")
         elif "fiveHour" in by:
-            use = f"{tag}5시간 `{_bar(pct['fiveHour'])}` {pct['fiveHour']}%"
-        hot = by.get("fiveHour") if pct.get("fiveHour", 0) >= 90 or "weekly" not in by else by.get("weekly")
-        at = (hot or {}).get("resetsAt")
-        if use and isinstance(at, (int, float)) and at > 0:
-            use += f" ↻ <t:{int(at)}:R>"
+            use = f"{tag}5시간 `{_bar(pct['fiveHour'])}` {pct['fiveHour']}%{rs('fiveHour')}"
         exp = float(expiry.get(acct) or 0)
         warn = ("" if not exp or exp - now > LOGIN_WARN_S else
                 "  ·  🔑 로그인 만료됨 — 갱신 필요" if exp <= now else f"  ·  🔑 로그인 만료 <t:{int(exp)}:R>")
