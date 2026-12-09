@@ -38,7 +38,11 @@ def keys_for(questions: list[dict[str, Any]], answers: list[Any]) -> list[Any]:
         if isinstance(picks, dict):
             text = " ".join(str(picks.get("text") or "").split())[:2000]     # 줄바꿈은 중간 제출 — 공백으로(리뷰 I5)
             keys += ["Down"] * n + [("-l", "--", text)]
-            keys += (["Tab", "Enter"] if multi else []) + ["Enter"]
+            if multi and i < len(answers) - 1:
+                # 맨 끝이 아니면 Tab 은 다음 질문 칸이다 — Enter 를 더 치면 다음 질문 1번을 미리 고른다(실사용 2026-12-09)
+                keys += ["Tab"]
+            else:
+                keys += (["Tab", "Enter"] if multi else []) + ["Enter"]
         elif not multi:
             keys += ["Down"] * (picks[0] if picks else 0) + ["Enter"]
         else:
