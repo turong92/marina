@@ -645,6 +645,14 @@ def room_send(ref: str, message: str, sender_ref: "str | None" = None, notice: b
     return how
 
 
+def _raise_base(rec: dict[str, Any], ids: list[str]) -> None:
+    """넘긴 글까지를 다음 기준으로 — 세션이 살아 있는 걸 본 뒤에만(settle), 뒤로는 안 간다. 안 올리면 기록 끝에 받은 글이
+    없을 때 옛 기준으로 굳어 같은 '못 읽은 글 N개'가 매번 나온다(2026-12-10 지휘 방 113개)."""
+    cands = [int(i) for i in ids + [str(_woke(rec).get("baseId") or "")] if str(i).isdigit()]
+    if cands:
+        _save_woke(Path(str(rec["stateDir"])), baseId=str(max(cands)))
+
+
 def wake_settle(channel: str, started: float, wait: bool = True) -> str:
     """깨어나는 동안(첫 지시를 모은 뒤 ~ 플러그인 접속 전) 온 글은 아무도 못 받는다 — 한 번 보고, 있으면 고정 문구로 읽게 한다.
     missed() 가 방 스레드까지 훑으므로 스레드에 연달아 쓴 글도 여기서 잡힌다."""
@@ -660,9 +668,9 @@ def wake_settle(channel: str, started: float, wait: bool = True) -> str:
         return "ok"
     now = time.time()
     late = [m for m in msgs if str(m["id"]) not in delivered and now - snowflake_ts(str(m["id"])) >= WAKE_LATE_AGE_S]
+    _raise_base(rec, list(delivered) + [str(m["id"]) for m in late])
     if not late:
         return "ok"
-    _save_woke(Path(str(rec["stateDir"])), baseId=str(late[-1]["id"]))
     mb._spawn_type(str(rec["tmux"]), WAKE_LATE_TEXT, str(channel), "")
     return "nudged"
 

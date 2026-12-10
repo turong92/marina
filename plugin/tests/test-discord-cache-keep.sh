@@ -298,6 +298,10 @@ check(ks(H0 + 30) == [], "HARD: 선택 창이 떠 있으면 안 한다")
 reset_room(); ctx[0] = 90.0
 (sd / "keep.json").write_text(json.dumps({"compactedFor": H0}))
 check(ks(H0 + 30) == [], "HARD: 이미 압축한 대화 구간엔 다시 안 한다")
+# (2026-12-10 media-gen) 압축 시도 때 마지막 활동(메모리 저장 턴 등)이 압축 뒤엔 더 이른 시각으로 읽혀 3분 만에 또 압축했다
+reset_room(); ctx[0] = 90.0
+(sd / "keep.json").write_text(json.dumps({"compactedFor": H0 + 20 * MIN}))
+check(ks(H0 + 30) == [], "HARD: 압축한 구간보다 새 활동이 없으면 다시 안 한다")
 reset_room(); ctx[0] = 90.0; ms.is_codex = lambda r: True
 check(ks(H0 + 30) == [], "코덱스 방은 컨텍스트가 커도 대상 아님")
 ms.is_codex = real_codex

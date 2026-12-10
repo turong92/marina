@@ -336,7 +336,7 @@ class Idler:
                 if isinstance(ca, (int, float)) and not isinstance(ca, bool):
                     self._continue_tick(rec, name, ref, float(ca), now, last, st.get("compactedFor"))      # 압축이 끝나면 '이어서' 한 줄
                     continue                                   # 표시가 남은 방은 압축 판정을 건너뛴다
-                if _same(st.get("compactedFor"), last):
+                if _compacted(st.get("compactedFor"), last):
                     continue                                   # 이 대화 구간은 이미 컴팩트했다
                 touched = max(last, float(st.get("lastKeep") or 0.0))      # 캐시가 마지막으로 데워진 시각
                 want = st.get("want")                          # 남아 있으면 지난 시도를 못 쳤다(keep_done 이 지운다) — 그 뒤 잠시 쉰다
@@ -406,7 +406,7 @@ class Idler:
             return
         if not _compact_boundary_after(rec, since):
             return
-        if not _same(compacted_for, last):
+        if not _compacted(compacted_for, last):
             _keep_save(rec, continueAfter=None)
             return
         if _attached(name) or mb._pane_busy(name)[1] or _selecting(name):
@@ -605,6 +605,12 @@ def _same(a: Any, b: float) -> bool:
     return isinstance(a, (int, float)) and abs(float(a) - b) < 1.0
 
 
+def _compacted(a: Any, last: float) -> bool:
+    """이 대화 구간을 이미 압축했다 — 압축한 구간(a) 뒤에 새 활동이 없다. 같은 값만 보면 압축 뒤 마지막 활동이
+    더 이른 시각으로 읽힐 때(메모리 저장 턴 등) 3분 만에 또 압축한다(2026-12-10 media-gen)."""
+    return isinstance(a, (int, float)) and not isinstance(a, bool) and last < float(a) + 1.0
+
+
 def _holding(rec: dict[str, Any], now: float, idle: float) -> bool:
     """내리기 판정용 — 진행 문서가 열린 방은 8시간까지(그리고 그때 컴팩트를 건 뒤에야) 2시간에 내리지 않는다.
     백그라운드·질문 같은 나머지 '하던 중' 이유는 restart_blockers 가 이미 막는다."""
@@ -615,7 +621,7 @@ def _holding(rec: dict[str, Any], now: float, idle: float) -> bool:
     k = keep_config(cfg)
     if not k or not progress_open(rec):
         return False
-    return idle < k[1] or not _same(_keep_state(rec).get("compactedFor"), last_activity(rec))
+    return idle < k[1] or not _compacted(_keep_state(rec).get("compactedFor"), last_activity(rec))
 
 
 def piece_done(rec: dict[str, Any], now: float) -> bool:
