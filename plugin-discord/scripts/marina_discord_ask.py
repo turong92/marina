@@ -1,13 +1,15 @@
 """마리나 Discord 봇 3: 질문 버튼(AskUserQuestion).
 
 Claude 가 선택지 질문을 하면 PreToolUse 훅이 채널에 질문 메시지를 올린다 — 단일선택은 버튼, 다중선택은 드롭다운,
-[✏️ 기타] 는 입력 팝업(봇이 띄움). 질문마다 답이 모이면 세션 tmux 의 셀렉터를 키로 구동한다.
+[✏️ 기타] 는 입력 팝업(봇이 띄움). 훅은 답이 다 모일 때까지 기다렸다가 updatedInput.answers 로 직접 넣는다(선택창이 안 뜬다,
+형 2026-12-10). 훅이 물러났거나 죽은 뒤에 모인 답만 예전처럼 세션 tmux 의 셀렉터를 키로 구동한다.
 키 계약은 마리나 모바일에서 실측한 것과 같다(marina_mobile._drive_selector 주석 참고).
 앱·터미널에서 먼저 답하면 PostToolUse 훅이 메시지를 '답함'으로 정리한다.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -70,11 +72,13 @@ def message_for(questions: list[dict[str, Any]], answers: list[Any]) -> str | No
     return ("[질문 답] " + " / ".join(parts))[:2000]
 
 
-def _answer_label(q: dict[str, Any], a: Any) -> str:
-    if isinstance(a, dict):
-        return "✏️ " + str(a.get("text") or "")
+def _picked(q: dict[str, Any], a: list[int]) -> str:
     opts = _opts(q)
     return ", ".join(str(opts[i].get("label") or f"{i + 1}") for i in a if i < len(opts))
+
+
+def _answer_label(q: dict[str, Any], a: Any) -> str:
+    return "✏️ " + str(a.get("text") or "") if isinstance(a, dict) else _picked(q, a)
 
 
 def render(ch: str, st: dict[str, Any], done: str = "") -> list[dict[str, Any]]:
@@ -130,13 +134,15 @@ def _done_after(sd: Path, t: float) -> bool:
         return False
 
 
-def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float | None = None) -> None:
+def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float | None = None,
+                  hook_pid: int | None = None) -> bool:
+    """질문 카드를 올린다. 상태를 새로 썼으면 True(이 카드가 지금 질문을 맡음). hook_pid = 답을 기다리는 훅(있으면 키를 치지 않는다)."""
     sd = Path(sdir)
     started = time.time() if started is None else started
     qs = [q for q in (tool_input.get("questions") or []) if isinstance(q, dict)][:5]
     if not qs:
-        return
-    st = {"questions": qs, "answers": [None] * len(qs), "msg": "", "tid": ms.current_post(sd)}   # tid = 답 필요를 단 포럼 글
+        return False
+    st = {"questions": qs, "answers": [None] * len(qs), "msg": "", "tid": ms.current_post(sd), "hookPid": hook_pid}   # tid = 답 필요를 단 포럼 글
     dc = _dc()
     r = dc._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st),
                                                       "allowed_mentions": {"parse": []}})
@@ -160,10 +166,59 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
             dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
         except ms.SessionError:
             pass
-        return
+        return False
     if st["tid"]:
         ms.set_post_state(dc, st["tid"], "답 필요")
     ms.dashboard_signal()
+    return True
+
+
+def hook_alive(st: dict[str, Any]) -> bool:
+    """답을 기다리는 훅이 살아 있나 — 살아 있으면 그 훅이 답을 가져간다(키를 치지 않는다)."""
+    try:
+        pid = int(st.get("hookPid") or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def answers_for(questions: list[dict[str, Any]], answers: list[Any]) -> dict[str, str]:
+    """AskUserQuestion updatedInput.answers — 질문 글 → 고른 이름(여러 개면 ', ' 로 잇고, 글 답이면 그 글)."""
+    return {str(q.get("question") or ""): (str(a.get("text") or "") if isinstance(a, dict) else _picked(q, a))
+            for q, a in zip(questions, answers)}
+
+
+def wait_answers(sd: Path, ch: str, msg: str, until: float, poll: float = 1.0) -> dict[str, str] | None:
+    """훅이 Discord 답을 기다린다. 다 모이면 답을 돌려준다 — 카드 정리('답함')는 PostToolUse 가 떼어 내 한다(Discord 왕복에
+    훅 제한을 쓰지 않게, 리뷰 I3). 질문이 정리됐으면(멈춤·새 지시) None. 시간이 다 됐거나 훅을 띄운 셸이 죽었으면(Esc)
+    훅 표시를 지우고 None — 늦은 답은 예전처럼 선택창을 키로 구동한다."""
+    parent = os.getppid()
+    while True:
+        orphan = os.getppid() != parent
+        last = orphan or time.time() >= until
+        lockf = ms._wait_lock(sd / "question.lock", timeout=5.0) if last else None
+        try:
+            st = _load(sd)
+            if not st or str(st.get("msg")) != str(msg):
+                return None
+            if all(a is not None for a in st["answers"]) and not orphan:
+                return answers_for(st["questions"], st["answers"])
+            if last:
+                st["hookPid"] = None
+                ms._write_json(sd / STATE, st)
+                return None
+        finally:
+            if lockf:
+                lockf.close()
+        time.sleep(poll)
 
 
 def pending_input(transcript: "Path | None") -> dict[str, Any] | None:
@@ -241,6 +296,8 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
         if lockf:
             lockf.close()
     if complete:
+        if hook_alive(st):                     # 훅이 기다리고 있다 — 훅이 답을 넣는다(선택창이 안 떠 있다)
+            return "다 골랐어 — 세션에 입력할게"      # bot.ts 가 이 문구만 조용히 넘긴다(다르면 채널에 공개로 뜬다)
         _spawn_drive(str(rec.get("tmux") or ""), str(channel))
         return "다 골랐어 — 세션에 입력할게"
     return "골랐어"

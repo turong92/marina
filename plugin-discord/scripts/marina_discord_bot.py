@@ -266,6 +266,13 @@ def _pane_busy(name: str) -> tuple[bool, bool]:
     return True, bool(_status_line(name))
 
 
+def _hook_asking(rec: dict[str, Any]) -> bool:
+    """질문 훅이 살아서 Discord 답을 기다리는 중인가."""
+    import marina_discord_ask as ask
+    st = ask._load(Path(str(rec.get("stateDir") or "/nonexistent")))
+    return bool(st) and ask.hook_alive(st)
+
+
 def _room_busy(rec: dict[str, Any]) -> tuple[bool, bool]:
     """(켜짐, 작업 중) — 코덱스·제미나이 방은 화면 또는 기록의 열린 턴 중 하나라도 바쁨이면 바쁨. 클로드 방은 `_pane_busy`."""
     name = str(rec.get("tmux") or "")
@@ -598,6 +605,8 @@ def snapshot(full: bool = True) -> dict[str, Any]:
         if str(rec.get("kind") or "").endswith("lobby") or not rec.get("channelId"):
             continue
         alive, busy = _room_busy(rec)
+        if busy and _hook_asking(rec):        # 질문 훅이 Discord 답을 기다리는 중 — 화면은 '훅 실행 중'이지만 일하는 게 아니다
+            busy = False
         bg = alive and (_pane_shells(str(rec.get("tmux") or "")) > 0 or bool(_working(live_tasks(rec)))
                         or (not busy and _has_recent_agents(rec)))
         sdir = Path(str(rec.get("stateDir") or "/nonexistent"))
@@ -1597,7 +1606,7 @@ def interrupt(channel: str, user: str, message: str) -> str:
     lockf = ms._wait_lock(sd / "activity.lock", timeout=3.0)
     try:
         alive, busy = _room_busy(rec)
-        if not busy:
+        if not busy and not (sd / "question.json").exists():     # 질문 기다리는 중에도 멈출 수 있게
             return "지금 쉬고 있어"
         tr = _session_transcript(rec)
         ids = ms.inbound_messages(tr, ms.room_chans(rec)) if tr else []
@@ -2236,6 +2245,8 @@ def _pane_ask_one(rec: dict[str, Any], names: "set[str] | None", now: float) -> 
         return
     st = ask._load(sd)
     if st:
+        if ask.hook_alive(st):
+            return                                    # 질문 훅이 Discord 답을 기다리는 중 — 그 카드를 지우지 않는다
         if st["questions"] and ask._question_visible(screen, st["questions"][0]):
             return                                    # 훅 카드가 이 질문을 맡고 있다
         ask.done(sd, ch, "지나간 질문")               # 끝 훅까지 죽어 남은 지난 카드 — 새 창을 막지 않게(리뷰 I2)

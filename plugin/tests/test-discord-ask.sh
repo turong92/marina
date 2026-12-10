@@ -168,9 +168,9 @@ out = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": BAD})
 check(out and out["hookSpecificOutput"]["permissionDecision"] == "deny" and "쵤싸리는" in out["hookSpecificOutput"]["permissionDecisionReason"], f"오타 질문 돌려보냄: {out}")
 time.sleep(1.0)
 check(not any("쵤싸리는" in json.dumps(e, ensure_ascii=False) for e in log()[n_log:]), "돌려보낸 질문은 채널에 안 올린다")
-out2 = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": BAD})
+out2 = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": BAD}, wait=0.5)
 check(out2 is None, f"같은 질문을 다시 내면 통과: {out2}")
-for _ in range(60):                                   # 통과한 질문은 떼어 낸 프로세스가 올린다 — 끝날 때까지 기다려 잔재를 안 남긴다
+for _ in range(60):                                   # 통과한 질문은 훅이 올린다(기다림 0.5초 뒤 선택창으로 물러남)
     if any("쵤싸리는" in json.dumps(e, ensure_ascii=False) for e in log()[n_log:]):
         break
     time.sleep(0.5)
@@ -183,6 +183,113 @@ check(not (r2 and r2["hookSpecificOutput"].get("permissionDecision") == "deny"),
 KO = {"chat_id": ch, "text": "윈도우는 켜져 있어. 맥 쪽 Tailscale 앱이 다른 계정이라 안 보였던 거야."}
 r3 = ms.hook_reply_to({"tool_name": "mcp__plugin_discord_discord__reply", "tool_input": KO, "transcript_path": "/nonexistent"})
 check(not (r3 and r3["hookSpecificOutput"].get("permissionDecision") == "deny"), f"한국어 답장은 통과: {r3}")
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+PY
+
+# ── 훅이 답을 직접 넣는다(형 2026-12-10, 옛 test-discord-ask-hook 을 합침 — 시험 상한) ──
+# 질문 버튼 답을 훅이 직접 넣는다(형 2026-12-10 "매일 하나씩 생기면 버그냐" — 키 흉내 대신 제대로 먹히는 길).
+#  - PreToolUse 훅이 카드를 올리고 Discord 답을 기다렸다가 allow + updatedInput.answers 로 돌려준다 → 터미널 선택창이 아예 안 뜬다
+#    (2.1.340 시험 세션 실측: 'Answered Claude's questions' 로 바로 넘어감)
+#  - 훅이 기다리는 동안 다 답해도 키를 치지 않는다(훅이 가져간다)
+#  - 훅이 시간이 다 돼 물러났거나 죽었으면 예전처럼 선택창을 키로 구동한다(떠 있는 방의 옛 설정은 훅 제한이 60초)
+msess new proj feat/b --no-start >/dev/null 2>&1 || fail "new b"
+
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$FD" <<'PY'
+import json, os, subprocess, sys, threading, time
+from pathlib import Path
+import marina_session as ms
+import marina_discord_ask as ask
+fd = Path(sys.argv[1])
+fails = []
+def check(cond, msg):
+    if not cond: fails.append(msg)
+def log():
+    return [json.loads(l) for l in (fd / "log.jsonl").read_text().splitlines()]
+rec = ms.find_session("proj/feat/b"); sd = Path(rec["stateDir"]); ch = rec["channelId"]
+os.environ["DISCORD_STATE_DIR"] = str(sd)
+ms._session_from_env = lambda: rec
+driven = []
+ask._spawn_drive = lambda tmux, channel: driven.append((tmux, channel))
+
+Q1 = {"question": "방향?", "header": "방향", "multiSelect": False, "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}]}
+Q2 = {"question": "범위?", "header": "범위", "multiSelect": True, "options": [{"label": "x"}, {"label": "y"}, {"label": "z"}]}
+Q3 = {"question": "이름?", "header": "이름", "multiSelect": False, "options": [{"label": "가"}, {"label": "나"}]}
+TI = {"questions": [Q1, Q2, Q3]}
+
+def answer_later(steps):
+    def run():
+        for _ in range(100):                          # 카드가 올라갈 때까지(고정 sleep 은 부하에 깨진다)
+            if (sd / "question.json").exists():
+                break
+            time.sleep(0.05)
+        for qi, kw in steps:
+            msg = json.loads((sd / "question.json").read_text()).get("msg", "")
+            ask.answer(ch, "U1", qi, message=msg, **kw)
+    t = threading.Thread(target=run); t.start(); return t
+
+# ── 1. 기다리는 동안 다 답하면 훅이 답을 넣는다 ──
+n0 = len(log())
+t = answer_later([(0, {"picks": [1]}), (1, {"picks": [0, 2]}), (2, {"text": "직접 쓴 이름"})])
+out = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": TI}, wait=10, poll=0.1)
+t.join()
+hso = (out or {}).get("hookSpecificOutput") or {}
+check(hso.get("permissionDecision") == "allow", f"allow 로 돌려줌: {out}")
+upd = hso.get("updatedInput") or {}
+check(upd.get("questions") == TI["questions"], "질문은 그대로 다시 넣음(updatedInput 은 입력 전체를 바꾼다)")
+check(upd.get("answers") == {"방향?": "B", "범위?": "x, z", "이름?": "직접 쓴 이름"}, f"답 = 질문 글 → 고른 이름: {upd.get('answers')}")
+check(not driven, f"훅이 가져가면 키를 치지 않는다: {driven}")
+check(not [x for x in log()[n0:] if x["m"] == "PATCH" and "답함" in json.dumps(x["b"], ensure_ascii=False)],
+      "(리뷰 I3) 훅은 Discord 왕복 없이 바로 돌려준다 — 카드 정리는 PostToolUse 몫")
+ms._spawn_question_done = lambda sdir, channel: ask.done(Path(sdir), channel)
+ms.hook_question_done({"tool_name": "AskUserQuestion", "tool_input": TI})
+check(not (sd / "question.json").exists(), "PostToolUse 가 질문 상태 지움")
+check([x for x in log() if x["m"] == "PATCH" and "답함" in json.dumps(x["b"], ensure_ascii=False)], "카드를 '답함'으로 정리")
+
+# ── 2. 시간이 다 되면 물러나고(선택창이 뜬다) 늦은 답은 키로 구동 ──
+out = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": {"questions": [Q1]}}, wait=0.5, poll=0.1)
+check(out is None, f"답이 없으면 아무것도 안 돌려줌(선택창으로): {out}")
+st = json.loads((sd / "question.json").read_text())
+check(not st.get("hookPid"), f"물러날 때 훅 표시를 지움: {st}")
+ask.answer(ch, "U1", 0, picks=[2], message=st["msg"])
+check(driven == [(rec["tmux"], ch)], f"훅이 물러난 뒤 답하면 예전처럼 키로: {driven}")
+ask.done(sd, ch); driven.clear()
+
+# ── 3. 훅이 죽었으면(제한 시간에 잘림) 키로 구동 ──
+ask.post_question(str(sd), ch, {"questions": [Q1]}, started=time.time())
+dead = subprocess.Popen(["true"]); dead.wait()
+st = json.loads((sd / "question.json").read_text()); st["hookPid"] = dead.pid
+(sd / "question.json").write_text(json.dumps(st))
+ask.answer(ch, "U1", 0, picks=[0], message=st["msg"])
+check(driven == [(rec["tmux"], ch)], f"죽은 훅 표시면 키로: {driven}")
+ask.done(sd, ch); driven.clear()
+
+# ── 4. 기다리는 중에 질문이 정리되면(멈춤·새 지시) 바로 물러난다 ──
+def stop_later():
+    time.sleep(0.6); ask.done(sd, ch, "멈춤")
+t = threading.Thread(target=stop_later); t.start()
+t0 = time.time()
+out = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": {"questions": [Q1]}}, wait=10, poll=0.1)
+t.join()
+check(out is None and time.time() - t0 < 5, f"정리되면 바로 물러남: {out} {time.time() - t0:.1f}s")
+
+# ── 4b. 터미널에서 직접 친 턴이면 기다리지 않는다(선택창으로 — 권한 버튼과 같은 규칙, 리뷰 I2) ──
+orig_tft = ms._turn_from_terminal
+ms._turn_from_terminal = lambda *a: True
+t0 = time.time()
+out = ms.hook_question({"tool_name": "AskUserQuestion", "tool_input": {"questions": [Q1]}}, wait=10, poll=0.1)
+ms._turn_from_terminal = orig_tft
+st = json.loads((sd / "question.json").read_text())
+check(out is None and time.time() - t0 < 5 and not st.get("hookPid"), f"터미널 턴: 카드만 올리고 바로 물러남: {out} {st}")
+ask.done(sd, ch)
+
+# ── 5. 설정: 훅은 오래 기다리고 제한은 그보다 넉넉히 ──
+sj = json.loads((sd / "settings.json").read_text())
+hq = [h for e in sj["hooks"]["PreToolUse"] if e.get("matcher") == "AskUserQuestion" for h in e["hooks"]]
+check(hq and "--wait" in hq[0]["command"], f"새 설정은 기다림 시간을 넘긴다: {hq}")
+w = float(hq[0]["command"].split("--wait")[1].split()[0])
+check(w >= 3600 and hq[0]["timeout"] > w, f"한 시간 이상 기다리고 제한은 그보다 길게: {hq}")
+check(ms.QUESTION_HOOK_DEFAULT_WAIT < 60, "옛 설정(제한 60초)에서 부르면 60초 안에 물러난다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

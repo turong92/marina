@@ -1997,21 +1997,47 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     return None
 
 
-def hook_question(payload: dict[str, Any]) -> "dict[str, Any] | None":
-    """AskUserQuestion 이 뜨는 순간: 채널에 질문 메시지(떼어 낸 프로세스가 올린다 — 질문 창을 막지 않게).
-    올리기 전에 글 검사(영어·오타 의심) — 걸리면 올리지 않고 deny 를 돌려준다(형 2026-12-07 "오타 왜 자꾸 나냐")."""
+QUESTION_WAIT = 21600.0              # 새 설정의 질문 훅 기다림(6시간) — 넘기면 선택창으로 물러난다
+QUESTION_HOOK_DEFAULT_WAIT = 30.0    # --wait 없는 옛 설정(훅 제한 60초)에서 불렸을 때 — 파이썬 기동이 느려도 잘리기 전에 물러난다
+
+
+def hook_question(payload: dict[str, Any], wait: float = QUESTION_HOOK_DEFAULT_WAIT,
+                  poll: float = 1.0) -> "dict[str, Any] | None":
+    """AskUserQuestion 이 뜨는 순간: 채널에 질문 카드를 올리고 Discord 답을 기다렸다가 allow + updatedInput.answers 로
+    돌려준다 — 터미널 선택창이 아예 안 떠서 키 흉내가 필요 없다(형 2026-12-10 "매일 하나씩 생기면 버그냐", 2.1.340 실측).
+    시간이 다 되면 None(선택창이 뜨고, 늦은 답은 예전처럼 키로 구동). 올리기 전에 글 검사(영어·오타 의심) — 걸리면
+    올리지 않고 deny 를 돌려준다(형 2026-12-07 "오타 왜 자꾸 나냐")."""
+    start = time.time()
     s = _session_from_env()
     if not s or s.get("kind") in CHAT_KINDS or payload.get("tool_name") != "AskUserQuestion":
         return None
-    deny = _outgoing_guard("AskUserQuestion", payload.get("tool_input") or {}, s)
+    ti = payload.get("tool_input") or {}
+    deny = _outgoing_guard("AskUserQuestion", ti, s)
     if deny:
         return deny
-    ask = Path(__file__).resolve().with_name("marina_discord_ask.py")
-    p = subprocess.Popen([sys.executable, str(ask), "post", str(s["stateDir"]), str(s["channelId"]), str(time.time())],
-                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    p.stdin.write(json.dumps(payload.get("tool_input") or {}).encode())
-    p.stdin.close()
-    return None
+    import marina_discord_ask as ask
+    sd, ch = Path(str(s["stateDir"])), str(s["channelId"])
+    # 터미널에서 직접 친 턴이면 터미널 선택창이 맞다 — 카드만 올리고 기다리지 않는다(권한 버튼과 같은 규칙, 리뷰 I2)
+    here = _turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), room_chans(s))
+    if not ask.post_question(str(sd), ch, ti, started=start, hook_pid=None if here else os.getpid()) or here:
+        return None
+    st = ask._load(sd) or {}
+    import signal
+    def _bye(*_: Any) -> None:
+        raise SystemExit(0)
+    try:
+        signal.signal(signal.SIGTERM, _bye)          # 하네스가 훅을 끊으면(Esc) 카드를 정리하고 나간다
+    except ValueError:
+        pass                                          # 메인 스레드가 아니면(테스트) 생략
+    try:
+        got = ask.wait_answers(sd, ch, str(st.get("msg") or ""), until=start + wait, poll=poll)
+    except SystemExit:
+        ask.done(sd, ch, "취소")
+        raise
+    if got is None:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                   "updatedInput": dict(ti, answers=got)}}
 
 
 def hook_question_done(payload: dict[str, Any]) -> None:
@@ -2467,11 +2493,11 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
     settings["hooks"]["UserPromptSubmit"] = [{"hooks": [{"type": "command", "command": typing, "timeout": 10},
                                                         {"type": "command", "command": prompt_hook, "timeout": 10}]}]
     if chat_root is None:
-        # 질문 버튼(봇 3단계): 질문이 뜨면 채널에 올리고, 어디서든 답하면 정리한다. 떼어 내서 질문 창을 막지 않는다
-        q_hook = shlex.join(_hook_entry(fast=True) + ["hook-question"]) + " || true"
+        # 질문 버튼(봇 3단계): 질문이 뜨면 채널에 올리고 Discord 답을 기다려 훅이 직접 넣는다. 어디서든 답하면 정리한다
+        q_hook = shlex.join(_hook_entry(fast=True) + ["hook-question", "--wait", str(int(QUESTION_WAIT))]) + " || true"
         qd_hook = shlex.join(_hook_entry(fast=True) + ["hook-question-done"]) + " || true"
         settings["hooks"]["PreToolUse"].append({"matcher": "AskUserQuestion",
-                                                "hooks": [{"type": "command", "command": q_hook, "timeout": 60}]})   # 과부하 땐 파이썬 기동만 10초를 넘겨 카드가 죽었다(2026-10-23) — 늦어도 질문 창이 조금 늦게 뜰 뿐
+                                                "hooks": [{"type": "command", "command": q_hook, "timeout": int(QUESTION_WAIT) + 60}]})   # 훅이 Discord 답을 기다린다 — 제한은 기다림보다 넉넉히
         settings["hooks"].setdefault("PostToolUse", []).append(
             {"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": qd_hook, "timeout": 15}]})
         # 권한 승인 버튼(봇 4): 채널에서 누를 때까지 기다린다 — 훅 제한은 기다림보다 넉넉히
@@ -6696,7 +6722,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("hook-reply-done")
     sub.add_parser("hook-rm-guard")
     sub.add_parser("hook-prompt")
-    sub.add_parser("hook-question")
+    sub.add_parser("hook-question").add_argument("--wait", type=float, default=QUESTION_HOOK_DEFAULT_WAIT)
     sub.add_parser("hook-permission")
     sub.add_parser("hook-question-done")
     sub.add_parser("hook-activity-run")
@@ -6743,7 +6769,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd in ("hook-question", "hook-question-done"):
         try:
-            out = (hook_question if a.cmd == "hook-question" else hook_question_done)(json.loads(sys.stdin.read() or "{}"))
+            body = json.loads(sys.stdin.read() or "{}")
+            out = hook_question(body, wait=a.wait) if a.cmd == "hook-question" else hook_question_done(body)
             if out:
                 print(json.dumps(out, ensure_ascii=False))
         except Exception:
