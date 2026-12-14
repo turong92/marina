@@ -115,6 +115,14 @@ import time as _t
 mb._BOX_CACHE["win-y"] = (_t.time() - 3600, {"name": "옛", "up": True, "cpu": 95.0, "mem": 1.0, "heavy": 2})
 mb._BOX_BUSY.add("win-y")      # 새로 읽는 중이라 쳐도
 check(mb.box_stats({"statusBoxes": [{"name": "옛", "ssh": "win-y"}]}) == [], "묵은 값(3분↑)은 안 그린다")
+# 맥미니로 옮긴 뒤(형 2026-12-15) — 봇이 도는 기계 이름을 설정(statusHostName)으로, 맥 박스(맥북)도 같은 줄 꼴로 읽는다
+check(mb.footer({"diskFree": G, "hostName": "맥미니"}).split("\n")[0] == "### 🖥 맥미니", "기계 이름을 제목으로")
+check(mb.footer({"diskFree": G}).split("\n")[0] == "### 🖥 맥", "이름이 없으면 옛 제목")
+import subprocess
+if sys.platform == "darwin":       # 맥 박스: /proc/stat 이 없으면 ps·vm_stat 로 같은 줄을 낸다
+    out = subprocess.run(["bash", "-c", mb._BOX_SCRIPT], capture_output=True, text=True, timeout=30).stdout
+    mv = mb.parse_box(out)
+    check(mv is not None and 0 <= mv["cpu"] <= 100 and 0 < mv["mem"] <= 100 and "win" not in mv, f"맥 박스 읽기: {out!r} → {mv}")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); raise SystemExit(1)
 PY

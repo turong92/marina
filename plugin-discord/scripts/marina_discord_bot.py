@@ -667,7 +667,7 @@ def snapshot(full: bool = True) -> dict[str, Any]:
     except Exception:
         images = {}
     return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "geminiUsage": gemini, "agyClaudeUsage": agy_claude, "geminiImages": images, "diskFree": free, "load": load, "sessions": rows,
-            "boxes": boxes, "resources": resources,
+            "boxes": boxes, "resources": resources, "hostName": str(ms.load_config().get("statusHostName") or ""),
             "anyBusy": any(r["busy"] for r in rows)}
 
 
@@ -1116,7 +1116,13 @@ def heavy_text(counts: "tuple[int, int] | None") -> str:
 
 # ── 원격 박스(설정 statusBoxes: [{"name": "윈도우", "ssh": "win-wsl"}]) ── 형 2026-11-05
 # 리눅스 박스의 CPU(1초 표본)·메모리·heavy-remote 컨테이너 수를 ssh 로 읽는다. #상태 갱신을 막지 않게 뒤에서 1분마다.
-_BOX_SCRIPT = ("read -r _ a b c d e f g h _ < /proc/stat; sleep 1; read -r _ A B C D E F G H _ < /proc/stat; "
+# 맥 박스(맥북, 형 2026-12-15)는 /proc/stat 이 없다 — ps 합계/코어 수 = CPU, vm_stat 의 active+wired+compressed = 메모리.
+_MAC_BOX = ("n=$(sysctl -n hw.ncpu); c=$(ps -A -o %cpu= | awk '{s+=$1} END{print s+0}'); t=$(sysctl -n hw.memsize); "
+            "u=$(vm_stat | awk '/page size of/{p=$8} /Pages active/{a=$3} /Pages wired/{w=$4} /occupied by compressor/{z=$5} END{print (a+w+z)*p}'); "
+            "h=$(PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH docker ps -q --filter label=purpose=heavy-remote 2>/dev/null | wc -l); "
+            "awk -v c=\"$c\" -v n=\"$n\" -v u=\"$u\" -v t=\"$t\" -v h=\"$h\" 'BEGIN{x=c/n; if(x>100)x=100; printf \"CPU=%.1f MEM=%.1f HEAVY=%d\\n\", x, u*100/t, h}'")
+_BOX_SCRIPT = ("if [ ! -r /proc/stat ]; then " + _MAC_BOX + "; exit 0; fi; "
+               "read -r _ a b c d e f g h _ < /proc/stat; sleep 1; read -r _ A B C D E F G H _ < /proc/stat; "
                "t=$(( (A+B+C+D+E+F+G+H) - (a+b+c+d+e+f+g+h) )); i=$(( (D+E) - (d+e) )); "
                "m=$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{printf \"%.1f\", (t-a)*100/t}' /proc/meminfo); "
                "n=$(docker ps -q --filter label=purpose=heavy-remote 2>/dev/null | wc -l); "
@@ -1246,7 +1252,7 @@ def footer(snap: dict[str, Any]) -> str:
     mac = [cpu_line(snap.get("cpu"), snap.get("load"), snap.get("ncpu")),
            mem_line(snap.get("memUsed"), snap.get("memLevel"), snap.get("memTotal")),
            swap_line(snap.get("swapUsed"), snap.get("swapTotal"))]
-    return "\n".join(["### 🖥 맥"] + [x for x in mac if x] + ["-# " + " · ".join(p for p in parts if p)]
+    return "\n".join([f"### 🖥 {snap.get('hostName') or '맥'}"] + [x for x in mac if x] + ["-# " + " · ".join(p for p in parts if p)]
                      + [x for b in snap.get("boxes") or [] for x in box_lines(b)]
                      + ([snap["resources"]] if snap.get("resources") else []))
 
