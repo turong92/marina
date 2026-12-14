@@ -153,4 +153,23 @@ check(r == "ignored:not-allowed", f"허용 밖: {r}")
 check(len(user_msgs()) == before, "입력 0")
 finish()
 PY
+# 입력창 줄(›) 알아보기 — 새 코덱스(0.177)는 › 앞에 색 코드(ESC[39m)를 더 넣는다(2026-12-15 맥미니). 못 알아보면 빈 입력창도 '쓰던 글'로 보여 room-send 가 거절된다
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
+import marina_codex as mc
+fails = []
+def check(c, m):
+    if not c: fails.append(m)
+def rest(line):
+    m = mc.PANE_INPUT_RE.match(line)
+    return None if m is None else m.group(1)
+old_empty = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"
+new_empty = "\x1b[1m\x1b[39m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"
+new_typed = "\x1b[1m\x1b[39m›\x1b[0m 쓰던 글"
+check(rest(old_empty) is not None and rest(old_empty).startswith("\x1b[2m"), "옛 코덱스 빈 입력창")
+check(rest(new_empty) is not None and rest(new_empty).startswith("\x1b[2m"), f"새 코덱스 빈 입력창: {rest(new_empty)!r}")
+check(rest(new_typed) == "쓰던 글", f"새 코덱스 쓰던 글: {rest(new_typed)!r}")
+check(rest("  › 지난 대화 인용") is None, "줄 앞이 굵은 › 가 아니면 입력창 아님")
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); raise SystemExit(1)
+PY
 echo "PASS test-codex-deliver"

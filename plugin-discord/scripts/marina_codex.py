@@ -708,7 +708,7 @@ def discord_tool(rec: dict[str, Any], name: str, args: dict[str, Any]) -> str:
 
 # ── 인바운드(Task 4) — 떠 있는 코덱스 방의 입력창에 글을 넣고 rollout 으로 전달을 확인한다 ──
 
-PANE_INPUT_RE = re.compile(r"^\x1b\[1m\u203a\x1b\[0m ?(.*)$")      # 입력창 = 마지막 ›(S2). 비었으면 흐린 안내문(ESC[2m…)
+PANE_INPUT_RE = re.compile(r"^\x1b\[1m(?:\x1b\[[0-9;]*m)*\u203a\x1b\[0m ?(.*)$")  # 입력창 = 마지막 ›(S2). 비었으면 흐린 안내문(ESC[2m…). 0.177 부터 › 앞에 색 코드(ESC[39m)가 더 붙는다(2026-12-15)
 PANE_QUEUED = "Messages to be submitted"                              # 바쁠 때 Enter 로 넣은 글의 대기 목록 머리(S3)
 DELIVERED_KEEP = 200
 
