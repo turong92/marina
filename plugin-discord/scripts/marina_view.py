@@ -429,6 +429,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not parsed.path.startswith("/v/"):
             self._text(404)
             return
+        if "discordbot" in (self.headers.get("user-agent") or "").lower():
+            # 링크 미리보기를 막는다 — Discord 가 그림을 펼치면 스포일러 첨부 옆에 가림 없이 한 장 더 붙었다(media-gen 2026-12-15)
+            self._send(403, "text/plain; charset=utf-8", b"")
+            return
         token, slash, tail = parsed.path[len("/v/"):].partition("/")
         resolved = resolve(token)
         if resolved is None:

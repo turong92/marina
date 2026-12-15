@@ -128,6 +128,11 @@ for p in ("../top.css", "%2e%2e/top.css", "%2e%2e/%2e%2e/outside/x.css", "sub/..
 check(get(f"/v/{'N' * 32}/")[0] == 404 and get("/v/x/")[0] == 404 and get("/")[0] == 404 and get("/other")[0] == 404, "없는 토큰·형식 오류·다른 경로 404")
 st, _, r = get(f"/v/{tok}"); check(st == 301 and r.getheader("location") == f"/v/{tok}/", f"슬래시 없으면 301: {st}")
 check(get(f"/v/{tbig}/")[0] == 413, "상한 초과 413")
+# Discord 가 링크 미리보기로 그림을 펼치면 스포일러 첨부 옆에 가림 없이 한 장 더 붙는다(media-gen 2026-12-15)
+DBOT = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
+st, body, _ = get(f"/v/{tok}/sub/deep.png", {"User-Agent": DBOT})
+check(st == 403 and body == b"", f"Discord 미리보기 봇엔 안 보여 준다: {st}")
+check(get(f"/v/{tok}/", {"User-Agent": DBOT})[0] == 403, "문서도 미리보기 안 함")
 check(get(f"/v/{tok}/", method="POST")[0] in (405, 501), "GET 만")
 # md
 MDCSP = ("sandbox allow-scripts allow-popups; default-src 'none'; script-src 'self' " + " ".join(mv.CDN_SCRIPTS)
