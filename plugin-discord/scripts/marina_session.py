@@ -4586,7 +4586,7 @@ def chat_env(sdir: Path) -> dict[str, str]:
     return dict(session_env(sdir, chat=True), ENABLE_CLAUDEAI_MCP_SERVERS="false")   # 형의 claude.ai 커넥터 끔
 
 
-TAKE_MAX_FILE = 20 * 1024 * 1024          # 첨부 한 개 — 열어보기 서버 상한(marina_view.MAX_BYTES)과 같다(넘으면 페이지에 못 싣는다, 테스트가 강제)
+TAKE_MAX_FILE = 50 * 1024 * 1024          # 첨부 한 개 — 열어보기 서버 상한(marina_view.MAX_BYTES)과 같다(넘으면 페이지에 못 싣는다, 테스트가 강제)
 TAKE_MAX_ROOM = 500 * 1024 * 1024         # 방 하나의 assets 합계
 _TAKE_NAME_BAD = re.compile(r"[^A-Za-z0-9._\-\u3131-\u318e\uac00-\ud7a3]")
 _TAKE_EXTS = frozenset("png jpg jpeg gif webp heic heif bmp tif tiff svg pdf txt md html htm csv json mp4 mov mp3 wav m4a "
@@ -4667,7 +4667,7 @@ def _take_attachment(rec: dict[str, Any], args: dict[str, Any]) -> str:
     try:
         size = os.fstat(src_fd).st_size
         if size > TAKE_MAX_FILE:
-            raise SessionError(f"파일이 너무 커서({size // 1048576}MB) 가져올 수 없어 — 20MB 까지만 돼")
+            raise SessionError(f"파일이 너무 커서({size // 1048576}MB) 가져올 수 없어 — {TAKE_MAX_FILE // 1048576}MB 까지만 돼")
         used = sum(p.stat().st_size for p in dest_dir.rglob("*") if p.is_file())
         if used + size > TAKE_MAX_ROOM:
             raise SessionError("더 못 가져온다 — 이 방에서 받은 사진이 500MB 를 넘었다. 이 컴퓨터 주인에게 정리를 부탁하라고 알려라")

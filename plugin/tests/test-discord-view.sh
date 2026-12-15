@@ -44,7 +44,7 @@ outside = tmp / "outside"; outside.mkdir(); (outside / "x.css").write_text("secr
 (root / "out" / "data.bin").write_bytes(b"x"); (root / "out" / "data.json").write_text("{}")
 os.symlink(outside / "x.css", root / "out" / "link.css")
 (root / "out" / "notes.md").write_text("# 제목 <b>\n\n본문 `x` | </script><img src=x onerror=alert(1)> & \u2028 끝\n", encoding="utf-8")
-with open(root / "out" / "big.png", "wb") as f: f.truncate(20 * 1024 * 1024 + 1)
+with open(root / "out" / "big.png", "wb") as f: f.truncate(mv.MAX_BYTES + 1)
 (root / "note.txt").write_text("t")
 
 # ── create / resolve / revoke
@@ -127,7 +127,7 @@ for p in ("../top.css", "%2e%2e/top.css", "%2e%2e/%2e%2e/outside/x.css", "sub/..
     check(get(f"/v/{tok}/{p}")[0] in (403, 404), f"막혀야 함: {p} → {get(f'/v/{tok}/{p}')[0]}")
 check(get(f"/v/{'N' * 32}/")[0] == 404 and get("/v/x/")[0] == 404 and get("/")[0] == 404 and get("/other")[0] == 404, "없는 토큰·형식 오류·다른 경로 404")
 st, _, r = get(f"/v/{tok}"); check(st == 301 and r.getheader("location") == f"/v/{tok}/", f"슬래시 없으면 301: {st}")
-check(get(f"/v/{tbig}/")[0] == 413, "20MB 초과 413")
+check(get(f"/v/{tbig}/")[0] == 413, "상한 초과 413")
 check(get(f"/v/{tok}/", method="POST")[0] in (405, 501), "GET 만")
 # md
 MDCSP = ("sandbox allow-scripts allow-popups; default-src 'none'; script-src 'self' " + " ".join(mv.CDN_SCRIPTS)

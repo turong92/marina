@@ -28,7 +28,7 @@ from typing import Any, Optional
 import marina_termbridge as tb
 
 DEFAULT_PORT = 3905
-MAX_BYTES = 20 * 1024 * 1024
+MAX_BYTES = 50 * 1024 * 1024
 ASSET_DIR = Path(__file__).resolve().parent / "marina-view"
 ALLOWED_EXTS = frozenset((".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2",
                           ".ttf", ".otf", ".mp4", ".webm", ".mp3", ".wav", ".html", ".htm", ".md", ".markdown", ".pdf"))
@@ -452,7 +452,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._text(404)
             return
         if size > MAX_BYTES:
-            self._send(413, "text/plain; charset=utf-8", "20MB 가 넘는 파일은 열 수 없어".encode("utf-8"))
+            self._send(413, "text/plain; charset=utf-8", f"{MAX_BYTES // (1024 * 1024)}MB 가 넘는 파일은 열 수 없어".encode("utf-8"))
             return
         data = target.read_bytes()
         suffix = target.suffix.lower()

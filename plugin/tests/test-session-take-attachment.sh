@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 채팅방이 Discord 로 받은 첨부(수신함)를 작업 폴더 rooms/<channelId>/assets/ 로 가져오는 take_attachment.
 #  - 원본 = 자기 방 수신함의 일반 파일만(심볼릭 링크·.. · 다른 방 수신함 · 디렉터리 · 없는 파일 거절)
-#  - 대상 = rooms/<channelId>/assets/ 아래만(방별 격리), 이름 정리·중복 번호·원본 확장자 유지, 20MB/500MB 상한
+#  - 대상 = rooms/<channelId>/assets/ 아래만(방별 격리), 이름 정리·중복 번호·원본 확장자 유지, 50MB/500MB 상한
 #  - 반환 = 방 폴더 기준·작업 폴더 기준 경로 둘 다 + "HTML 은 rooms/<id>/ 안에"
 #  - 돌려준 경로로 HTML 을 만들어 공유하면: 미리보기 렌더와 열어보기(/v/) 가 그 이미지를 실제로 내준다
 #  - 로비에는 없다(파일 도구가 없어 쓸 데가 없다), 개발 세션 도구 목록에서도 숨긴다
@@ -134,12 +134,12 @@ err, out = take(path=str(inbox_a / "1700-111.jpg"))
 check(err, f"다른 방(A) 수신함 거절(B 세션에서): {out}")
 os.environ["DISCORD_STATE_DIR"] = a["stateDir"]
 
-# 크기 상한: 파일 20MB(열어보기 서버 상한과 같다) — 넘으면 거절하고 이유, 흔적 없음
+# 크기 상한: 파일 50MB(열어보기 서버 상한과 같다) — 넘으면 거절하고 이유, 흔적 없음
 check(ms.TAKE_MAX_FILE == mv.MAX_BYTES, f"파일 상한 = 열어보기 상한: {ms.TAKE_MAX_FILE} vs {mv.MAX_BYTES}")
 with open(inbox_a / "big.jpg", "wb") as fh:
     fh.truncate(ms.TAKE_MAX_FILE + 1)
 err, out = take(path="big.jpg")
-check(err and "20MB" in out, f"파일 상한: {out}")
+check(err and f"{ms.TAKE_MAX_FILE // 1048576}MB 까지만" in out, f"파일 상한: {out}")
 check(not (root / room / "big.jpg").exists() and not [n for n in os.listdir(root / room) if n.startswith(".")], "상한 넘으면 안 만든다(임시 파일도)")
 used = sum(p.stat().st_size for p in (root / room).iterdir())
 ms.TAKE_MAX_ROOM = used + 10
