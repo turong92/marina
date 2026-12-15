@@ -1817,9 +1817,16 @@ def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
             new["reply_to"] = mid
     # share_file 이 내준 첨부가 빠졌으면 붙인다(최대 10개) — 모델이 잊어도 방에 그림이 간다(2026-11-09)
     have = [str(x) for x in inp.get("files") or []] if isinstance(inp.get("files"), list) else []
-    add = [f for f in _take_share_pending(Path(str(s.get("stateDir") or "/nonexistent"))) if f not in have]
-    if add and len(have) < _REPLY_MAX_FILES:
-        new["files"] = have + add[:_REPLY_MAX_FILES - len(have)]
+    # 합계 한도까지만 — 10MB×5 를 다 붙이면 업로드가 60초에 끊기고 discord.js 재시도로 같은 글이 4번 올라갔다
+    # (media-gen 2026-12-15). 못 붙인 건 본문의 열어보기 주소로 본다.
+    used = sum(_fsize(f) for f in have)
+    for f in _take_share_pending(Path(str(s.get("stateDir") or "/nonexistent"))):
+        if f in have or len(have) >= _REPLY_MAX_FILES or used + _fsize(f) > _REPLY_AUTO_BYTES:
+            continue
+        have = have + [f]
+        used += _fsize(f)
+    if have != list(inp.get("files") or []):
+        new["files"] = have
     if new == inp:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
@@ -5742,6 +5749,14 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
 _SHARE_PENDING = "share-pending.json"
 _REPLY_MAX_FILES = 10
 _REPLY_MAX_BYTES = 25 * 1024 * 1024
+_REPLY_AUTO_BYTES = 20 * 1024 * 1024    # 훅이 자동으로 붙이는 첨부의 합계 한도(직접 넣은 것 포함)
+
+
+def _fsize(f: str) -> int:
+    try:
+        return os.path.getsize(f)
+    except OSError:
+        return 0
 
 
 def _remember_share(sd: Path, files: list) -> None:

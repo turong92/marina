@@ -73,6 +73,20 @@ ms._remember_share(sd, [png2])
 out = ms.hook_reply_to({"tool_name": "mcp__plugin_discord_discord__reply", "transcript_path": "/nonexistent",
                         "tool_input": {"chat_id": ch, "text": "x", "reply_to": "1", "files": many}})
 check(out is None, "이미 10개면 더 안 붙인다")
+# 큰 그림 여러 장을 다 붙이면 업로드가 60초를 넘겨 끊기고 discord.js 재시도로 같은 글이 4번 올라간다
+# (media-gen 2026-12-15: 10MB×5). 자동 첨부는 합계 한도까지만 — 나머지는 본문의 열어보기 주소로.
+big = [sd / f"big{i}.jpg" for i in range(3)]
+for b in big:
+    with open(b, "wb") as fh: fh.truncate(9 * 1024 * 1024)
+ms._remember_share(sd, big)
+out = ms.hook_reply_to({"tool_name": "mcp__plugin_discord_discord__reply", "transcript_path": "/nonexistent",
+                        "tool_input": {"chat_id": ch, "text": "x", "reply_to": "1"}})
+upd = (out or {}).get("hookSpecificOutput", {}).get("updatedInput") or {}
+check(upd.get("files") == [str(big[0]), str(big[1])], f"자동 첨부는 합계 {ms._REPLY_AUTO_BYTES} 바이트까지만: {upd}")
+ms._remember_share(sd, [big[2]])
+check(ms.hook_reply_to({"tool_name": "mcp__plugin_discord_discord__reply", "transcript_path": "/nonexistent",
+                        "tool_input": {"chat_id": ch, "text": "x", "reply_to": "1", "files": [str(big[0]), str(big[1])]}}) is None,
+      "직접 넣은 첨부로 한도가 찼으면 더 안 붙인다")
 
 # ── Discord 로 온 /compact ──
 check(ms.slash_command(tag("5002", "/compact")) == ("5002", "/compact"), "정확히 /compact")
