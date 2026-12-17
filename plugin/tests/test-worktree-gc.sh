@@ -255,6 +255,16 @@ subprocess.run(["git", "-C", str(src), "worktree", "lock", "--reason", "other-to
 seen.clear(); res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
 check(not seen and res[0]["removed"] is False and lv.worktree_lock(rw)["owner"] == "other-tool", f"다른 주인 잠금은 안 풀고 지우지도 않는다: {res}")
 subprocess.run(["git", "-C", str(src), "worktree", "unlock", str(rw)], check=True)
+# 마리나가 건 .workspace 심링크(판정에선 빠지는 마리나 자기 것)는 삭제 직전 치워야 force 없이 지워진다(2026-12-17 qwen-st-gemini-compare)
+ws_target = Path(tmp_ws := os.path.join(os.environ["MARINA_HOME"], "ws-shared")); ws_target.mkdir(parents=True, exist_ok=True)
+(rw / ".workspace").symlink_to(ws_target)
+def ws_remove(root, force=False, volumes="all"):
+    seen["ws"] = os.path.lexists(Path(root) / ".workspace")
+    return {"root": {"removed": True}}
+lc.remove_worktree = ws_remove
+seen.clear(); res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
+check(res[0]["removed"] is True and seen.get("ws") is False and ws_target.is_dir(),
+      f".workspace 심링크는 지우기 전에 치우고 링크 대상은 남긴다: {res} {seen}")
 
 if fails:
     print("FAIL test-worktree-gc"); [print("  -", f) for f in fails]; sys.exit(1)

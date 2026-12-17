@@ -541,6 +541,9 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
                     shutil.rmtree(target)
                 else:
                     target.unlink()
+            ws_link = root / ".workspace"          # 마리나가 건 공용 폴더 링크 — 판정에선 빠지지만 git 엔 untracked 라 remove 를 막는다
+            if ws_link.is_symlink():               # 링크만 끊는다(대상 폴더는 공용)
+                ws_link.unlink()
             key = os.path.realpath(root)
             if auto:
                 head = _git_ok(root, "rev-parse", "--verify", "-q", "HEAD")
