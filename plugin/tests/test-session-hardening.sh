@@ -177,4 +177,78 @@ check(mb._TOPIC_ACCOUNT.pattern == ms.TOPIC_ACCOUNT.pattern, "계정 접두 정�
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
+# ── 보관된 방에 말을 걸면 같은 경로에 작업 폴더를 되살려 띄운다(스펙 ② 되살리기) — cmd_start 가 모든 깨우기의 길목
+msess new proj feat/e --no-start >/dev/null 2>&1 || fail "new e"
+msess new proj feat/f --no-start >/dev/null 2>&1 || fail "new f"
+msess new proj feat/g --no-start >/dev/null 2>&1 || fail "new g"
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$SRC" "$FD" "$FAKE_OUT" <<'PY'
+import subprocess, sys, time, uuid
+from pathlib import Path
+src, fd, fake_out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+import marina_session as ms
+import marina_lifecycle
+fails = []
+def check(cond, msg):
+    if not cond: fails.append(msg)
+marina_lifecycle.stop_all = lambda root: {"stoppedAll": True}
+marina_lifecycle.cleanup_session = lambda root: {"removed": ""}
+marina_lifecycle.bootout_session_dashboard = lambda sid: None
+def git(*a, cwd=src):
+    return subprocess.run(["git", "-C", str(cwd), *a], capture_output=True, text=True).stdout.strip()
+def log():
+    return (fd / "log.jsonl").read_text()
+def archive(task, drop_branch=False, head=None, branch=None, sid=None):
+    """방을 만든 상태에서 커밋 하나 → 보관(레코드에 archived, 폴더 삭제)."""
+    s = ms.find_session(f"proj/{task}"); root = Path(s["root"])
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "work", cwd=root)
+    h, br = git("rev-parse", "HEAD", cwd=root), git("rev-parse", "--abbrev-ref", "HEAD", cwd=root)
+    ms.tmux_stop(s["tmux"])
+    marina_lifecycle.remove_worktree(root, force=True, keep_images=True)
+    if drop_branch:
+        git("branch", "-D", br)
+    items = ms.load_sessions()
+    for x in items:
+        if x["task"] == task:
+            x["archived"] = {"at": int(time.time()), "branch": branch if branch is not None else (None if drop_branch else br),
+                             "head": head or h, "backup": None}
+            if sid: x["sessionId"] = sid
+    ms.save_sessions(items)
+    return s, root, h, br
+
+# 1) 브랜치가 있으면 그 브랜치로 — 같은 경로·HEAD 일치·첫 지시·이어받기·보관 표시 해제
+sid = str(uuid.uuid4())
+s, root, h, br = archive("feat/e", sid=sid)
+check(not root.exists(), "보관: 폴더 없음")
+tp = ms.transcript_path(root, sid); tp.parent.mkdir(parents=True, exist_ok=True); tp.write_text("{}\n")
+ms.Discord(ms.read_token(ms.load_config()))._req("PATCH", f"/channels/{s['channelId']}", {"topic": ms.compose_topic("설명", archived=True)})
+started, failed = ms.cmd_start("proj/feat/e", first="되살려서 이어 해줘")
+check(started == ["proj/feat/e"] and not failed, f"되살려 띄움: {started} {failed}")
+check(root.is_dir() and git("rev-parse", "HEAD", cwd=root) == h, "같은 경로에 HEAD 그대로")
+rec = ms.find_session("proj/feat/e")
+check("archived" not in rec, "archived 제거")
+check(ms.Discord(ms.read_token(ms.load_config()))._req("GET", f"/channels/{s['channelId']}").get("topic") == "설명", "토픽 📦 빠짐")
+import json as _j
+check(any("되살리는 중" in str((_j.loads(l).get("b") or {}).get("content")) and _j.loads(l)["p"] == f"/channels/{s['channelId']}/messages"
+          for l in log().splitlines()), "채널에 되살리는 중 글")
+time.sleep(1)
+argvs = [p.read_bytes().replace(b"\0", b" ").decode() for p in fake_out.glob("*/argv")]
+check(any("되살려서 이어 해줘" in a and "--resume" in a for a in argvs), f"첫 지시 + --resume: {argvs[-1:]}")
+ms.tmux_stop(rec["tmux"])
+
+# 2) 브랜치가 지워졌으면 head sha 로 새 브랜치를 달아 복원
+s, root, h, br = archive("feat/f", drop_branch=True)
+started, failed = ms.cmd_start("proj/feat/f")
+check(started == ["proj/feat/f"] and root.is_dir() and git("rev-parse", "HEAD", cwd=root) == h, f"head 로 복원: {started} {failed}")
+check("archived" not in ms.find_session("proj/feat/f"), "복원 뒤 archived 제거")
+ms.tmux_stop(ms.find_session("proj/feat/f")["tmux"])
+
+# 3) 복원이 안 되면(브랜치·head 모두 없음) archived 그대로 — 실패로 알리고 방은 안 지운다
+s, root, h, br = archive("feat/g", drop_branch=True, head="0" * 40)
+started, failed = ms.cmd_start("proj/feat/g")
+check(not started and failed and not root.exists(), f"복원 실패는 실패로 보고: {started} {failed}")
+rec = ms.find_session("proj/feat/g")
+check(rec.get("archived") and f'"DELETE", "p": "/channels/{s["channelId"]}"' not in log(), "실패해도 보관 방은 그대로")
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+PY
 echo "PASS test-session-hardening"

@@ -6523,6 +6523,50 @@ def _promote_headless(s: dict[str, Any]) -> None:
         save_sessions(items)
 
 
+def _git_ok(repo: Path, *args: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=30).returncode == 0
+
+
+def restore_archived_worktree(s: dict[str, Any]) -> None:
+    """보관된 방(자동 GC 가 폴더만 지움)의 작업 폴더를 **같은 경로**에 되살린다 — 대화 기록 폴더 키가 같아야 이어진다.
+    브랜치 → backup 브랜치 → head sha(방 이름으로 새 브랜치) 순. 설치(pnpm install 등)는 안 한다(에이전트가 필요할 때).
+    성공하면 채널에 한 줄·📦 해제·레코드의 archived 제거. 실패는 SessionError(archived 는 그대로 — 방은 안 지운다)."""
+    arch = s.get("archived") or {}
+    root, repo = Path(str(s["root"])), project_root(str(s.get("project") or ""))
+    if os.path.lexists(root):
+        raise SessionError(f"되살릴 경로에 이미 다른 것이 있어: {root}")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    ref = next((r for r in (arch.get("branch"), arch.get("backup")) if r and _git_ok(repo, "rev-parse", "--verify", "-q", f"refs/heads/{r}")), None)
+    if ref:
+        cmd = ["worktree", "add", str(root), str(ref)]
+    elif arch.get("head") and _git_ok(repo, "rev-parse", "--verify", "-q", f"{arch['head']}^{{commit}}"):
+        name = str(s.get("task") or "restore")
+        if _git_ok(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}"):
+            name = f"backup/restore-{name}"
+        cmd = ["worktree", "add", "-b", name, str(root), str(arch["head"])]
+    else:
+        raise SessionError("브랜치도 head 커밋도 없어 작업 폴더를 못 되살려 — 보관 상태로 둠")
+    r = subprocess.run(["git", "-C", str(repo), *cmd], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise SessionError(f"git worktree add 실패: {(r.stderr or r.stdout).strip()}")
+    if s.get("channelId"):
+        try:
+            dc = Discord(read_token(load_config()))
+            try:
+                dc.send_message(str(s["channelId"]), "📦 작업 폴더 되살리는 중 — 설치가 필요하면 시간이 걸릴 수 있어")
+            except Exception:
+                pass
+            set_archived_topic(dc, str(s["channelId"]), False)
+        except Exception as exc:
+            print(f"marina session: 보관 해제 표시 실패: {exc}", file=sys.stderr)
+    s.pop("archived", None)
+    items = load_sessions()
+    for x in items:
+        if x.get("project") == s.get("project") and x.get("task") == s.get("task"):
+            x.pop("archived", None)
+    save_sessions(items)
+
+
 def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[str], list[str]]:
     targets = load_sessions() if all_ else [find_session(ref)]
     started: list[str] = []
@@ -6539,6 +6583,12 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
         if tmux_alive(name):
             continue
         root = Path(str(s.get("root") or ""))
+        if s.get("archived") and s.get("root") and not root.is_dir():
+            try:
+                restore_archived_worktree(s)
+            except (SessionError, OSError, subprocess.SubprocessError) as exc:
+                failed.append(f"{label}: 보관된 방 — {exc}")
+                continue
         if not s.get("root") or not root.is_dir():
             failed.append(f"{label}: {'폴더' if chat else '워크트리'}가 없어 건너뜀")
             continue
