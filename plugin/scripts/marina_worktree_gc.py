@@ -27,6 +27,7 @@ CLI 는 판정·가드까지만, 수동 삭제는 대시보드 "유휴 정리"�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from datetime import datetime, timezone
 import os
@@ -46,7 +47,7 @@ GC_DAYS_DEFAULT = int(_env("GC_DAYS", "7"))      # 2026-09-17 형: "7일 사용 
 SLEEPING_ROOM_DAYS = 14      # 형(2026-12-17): 잠든 방(Discord 방 잠금만 남고 꺼진 것)은 최소 14일은 둔다 — 일반 기본 7일은 그대로
 STRAY_DAYS = 14              # 형(2026-12-17): 마리나 밖 작업 폴더(프로젝트 레포의 git worktree 인데 .claude/worktrees/ 밖)는 마지막 커밋 14일 초과여야 지운다
 SESSION_LOCK_OWNER = "marina-session"
-ARCHIVE_FILE = MARINA_HOME / "worktree-archive.json"   # 자동 삭제가 남기는 보관 표식 — 데몬(Discord)이 읽고 채널을 지우지 않고 보관한다
+ARCHIVE_DIR = MARINA_HOME / "worktree-archive"   # 자동 삭제가 남기는 보관 표식(root 마다 파일 하나 — 읽고-고쳐-쓰기 경쟁이 없다). 데몬(Discord)이 읽고 채널을 지우지 않고 보관한다
 LIVE_AGENT_STATUSES = ("working", "blocked", "waiting")
 MTIME_TTL = 600.0          # 파일 mtime 스캔은 stat 수만 번 — 10분 캐시(폴링마다 돌지 않게)
 _mtime_cache: dict[str, tuple[float, int]] = {}
@@ -446,8 +447,8 @@ def _days_for(root: Path, days: int, agent_days: int | None) -> int:
 
 def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: bool = False,
             refresh: bool = False, can_root=None, strict: bool = False,
-            agent_days: int | None = None) -> list[dict[str, Any]]:
-    """유휴 워크트리 목록(가드 포함). apply=True 면 가드 (a)(b) 를 실제로 적용(백업 브랜치 생성).
+            agent_days: int | None = None, sleeping_ok: bool = True) -> list[dict[str, Any]]:
+    """유휴 워크트리 목록(가드 포함). sleeping_ok=False 면 잠든 방은 가드(백업 브랜치 생성)를 돌리지 않고 부적격으로 싣는다. apply=True 면 가드 (a)(b) 를 실제로 적용(백업 브랜치 생성).
     삭제는 여기서 하지 않는다."""
     from marina_liveness import live_agent_cwds
     from marina_worktrees import worktree_info
@@ -470,30 +471,35 @@ def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: boo
                  "projectId": info.get("projectId") or project_label(root),
                  "diskMb": info.get("diskMb"), "imageMb": info.get("imageMb"), "cacheMb": info.get("cacheMb"),
                  "aheadTotal": info.get("aheadTotal"), "lastTs": info.get("lastTs"), **verdict}
-        entry.update(guard_report(root, apply=apply, strict=strict))
+        if verdict.get("gcSleepingRoom") and not sleeping_ok:
+            entry.update({"eligible": False, "backups": [], "reasons": ["잠든 방 — 자동 정리만 지운다"]})
+        else:
+            entry.update(guard_report(root, apply=apply, strict=strict))
         entries.append(entry)
     return entries
 
 
-def _archive_roots() -> dict[str, Any]:
-    try:
-        roots = json.loads(ARCHIVE_FILE.read_text(encoding="utf-8")).get("roots")
-        return roots if isinstance(roots, dict) else {}
-    except Exception:
-        return {}
+def _archive_path(key: str) -> Path:
+    return ARCHIVE_DIR / (hashlib.sha1(key.encode()).hexdigest() + ".json")
 
 
 def _archive_update(key: str, entry: dict[str, Any] | None) -> None:
-    """보관 표식(ARCHIVE_FILE)에 key 항목을 쓰거나(entry) 지운다(None). 다른 항목은 보존, tmp+os.replace 원자적."""
-    roots = _archive_roots()
+    """key(realpath) 의 보관 표식 파일 하나를 쓰거나(entry) 지운다(None). 같은 폴더 tmp + os.replace 원자적."""
+    path = _archive_path(key)
     if entry is None:
-        roots.pop(key, None)
-    else:
-        roots[key] = entry
-    ARCHIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ARCHIVE_FILE.with_name(f".{ARCHIVE_FILE.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"roots": roots}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, ARCHIVE_FILE)
+        path.unlink(missing_ok=True)
+        return
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"root": key, **entry}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _in_use(root: Path) -> bool:
+    """지금 이 폴더를 에이전트·tmux 창이 쓰는가(새로 확인). tmux 를 못 읽으면(모름) 쓰는 중으로 본다."""
+    from marina_liveness import live_agent_cwds, root_has_live_agent, tmux_pane_cwds
+    panes = tmux_pane_cwds()
+    return panes is None or root_has_live_agent(root.resolve(), live_agent_cwds(True)) or root_has_live_agent(root.resolve(), panes)
 
 
 def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", strict: bool = False,
@@ -501,12 +507,13 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
     """대시보드 일괄 삭제 — 고른 root 마다 **지금** 다시 유휴인지 보고, 가드를 적용한 뒤 지운다.
     하나가 실패해도 나머지는 계속. 결과에 회수 용량(reclaim)을 싣는다.
     auto=True(데몬 자동 정리)면 ① 잠든 방의 방 잠금을 삭제 직전에 풀고 ② 지우기 직전에 보관 표식(ARCHIVE_FILE)을 남겨
-    데몬이 방 채널을 지우지 않고 보관하게 한다(삭제가 실패하면 표식을 거둔다). 수동 삭제는 표식이 없어 채널까지 지워진다."""
+    데몬이 방 채널을 지우지 않고 보관하게 한다(삭제가 실패하면 그 표식 파일만 거둔다). 수동 삭제는 표식이 없어 채널까지 지워지므로
+    잠든 방은 손대기 전에 건너뛴다. 자동 삭제도 잠든 방은 지우기 직전 한 번 더 쓰는 중인지 본다."""
     from marina_lifecycle import remove_worktree
     from marina_liveness import unlock_worktree
     results: list[dict[str, Any]] = []
     plan = {e["root"]: e for e in gc_plan(days, roots=roots, apply=True, refresh=True, strict=strict,
-                                          agent_days=agent_days)}
+                                          agent_days=agent_days, sleeping_ok=auto)}
     for root in roots:
         entry = plan.get(str(root))
         item: dict[str, Any] = {"root": str(root), "id": session_id(root), "removed": False, "freedMb": 0}
@@ -517,6 +524,10 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
         item["backups"] = entry.get("backups", [])
         if not entry.get("eligible"):
             item["reason"] = "; ".join(entry.get("reasons") or ["삭제 부적격"])
+            results.append(item)
+            continue
+        if auto and entry.get("gcSleepingRoom") and _in_use(root):
+            item["reason"] = "판정 뒤 방이 깨어났다(에이전트·tmux 창) — 건너뜀"
             results.append(item)
             continue
         try:
@@ -584,6 +595,27 @@ def _stray_listed(repo: Path) -> list[dict[str, Any]]:
     return out
 
 
+def _stray_check(path: Path, panes: set[Path], live: set[Path], days: int, now: float) -> tuple[str | None, str, float]:
+    """(막는 이유 또는 None, HEAD sha, 쉰 일수). 계획과 삭제 직전에 같은 검사를 돈다."""
+    from marina_liveness import root_has_live_agent, worktree_lock
+    if worktree_lock(path):
+        return "잠김", "", 0.0
+    if root_has_live_agent(path, panes) or root_has_live_agent(path, live):
+        return "쓰는 중(tmux·에이전트)", "", 0.0
+    if _git(path, "status", "--porcelain")[0] != 0:
+        return "git status 실패", "", 0.0
+    if any(_own_changes(path)):
+        return "미커밋·untracked", "", 0.0
+    if nested_repos(path) or unrecoverable_ignored(path):
+        return "중첩 레포·다시 못 만드는 ignored", "", 0.0
+    head = _git_ok(path, "rev-parse", "--verify", "-q", "HEAD")
+    ts = _git_ok(path, "log", "-1", "--format=%ct")
+    if not head or not ts.isdigit():
+        return "HEAD 를 못 읽음", "", 0.0
+    idle = round((now - int(ts)) / 86400, 1)
+    return (None if idle > days else "최근 커밋"), head, idle
+
+
 def stray_plan(days: int = STRAY_DAYS, now: float | None = None) -> list[dict[str, Any]]:
     """지울 수 있는 마리나 밖 작업 폴더 목록(적격한 것만, 쓰기 0). tmux 를 못 읽으면(모름) 아무것도 안 낸다."""
     from marina_liveness import live_agent_cwds, root_has_live_agent, tmux_pane_cwds
@@ -598,6 +630,7 @@ def stray_plan(days: int = STRAY_DAYS, now: float | None = None) -> list[dict[st
         return []
     live = live_agent_cwds(True)
     out: list[dict[str, Any]] = []
+    seen: set[Path] = set()
     for project in load_projects():
         repo = project["root"]
         try:
@@ -613,30 +646,37 @@ def stray_plan(days: int = STRAY_DAYS, now: float | None = None) -> list[dict[st
                 path = path.resolve()
                 if path == main or path in known or is_source_checkout(path):
                     continue
-                if root_has_live_agent(path, panes) or root_has_live_agent(path, live):
-                    continue
-                if any(_own_changes(path)) or nested_repos(path) or unrecoverable_ignored(path):
-                    continue
-                head = _git_ok(path, "rev-parse", "--verify", "-q", "HEAD")
-                ts = _git_ok(path, "log", "-1", "--format=%ct")
-                if not head or not ts.isdigit() or (now - int(ts)) / 86400 <= days:
+                if path in seen:
+                    continue                                   # 같은 레포를 가리키는 프로젝트가 둘이어도 한 번만
+                seen.add(path)
+                reason, head, idle = _stray_check(path, panes, live, days, now)
+                if reason:
                     continue
                 out.append({"kind": "stray", "root": str(path), "id": path.name, "repo": str(main), "head": head,
-                            "projectId": project["id"], "gcIdleDays": round((now - int(ts)) / 86400, 1), "eligible": True})
+                            "projectId": project["id"], "gcIdleDays": idle, "eligible": True})
             except Exception:
                 continue
     return out
 
 
-def stray_remove(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def stray_remove(entries: list[dict[str, Any]], days: int = STRAY_DAYS, now: float | None = None) -> list[dict[str, Any]]:
     """원본 레포에 backup/stray-<폴더>-<날짜> 를 HEAD 에 달고(무조건) `git worktree remove`(--force 없음)로 지운다.
-    브랜치는 지우지 않는다. 하나가 실패해도 나머지는 계속."""
+    브랜치는 지우지 않는다. 항목마다 지우기 직전에 다시 검사하고(계획 뒤 상태가 바뀔 수 있다) backup 은 그 순간의 HEAD 에 단다.
+    하나가 실패해도 나머지는 계속."""
+    from marina_liveness import live_agent_cwds, tmux_pane_cwds
+    now = time.time() if now is None else now
     results: list[dict[str, Any]] = []
     for e in entries:
         path, repo = Path(e["root"]), Path(e["repo"])
         item: dict[str, Any] = {"kind": "stray", "root": str(path), "id": e.get("id"), "removed": False, "freedMb": 0, "backups": []}
         try:
-            backup = _preserve_into(repo, path, e["head"], backup_branch_name(path.name, kind="stray"), True)
+            panes = tmux_pane_cwds()
+            reason, head, _ = _stray_check(path, panes if panes is not None else {path}, live_agent_cwds(True), days, now) if path.is_dir() else ("폴더 없음", "", 0.0)
+            if reason:
+                item["reason"] = f"계획 뒤 상태가 바뀌어 건너뜀: {reason}"
+                results.append(item)
+                continue
+            backup = _preserve_into(repo, path, head, backup_branch_name(path.name, kind="stray"), True)
             item["backups"] = [backup]
             if backup.get("error"):
                 item["reason"] = f"백업 실패: {backup['error']}"
@@ -796,7 +836,7 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
                 dgc._append_log(f"{stamp} worktree  artifacts FAILED {exc}")
         eligible = [e for e in plan_fn(days, apply=False, refresh=True, strict=True, agent_days=agent_days) if e.get("eligible")]
         try:
-            eligible += stray_plan()                    # 마리나 밖 작업 폴더도 같은 예고·상한·기록에 묶는다
+            eligible += stray_plan(now=now)                    # 마리나 밖 작업 폴더도 같은 예고·상한·기록에 묶는다
         except Exception as exc:
             dgc._append_log(f"{datetime.now().astimezone().isoformat(timespec='seconds')} worktree  stray plan FAILED {exc}")
         eligible.sort(key=lambda e: -(e.get("gcIdleDays") or 0))       # 오래 쉰 것부터
@@ -816,7 +856,7 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
         regular = [e for e in picked if e.get("kind") != "stray"]
         results = remove_fn([Path(e["root"]) for e in regular], days, volumes="cache", strict=True,
                             agent_days=agent_days, auto=True) if regular else []
-        results = list(results) + stray_remove([e for e in picked if e.get("kind") == "stray"])
+        results = list(results) + stray_remove([e for e in picked if e.get("kind") == "stray"], now=now)
         removed = [r for r in results if r.get("removed")]
         freed = sum(int(r.get("freedMb") or 0) for r in removed)
         backups = [b for r in removed for b in (r.get("backups") or [])]

@@ -392,6 +392,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 import marina_docker_gc as dgc
 import marina_worktree_gc as wg
@@ -413,7 +414,7 @@ assert e["kind"] == "stray" and Path(e["root"]) == wts / "old-clean" and Path(e[
 
 # 첫 실행은 예고만 — 아무것도 안 지우고 wouldRemove 에 kind 를 싣는다
 dgc.set_policy("worktree_auto_days", 7)
-r = wg.auto_tick(3900, now=NOW - 25 * 3600, primary=True, plan_fn=lambda *a, **k: [], remove_fn=lambda *a, **k: [])
+r = wg.auto_tick(3900, now=time.time() - 25 * 3600, primary=True, plan_fn=lambda *a, **k: [], remove_fn=lambda *a, **k: [])
 assert r == "armed:1", r
 armed = json.loads(wg.AUTO_STATE_FILE.read_text())
 assert [(w["id"], w.get("kind")) for w in armed["wouldRemove"]] == [("old-clean", "stray")], armed
@@ -421,7 +422,7 @@ assert (wts / "old-clean").is_dir() and "old-clean" in plist()
 
 # 다음 주기: 지운다 — 원본에 backup/stray-* 가 그 HEAD 를 가리키고, 작업 폴더·git 등록이 사라지고, 브랜치는 그대로
 head = subprocess.run(["git", "-C", str(wts / "old-clean"), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-r = wg.auto_tick(3900, now=NOW, primary=True, plan_fn=lambda *a, **k: [], remove_fn=lambda *a, **k: [])
+r = wg.auto_tick(3900, now=time.time(), primary=True, plan_fn=lambda *a, **k: [], remove_fn=lambda *a, **k: [])
 assert r == "ran:1", r
 assert not (wts / "old-clean").exists() and "old-clean" not in plist()
 backs = gitout("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/backup/").splitlines()
@@ -429,12 +430,31 @@ assert len(backs) == 1 and backs[0].startswith("backup/stray-old-clean-") and ba
 assert gitout("rev-parse", "--verify", "-q", "refs/heads/br-old-clean") == head, "브랜치는 지우지 않는다"
 st = json.loads(wg.AUTO_STATE_FILE.read_text())
 assert [(i["id"], i["kind"], i["removed"]) for i in st["items"]] == [("old-clean", "stray", True)], st
-assert not wg.ARCHIVE_FILE.exists(), "마리나 방이 아니라 보관 표식을 안 쓴다"
+assert not wg.ARCHIVE_DIR.exists() or not list(wg.ARCHIVE_DIR.iterdir()), "마리나 방이 아니라 보관 표식을 안 쓴다"
 # 남긴 것들은 그대로
 left = plist()
 for n in ["dirty", "recent", "locked", "inside", "proj"] + (["tmuxed"] if have_tmux else []):
     assert n in left, (n, left)
 assert (wts / "dirty" / "notes.txt").exists()
+
+# I4: 계획 뒤 상태가 바뀌면 지우지 않고(미커밋·잠금), 새 커밋이 생기면 backup 은 그 순간의 HEAD 에 단다
+for n in ["late-dirty", "late-commit"]:
+    subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "-b", "br-" + n, str(wts / n), "main"], check=True,
+                   env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00"})
+plan2 = {e["id"]: e for e in wg.stray_plan()}
+assert set(plan2) >= {"late-dirty", "late-commit"}, plan2
+(wts / "late-dirty" / "n.txt").write_text("x")                                      # 계획 뒤 미커밋
+(wts / "late-commit" / "c.txt").write_text("c")
+env_old = {**os.environ, "GIT_AUTHOR_DATE": "2026-01-02T00:00:00", "GIT_COMMITTER_DATE": "2026-01-02T00:00:00"}
+subprocess.run(["git", "-C", str(wts / "late-commit"), "add", "c.txt"], check=True)
+subprocess.run(["git", "-C", str(wts / "late-commit"), "commit", "-qm", "late"], check=True, env=env_old)   # 계획 뒤 새 커밋(여전히 오래됨)
+new_head = subprocess.run(["git", "-C", str(wts / "late-commit"), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+assert new_head != plan2["late-commit"]["head"]
+res = {r["id"]: r for r in wg.stray_remove([plan2["late-dirty"], plan2["late-commit"]])}
+assert res["late-dirty"]["removed"] is False and (wts / "late-dirty" / "n.txt").exists(), res["late-dirty"]
+assert res["late-commit"]["removed"] is True, res["late-commit"]
+bk = gitout("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/backup/stray-late-commit*")
+assert bk.endswith(" " + new_head), (bk, new_head)
 print("ok stray")
 PY
 echo "PASS test-worktree-gc-auto"

@@ -203,8 +203,10 @@ import json
 import marina_lifecycle as lc
 import marina_liveness as lv
 os.environ["MARINA_TMUX_SOCKET"] = f"marina-gc-test-none-{os.getpid()}"     # 실 tmux 서버와 섞이지 않게(서버 없음)
-marker = gc.ARCHIVE_FILE
-check(marker == Path(os.environ["MARINA_HOME"]) / "worktree-archive.json", f"표식 파일 경로: {marker}")
+import hashlib
+adir = gc.ARCHIVE_DIR
+check(adir == Path(os.environ["MARINA_HOME"]) / "worktree-archive", f"표식 폴더 경로: {adir}")
+mark_of = lambda r: adir / (hashlib.sha1(os.path.realpath(r).encode()).hexdigest() + ".json")
 seen = {}
 def fake_remove(root, force=False, volumes="all"):
     seen["locked"] = lv.worktree_lock(root)
@@ -215,29 +217,39 @@ rw = W("wt-idle")
 head_full = git(rw, "rev-parse", "HEAD")
 real_root = os.path.realpath(rw)
 lock_sleep = lambda: subprocess.run(["git", "-C", str(src), "worktree", "lock", "--reason", "marina-session proj/x", str(rw)], check=True)
-marker.parent.mkdir(parents=True, exist_ok=True)
-marker.write_text(json.dumps({"roots": {"/other/gone": {"branch": "x", "head": "a" * 40, "backup": None, "at": 1, "reason": "auto-gc"}}}))
+adir.mkdir(parents=True, exist_ok=True)
+other_mark = adir / "other.json"
+other_mark.write_text(json.dumps({"root": "/other/gone", "branch": "x", "head": "a" * 40, "backup": None, "at": 1, "reason": "auto-gc"}))
 lock_sleep()
 res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
 check(res[0]["removed"] is True and seen["locked"] is None and seen["force"] is False, f"잠든 방은 삭제 직전 잠금을 풀고 force 없이 지운다: {res} {seen}")
-data = json.loads(marker.read_text())
-ent = data["roots"].get(real_root)
-check(ent and ent["head"] == head_full and ent["branch"] is None and ent["reason"] == "auto-gc" and isinstance(ent["at"], int) and "backup" in ent,
+ent = json.loads(mark_of(rw).read_text()) if mark_of(rw).exists() else None
+check(ent and ent["root"] == real_root and ent["head"] == head_full and ent["branch"] is None and ent["reason"] == "auto-gc" and isinstance(ent["at"], int) and "backup" in ent,
       f"표식 항목: {ent}")
-check("/other/gone" in data["roots"], "기존 다른 표식 항목은 보존")
+check(other_mark.exists(), "기존 다른 표식 파일은 보존")
 # 삭제가 실패하면 표식 항목을 지운다
-data["roots"].pop(real_root); marker.write_text(json.dumps(data))
+mark_of(rw).unlink()
 lc.remove_worktree = lambda root, force=False, volumes="all": {"root": {"error": "boom"}}
 lock_sleep() if lv.worktree_lock(rw) is None else None
 res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
-check(res[0]["removed"] is False and real_root not in json.loads(marker.read_text())["roots"], f"실패하면 표식 없음: {res}")
-# 수동(auto=False)은 표식 없음 + 다른 주인 잠금은 안 푼다
-marker.write_text(json.dumps({"roots": {}}))
+check(res[0]["removed"] is False and not mark_of(rw).exists() and other_mark.exists(), f"실패하면 그 표식만 거둔다: {res}")
+# M6: 수동(auto=False)은 잠든 방을 아무것도 손대기 전에 건너뛴다(표식·백업·삭제 없음)
 lc.remove_worktree = fake_remove
 if lv.worktree_lock(rw) is not None: subprocess.run(["git", "-C", str(src), "worktree", "unlock", str(rw)], check=True)
 lock_sleep()
-gc.gc_remove([rw], days=7, volumes="all", strict=False)
-check(json.loads(marker.read_text())["roots"] == {}, "수동 삭제는 표식을 안 쓴다")
+seen.clear(); res = gc.gc_remove([rw], days=7, volumes="all", strict=False)
+check(not seen and res[0]["removed"] is False and res[0]["backups"] == [] and not mark_of(rw).exists(), f"수동 삭제는 잠든 방을 건너뛴다: {res}")
+# I1: 판정 뒤(삭제 직전) 방이 깨어났다 — live_agent_cwds 를 두 번째 호출부터 그 폴더로 바꿔 흉내 → 표식·잠금 해제·삭제 없이 건너뛴다
+calls = []
+real_live = lv.live_agent_cwds
+def late_live(refresh=False):
+    calls.append(1)
+    return set() if len(calls) == 1 else {Path(real_root)}
+lv.live_agent_cwds = late_live
+seen.clear(); res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
+lv.live_agent_cwds = real_live
+check(len(calls) >= 2 and not seen and res[0]["removed"] is False and not mark_of(rw).exists() and lv.worktree_lock(rw) is not None,
+      f"판정 뒤 깨어난 잠든 방은 잠금·표식·삭제를 건드리지 않는다: {res} {seen}")
 subprocess.run(["git", "-C", str(src), "worktree", "unlock", str(rw)], check=True)
 subprocess.run(["git", "-C", str(src), "worktree", "lock", "--reason", "other-tool build 1", str(rw)], check=True)
 seen.clear(); res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
