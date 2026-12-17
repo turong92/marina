@@ -94,8 +94,11 @@ class Client:
         if query:
             url += "?" + urllib.parse.urlencode(query)
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(url, data=data, method=method, headers={
-            "X-API-Key": self._key, "Content-Type": "application/json", "Accept": "application/json"})
+        try:
+            req = urllib.request.Request(url, data=data, method=method, headers={
+                "X-API-Key": self._key, "Content-Type": "application/json", "Accept": "application/json"})
+        except ValueError as e:                          # baseUrl 이 비었거나 스킴이 없다
+            raise PlaneError(self._scrub("%s %s → 주소가 잘못됨: %s" % (method, path, e)))
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 raw = r.read()

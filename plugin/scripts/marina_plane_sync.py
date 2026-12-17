@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 import marina_plane as mp
 
@@ -37,20 +38,25 @@ def _needs_owner(sd: Path) -> bool:
     return any(not f.with_suffix(".answer").exists() for f in sd.glob("perm-*.json"))
 
 
-def room_state(rec: dict, merged: bool) -> str:
-    """6.3 표 — done > needsOwner > working > review > todo. cancelled(방이 사라짐)는 호출 쪽이 정한다."""
+TURN_STALE = 600.0       # turn-at 이 이보다 오래됐으면 진행 중으로 안 본다(Esc·오류로 끝난 턴은 Stop 훅이 안 온다 — #상태와 같은 10분)
+
+
+def room_state(rec: dict, merged: bool, now: Optional[float] = None) -> str:
+    """6.3 표 — done > needsOwner > working > review > todo. cancelled(방이 사라짐)는 호출 쪽이 정한다.
+    tmux 가 꺼진 방은 working·needsOwner 를 내지 않고(#상태처럼 살아 있을 때만), working 은 turn-at 이 10분 안일 때만."""
     if merged:
         return "done"
     raw = rec.get("stateDir")
     if not raw:
         return "todo"
     sd = Path(str(raw))
-    if _needs_owner(sd):
-        return "needsOwner"
     turn, stopped = _num(sd, "turn-at"), _num(sd, "stopped-at")
-    if turn > stopped:
-        return "working"
-    return "review" if stopped > 0 else "todo"
+    if _tmux_alive(rec):
+        if _needs_owner(sd):
+            return "needsOwner"
+        if turn > stopped and (time.time() if now is None else now) - turn < TURN_STALE:
+            return "working"
+    return "review" if max(turn, stopped) > 0 else "todo"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -72,11 +78,24 @@ def _tip(rec: dict, repo: Path) -> str:
     return ""
 
 
+def _own_commits(rec: dict, repo: Path) -> bool:
+    """이 방이 직접 커밋한 적이 있나 — reflog 에 'commit' 동작이 있을 때만 참. 쉬는 방이 origin/main 에 자동 rebase 되면
+    tip 이 main tip 과 같아지므로 tip 만으로는 합침을 못 가른다. 보관 방은 남은 브랜치(archived.branch)의 reflog 를 본다. 못 알면 거짓."""
+    arch = rec.get("archived")
+    if isinstance(arch, dict) and arch.get("head"):
+        branch = str(arch.get("branch") or "")
+        out = _git(repo, "reflog", "show", "--format=%gs", "refs/heads/" + branch) if branch else ""
+    else:
+        root = rec.get("root")
+        out = _git(Path(str(root)), "reflog", "show", "--format=%gs", "HEAD") if root and Path(str(root)).is_dir() else ""
+    return any(l.startswith("commit") for l in out.splitlines())
+
+
 def is_merged(rec: dict, repo: Path) -> bool:
-    """방 끝 커밋이 기본 브랜치(origin/HEAD, 없으면 main)의 조상이고 그 커밋 시각이 방 createdAt 이후면 참.
-    createdAt 이후 조건이 '만들고 아직 커밋 없는 방(main 과 같은 tip)'을 합친 것으로 보지 않게 한다."""
+    """방이 직접 커밋했고, 방 끝 커밋이 기본 브랜치(origin/HEAD, 없으면 main)의 조상이며 그 커밋 시각이 방 createdAt 이후면 참.
+    커밋 시각 조건은 오래된 브랜치를, 직접 커밋 조건은 main 과 같은 tip 이 된 무커밋 방(자동 rebase)을 합친 것으로 보지 않게 한다."""
     tip = _tip(rec, repo)
-    if not tip:
+    if not tip or not _own_commits(rec, repo):
         return False
     base = _git(repo, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
     if not base or not _git(repo, "rev-parse", "--verify", "-q", base + "^{commit}"):
@@ -136,7 +155,8 @@ def external_id(rec: dict) -> str:
 
 # --- 등록·상태 밀기·형이 닫음(스펙 6.2·6.3·6.5) ---
 MAX_CALLS = 40            # 한 판의 Plane 호출 상한(한도 60/분의 여유분)
-POLL_EVERY = 300          # 형이 Plane 에서 닫았는지 프로젝트별로 읽는 간격(초)
+LINE_CALLS = 3            # room-events 한 줄이 쓰는 최대 호출(받는 방 댓글·보낸 방 댓글·연결)
+POLL_EVERY = 300         # 형이 Plane 에서 닫았는지 프로젝트별로 읽는 간격(초)
 STATE_NAMES = {"todo": "할 일", "working": "진행 중", "needsOwner": "형 필요", "review": "리뷰", "done": "끝", "cancelled": "취소"}
 _RENAMES = (("Todo", "unstarted", "할 일"), ("In Progress", "started", "진행 중"),
             ("Done", "completed", "끝"), ("Cancelled", "cancelled", "취소"))
@@ -149,8 +169,17 @@ def _log(msg: str) -> None:
     print("plane: " + msg, file=sys.stderr)
 
 
-def _fresh_state() -> dict:
-    return {"projects": {}, "links": {}, "eventsOffset": 0, "relations": []}
+def _fresh_state(home=None) -> dict:
+    """새 state. home 이 있으면 eventsOffset 을 지금 room-events.jsonl 끝으로 — 지난 줄이 한꺼번에 댓글로 쏟아지지 않게."""
+    off = 0
+    if home is not None:
+        try:
+            off = (Path(home) / "room-events.jsonl").stat().st_size
+        except OSError:
+            pass
+        if off:
+            _log("state.json 을 새로 만듦 — room-events 는 현재 끝(%d바이트)부터" % off)
+    return {"projects": {}, "links": {}, "eventsOffset": off, "relations": []}
 
 
 @contextlib.contextmanager
@@ -166,11 +195,11 @@ def _open_state(home, now):
             if not isinstance(st, dict):
                 raise ValueError("dict 아님")
         except FileNotFoundError:
-            st = _fresh_state()
+            st = _fresh_state(home)
         except (OSError, ValueError):
             shutil.copy2(str(path), str(d / ("state.json.broken-%d" % int(now))))
             _log("state.json 이 깨져 사본을 남기고 새로 시작")
-            st = _fresh_state()
+            st = _fresh_state(home)
         for k, v in _fresh_state().items():
             st.setdefault(k, v)
         try:
@@ -294,9 +323,14 @@ def _poll_owner_close(client, st, now) -> None:
                       if l["projectId"] == pr["id"] and not l.get("ownerDone") and l["pushed"] not in ("done", "cancelled")]
         if not open_links:
             continue
-        issues = {i["id"]: i for i in client.list_issues(pr["id"])}
-        if any(i.get("state") not in pr["groups"] for i in issues.values()):    # 형이 만든 새 상태 — 그룹을 다시 읽는다
-            pr["groups"] = {s["id"]: s.get("group") for s in client.states(pr["id"])}
+        try:
+            issues = {i["id"]: i for i in client.list_issues(pr["id"])}
+            if any(i.get("state") not in pr["groups"] for i in issues.values()):    # 형이 만든 새 상태 — 그룹을 다시 읽는다
+                pr["groups"] = {s["id"]: s.get("group") for s in client.states(pr["id"])}
+        except mp.PlaneError as e:                      # 403·404·비JSON — 이 프로젝트만 건너뛰고 다음 폴링에 다시
+            _log("프로젝트 %s 닫음 확인 건너뜀: %s" % (pr["id"], e))
+            pr["pollAt"] = now
+            continue
         for l in open_links:
             i = issues.get(l["issueId"])
             if i and pr["groups"].get(i.get("state")) in _CLOSED_GROUPS:
@@ -333,13 +367,13 @@ def _create(client, st, cfg, rec, state, now, memo, res):
     return link
 
 
-def _state_of(rec: dict):
+def _state_of(rec: dict, now: Optional[float] = None):
     """방 하나의 계산 상태. 보관 방은 합쳤을 때만 done — 아니면 None(그대로 둔다)."""
     repo = _repo_of(rec)
     merged = bool(repo) and is_merged(rec, repo)
     if rec.get("archived"):
         return "done" if merged else None
-    return room_state(rec, merged)
+    return room_state(rec, merged, now)
 
 
 def _pass(client, cfg, recs, st, now, res, retire) -> None:
@@ -351,7 +385,7 @@ def _pass(client, cfg, recs, st, now, res, retire) -> None:
         link = st["links"].get(ext)
         if link is None and not eligible(rec, cfg):
             continue
-        state = _state_of(rec)
+        state = _state_of(rec, now)
         if state is None:
             continue
         try:
@@ -461,6 +495,8 @@ def _consume_events(client, cfg, st, home, res) -> None:
         except ValueError:
             ev = None
         if isinstance(ev, dict) and ev.get("type") == "room-send":
+            if client.budget is not None and client.budget < LINE_CALLS:
+                break                                   # 줄 중간에서 한도가 끊기면 같은 댓글이 겹친다 — 줄은 통째로 다음 판에
             _event_to_plane(client, st, links, rel_rooms, ev, res)
         st["eventsOffset"] += len(raw) + 1
 
@@ -513,6 +549,8 @@ def sync_once(home, client, now, retire=None) -> dict:
         except mp.PlaneDown as e:
             res["down"] = True
             res["downWhy"] = str(e)         # 로그는 tick 이 꺼짐·되살아남 때만 남긴다
+        except Exception as e:              # 예상 밖 — 판 하나를 버리고 tick 이 백오프하게 res 에 담는다(데몬 스레드를 죽이지 않는다)
+            res["error"] = "%s: %s" % (type(e).__name__, str(e)[-200:])
     return res
 
 
@@ -538,12 +576,12 @@ def tick(home, now) -> str:
     if now < t["next"]:
         return "skipped"
     res = sync_once(home, mp.Client(str(cfg.get("baseUrl") or ""), str(cfg.get("workspace") or ""), key), now)
-    if res["down"]:
-        t["fails"] += 1
+    if res["down"] or res.get("error"):
+        t["fails"] = min(t["fails"] + 1, 16)            # 2**fails 가 터지지 않게 — 10분 상한은 fails 4 에서 이미 닿는다
         t["next"] = now + min(BACKOFF_MAX, 60.0 * (2 ** t["fails"]))
         if not t["down"]:
             t["down"] = True
-            _log("Plane 응답 없음: %s" % res.get("downWhy", ""))
+            _log("Plane 응답 없음: %s" % (res.get("downWhy") or res.get("error", "")))
         return "down"
     if t["down"]:
         _log("Plane 되살아남")
@@ -643,7 +681,7 @@ def main(argv) -> int:
             dry = "--dry-run" in argv[1:]
             res = sync_dry(home, client, time.time()) if dry else sync_once(home, client, time.time())
             print(("dry-run " if dry else "") + json.dumps(res, ensure_ascii=False))
-            return 1 if res["down"] else 0
+            return 1 if res["down"] or res.get("error") else 0
         else:
             rows, bad = status(home, client)
             for ref, state, shown, ok in rows:
