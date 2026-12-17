@@ -333,7 +333,7 @@ def _create(client, st, cfg, rec, state, now, memo, res):
     return link
 
 
-def _pass(client, cfg, recs, st, now, res) -> None:
+def _pass(client, cfg, recs, st, now, res, retire) -> None:
     _poll_owner_close(client, st, now)
     memo = {}
     by_ext = {external_id(r): r for r in recs}
@@ -356,14 +356,18 @@ def _pass(client, cfg, recs, st, now, res) -> None:
                 if link is None:
                     continue
                 st["links"][ext] = link
+            done = state == "done"
             if link.get("ownerDone"):
                 if _num(Path(str(rec.get("stateDir") or "/nonexistent")), "turn-at") <= link["ownerDone"]:
-                    continue
-                link["ownerDone"] = 0                  # 닫은 뒤 새 턴 — 다시 연다
-            if state != link["pushed"]:
+                    done = True                        # 형이 닫음 — 상태는 밀지 않고 폴더 내리기만 본다
+                else:
+                    link["ownerDone"] = 0              # 닫은 뒤 새 턴 — 다시 연다
+            if not link.get("ownerDone") and state != link["pushed"]:
                 pr = next((p for p in st["projects"].values() if p["id"] == link["projectId"]), None)
                 if pr:
                     _push(client, link, pr, state, res)
+            if done and not link.get("retired") and not rec.get("archived"):
+                _retire(rec, link, retire, res)
         except mp.PlaneError as e:
             res["skipped"] += 1
             _log("%s 건너뜀: %s" % (ext, e))
@@ -379,10 +383,117 @@ def _pass(client, cfg, recs, st, now, res) -> None:
             _log("%s 취소 건너뜀: %s" % (ext, e))
 
 
+def _tmux_alive(rec: dict) -> bool:
+    """방 tmux 세션이 살아 있나. 모르면(tmux 실행 실패) 살아 있다고 본다 — 폴더를 안 지우는 쪽."""
+    name = rec.get("tmux")
+    if not name:
+        return False
+    try:
+        return subprocess.run(["tmux", "has-session", "-t", "=" + str(name)], capture_output=True, timeout=5).returncode != 1
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def _retire(rec, link, retire, res) -> None:
+    """끝난 방이 꺼져 있고 폴더가 있으면 한 번만 폴더를 내린다. 결과가 removed False 여도 다시 안 부른다(가드는 retire 쪽 몫)."""
+    root = rec.get("root")
+    if not root or not Path(str(root)).is_dir() or _tmux_alive(rec):
+        return
+    link["retired"] = True
+    try:
+        if retire is None:
+            from marina_worktree_gc import retire_room as retire
+        out = retire(Path(str(root)))
+    except Exception as e:                             # retire 실패가 동기화를 멈추면 안 된다
+        _log("폴더 내리기 실패 %s: %s" % (root, str(e)[-200:]))
+        return
+    if isinstance(out, dict) and out.get("removed"):
+        res["retired"] += 1
+
+
+def comment_html(prefix: str, body: str) -> str:
+    return "<p>%s: %s</p>" % (html.escape(prefix), html.escape(body))
+
+
+def _link_by_ref(st) -> dict:
+    """방 ref(project/task) → link. 같은 ref 를 다시 만든 방이면 가장 늦게 만든 것."""
+    out = {}
+    for ext, link in st["links"].items():
+        cur = out.get(link["ref"])
+        if cur is None or ext.rpartition("@")[2] > cur[0].rpartition("@")[2]:
+            out[link["ref"]] = (ext, link)
+    return {ref: v[1] for ref, v in out.items()}
+
+
+def _tag(st, link) -> str:
+    """'MAR-3' 꼴 일감 번호. 프로젝트를 못 찾으면 번호만."""
+    ident = next((k for k, p in st["projects"].items() if p["id"] == link["projectId"]), "")
+    return ("%s-%s" % (ident, link["seq"]) if ident else str(link["seq"])) if link.get("seq") else ""
+
+
+def _consume_events(client, cfg, st, home, res) -> None:
+    """room-events.jsonl 을 eventsOffset 부터 한 줄씩 — 받는 방에 📨, 보낸 방에 📤 댓글, relationRooms 쌍이면 연결 한 번.
+    한 줄을 다 처리한 뒤에 오프셋을 옮긴다(PlaneDown 이면 그 줄부터 다시). 파일이 오프셋보다 짧으면 0부터."""
+    path = Path(home) / "room-events.jsonl"
+    try:
+        size = path.stat().st_size
+        if st["eventsOffset"] > size:
+            st["eventsOffset"] = 0
+        with open(str(path), "rb") as f:
+            f.seek(st["eventsOffset"])
+            data = f.read()
+    except OSError:
+        return
+    links = _link_by_ref(st)
+    rel_rooms = set(cfg.get("relationRooms") or [])
+    pos = 0
+    while True:
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break                                       # 아직 덜 쓴 마지막 줄
+        raw, pos = data[pos:nl], nl + 1
+        try:
+            ev = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            ev = None
+        if isinstance(ev, dict) and ev.get("type") == "room-send":
+            _event_to_plane(client, st, links, rel_rooms, ev, res)
+        st["eventsOffset"] += len(raw) + 1
+
+
+def _event_to_plane(client, st, links, rel_rooms, ev, res) -> None:
+    frm, to, body = str(ev.get("from") or ""), str(ev.get("to") or ""), str(ev.get("body") or "")
+    lf, lt = links.get(frm), links.get(to)
+    for link, prefix in ((lt, "📨 %s%s → 이 방" % (frm, _paren(st, lf))), (lf, "📤 → %s%s" % (to, _paren(st, lt)))):
+        if link is None:
+            continue
+        try:
+            client.add_comment(link["projectId"], link["issueId"], comment_html(prefix, body))
+            res["comments"] += 1
+        except mp.PlaneError as e:
+            res["skipped"] += 1
+            _log("댓글 건너뜀 %s: %s" % (link["ref"], e))
+    if lf and lt and (frm in rel_rooms or to in rel_rooms):
+        key = "|".join(sorted((frm, to)))
+        if key not in st["relations"]:
+            try:
+                client.add_relation(lf["projectId"], lf["issueId"], [lt["issueId"]])
+                st["relations"].append(key)
+                res["relations"] += 1
+            except mp.PlaneError as e:
+                res["skipped"] += 1
+                _log("연결 건너뜀 %s: %s" % (key, e))
+
+
+def _paren(st, link) -> str:
+    t = _tag(st, link) if link else ""
+    return "(%s)" % t if t else ""
+
+
 def sync_once(home, client, now, retire=None) -> dict:
     """한 판 — 형이 닫은 일감 읽기 → 방마다 등록·상태 밀기 → 사라진 방 취소. 호출은 MAX_CALLS 번까지.
     PlaneDown 은 그 판을 멈추고(down=True), 한도가 닿으면 남은 방은 다음 판에 한다. 예외는 밖으로 안 나간다.
-    retire(T6)·comments·relations(T5)는 아직 안 쓴다."""
+    retire(root)->dict 는 끝난 잠든 방의 폴더 내리기(기본 marina_worktree_gc.retire_room)."""
     res = {"created": 0, "updated": 0, "comments": 0, "relations": 0, "retired": 0, "skipped": 0, "down": False}
     cfg = mp.load_config(home)
     recs = _read_sessions(home) if cfg else None
@@ -391,7 +502,8 @@ def sync_once(home, client, now, retire=None) -> dict:
     client.budget = MAX_CALLS
     with _open_state(home, now) as st:
         try:
-            _pass(client, cfg, recs, st, now, res)
+            _pass(client, cfg, recs, st, now, res, retire)
+            _consume_events(client, cfg, st, home, res)
         except mp.BudgetExhausted:
             pass
         except mp.PlaneDown as e:
