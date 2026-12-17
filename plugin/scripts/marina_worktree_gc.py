@@ -9,7 +9,7 @@
 **유휴 판정** (셋 다 만족해야 유휴):
   ① 붙은 에이전트 세션 0 — 작업중/대기/차단 상태이거나 살아있는 PTY(reachable)가 있는 세션이 없다.
   ② cwd 프로세스 0 — 기존 liveness 규칙 재사용(`ps comm` → lsof cwd → root, argv 파싱 금지).
-  ③ 마지막 커밋 **과** 파일 mtime **모두** K일(기본 14) 초과. mtime 은 git 이 아는 파일(tracked +
+  ③ 마지막 커밋 **과** 파일 mtime **모두** K일(기본 7) 초과. mtime 은 git 이 아는 파일(tracked +
      non-ignored untracked)만 본다 — node_modules·빌드 산출물의 churn 은 사람의 활동이 아니다.
 
 **안전 가드** (삭제 전):
@@ -19,7 +19,10 @@
   (c) 서브레포 밖의 진짜 untracked/미커밋 파일이 있으면 삭제 대상에서 빼고 사유를 남긴다.
       (서브레포 안의 미커밋도 같은 이유로 뺀다 — remove 는 서브레포를 --force 로 지운다.)
 
-자동 삭제는 없다. CLI 는 판정·가드까지만, 삭제는 대시보드 "유휴 정리"에서 골라서 한 번에.
+**잠든 방**: 잠금 주인이 방(Discord 세션)이고 방이 꺼져 있으면(에이전트 프로세스·그 폴더의 tmux 창 없음) 잠금을 활동으로
+안 치고 기한만 SLEEPING_ROOM_DAYS(14)로 늘린다. 자동 삭제(auto_tick → gc_remove(auto=True))는 이 잠금을 풀고 지우며
+삭제 직전 보관 표식(ARCHIVE_FILE)을 남겨 데몬이 방 채널을 지우지 않고 보관하게 한다.
+CLI 는 판정·가드까지만, 수동 삭제는 대시보드 "유휴 정리"에서 골라서 한 번에(표식 없음 = 채널까지 정리).
 """
 from __future__ import annotations
 
@@ -40,6 +43,9 @@ from marina_registry import discover_all_roots, is_source_checkout, project_labe
 from marina_paths import read_meta, session_id
 
 GC_DAYS_DEFAULT = int(_env("GC_DAYS", "7"))      # 2026-09-17 형: "7일 사용 안 한 거 자동 gc" (배지·CLI·자동 정리가 같은 기준)
+SLEEPING_ROOM_DAYS = 14      # 형(2026-12-17): 잠든 방(Discord 방 잠금만 남고 꺼진 것)은 최소 14일은 둔다 — 일반 기본 7일은 그대로
+SESSION_LOCK_OWNER = "marina-session"
+ARCHIVE_FILE = MARINA_HOME / "worktree-archive.json"   # 자동 삭제가 남기는 보관 표식 — 데몬(Discord)이 읽고 채널을 지우지 않고 보관한다
 LIVE_AGENT_STATUSES = ("working", "blocked", "waiting")
 MTIME_TTL = 600.0          # 파일 mtime 스캔은 stat 수만 번 — 10분 캐시(폴링마다 돌지 않게)
 _mtime_cache: dict[str, tuple[float, int]] = {}
@@ -239,15 +245,25 @@ def idle_verdict(root: Path, info: dict[str, Any], agents: list[dict[str, Any]] 
     섞은 lastTs 가 아니라). 세션 폴더는 데몬이 부팅 때마다 건드려 "지금"이 되므로 활동 신호가 못 된다
     (실측 2026-09-14: 재시작 후 워크트리 6개 전부 당일 mtime). 세션·프로세스는 ①②가 따로 본다.
     mtime 스캔은 커밋 기준으로 이미 K일을 넘긴 것에만 한다(대부분의 활성 워크트리는 여기서 끝)."""
-    from marina_liveness import lock_holds, root_has_live_agent
+    from marina_liveness import lock_holds, root_has_live_agent, tmux_pane_cwds
     days = GC_DAYS_DEFAULT if days is None else int(days)
     now = time.time() if now is None else now
     attached = attached_agents(agents)
     live_proc = root_has_live_agent(root, live_cwds or set())
     # git 표준 잠금 = "쓰는 중"(Discord 세션·Claude Code 세션 등). 죽은 프로세스가 남긴 낡은 잠금은 무시(스펙 실측 6)
     lock = None if live_proc else lock_holds(root)
+    # 잠든 방: 잠금 주인이 방(Discord 세션)이고 방이 꺼져 있다(에이전트 프로세스·그 폴더의 tmux 창 없음) — 잠금은 방이 남긴
+    # 흔적일 뿐 활동이 아니다. 기한만 SLEEPING_ROOM_DAYS 로 늘린다. tmux 를 못 읽으면(모름) 쓰는 중으로 둔다.
+    sleeping = False
+    if lock and lock["owner"] == SESSION_LOCK_OWNER:
+        panes = tmux_pane_cwds()
+        if panes is not None and not root_has_live_agent(root.resolve(), panes):   # pane 경로는 resolve 된 값 — root 도 맞춘다
+            sleeping, lock = True, None
+            days = max(days, SLEEPING_ROOM_DAYS)
     out: dict[str, Any] = {"gcDays": days, "gcIdle": False, "gcIdleDays": None,
                            "gcAgents": len(attached), "gcLiveProcess": bool(live_proc)}
+    if sleeping:
+        out["gcSleepingRoom"] = True
     if lock:
         out["gcLocked"] = lock["reason"]
     last_ts = int(info.get("lastCommitTs") if info.get("lastCommitTs") is not None else (info.get("lastTs") or 0))
@@ -458,11 +474,35 @@ def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: boo
     return entries
 
 
+def _archive_roots() -> dict[str, Any]:
+    try:
+        roots = json.loads(ARCHIVE_FILE.read_text(encoding="utf-8")).get("roots")
+        return roots if isinstance(roots, dict) else {}
+    except Exception:
+        return {}
+
+
+def _archive_update(key: str, entry: dict[str, Any] | None) -> None:
+    """보관 표식(ARCHIVE_FILE)에 key 항목을 쓰거나(entry) 지운다(None). 다른 항목은 보존, tmp+os.replace 원자적."""
+    roots = _archive_roots()
+    if entry is None:
+        roots.pop(key, None)
+    else:
+        roots[key] = entry
+    ARCHIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ARCHIVE_FILE.with_name(f".{ARCHIVE_FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"roots": roots}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, ARCHIVE_FILE)
+
+
 def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", strict: bool = False,
-              agent_days: int | None = None) -> list[dict[str, Any]]:
+              agent_days: int | None = None, auto: bool = False) -> list[dict[str, Any]]:
     """대시보드 일괄 삭제 — 고른 root 마다 **지금** 다시 유휴인지 보고, 가드를 적용한 뒤 지운다.
-    하나가 실패해도 나머지는 계속. 결과에 회수 용량(reclaim)을 싣는다."""
+    하나가 실패해도 나머지는 계속. 결과에 회수 용량(reclaim)을 싣는다.
+    auto=True(데몬 자동 정리)면 ① 잠든 방의 방 잠금을 삭제 직전에 풀고 ② 지우기 직전에 보관 표식(ARCHIVE_FILE)을 남겨
+    데몬이 방 채널을 지우지 않고 보관하게 한다(삭제가 실패하면 표식을 거둔다). 수동 삭제는 표식이 없어 채널까지 지워진다."""
     from marina_lifecycle import remove_worktree
+    from marina_liveness import unlock_worktree
     results: list[dict[str, Any]] = []
     plan = {e["root"]: e for e in gc_plan(days, roots=roots, apply=True, refresh=True, strict=strict,
                                           agent_days=agent_days)}
@@ -485,6 +525,15 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
                     shutil.rmtree(target)
                 else:
                     target.unlink()
+            key = os.path.realpath(root)
+            if auto:
+                head = _git_ok(root, "rev-parse", "--verify", "-q", "HEAD")
+                branch = _git_ok(root, "branch", "--show-current")
+                root_backup = next((b.get("branch") for b in item["backups"] if not b.get("subrepo")), None)
+                _archive_update(key, {"branch": branch or None, "head": head, "backup": root_backup,
+                                      "at": int(time.time()), "reason": "auto-gc"})
+                if entry.get("gcSleepingRoom"):
+                    unlock_worktree(root, SESSION_LOCK_OWNER)    # 잠든 방만 푼다 — 다른 주인 잠금은 plan 단계에서 이미 걸러졌다
             res = remove_worktree(root, force=False, volumes=volumes)
             root_res = res.get("root") if isinstance(res, dict) else None
             item["removed"] = isinstance(root_res, dict) and ("removed" in root_res or "missing" in root_res)
@@ -497,6 +546,11 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
                 item["reason"] = json.dumps(root_res, ensure_ascii=False)[:200]
         except Exception as exc:
             item["reason"] = str(exc)[-300:]
+        if auto and not item["removed"]:
+            try:
+                _archive_update(os.path.realpath(root), None)
+            except Exception:
+                pass
         results.append(item)
     return results
 
@@ -657,7 +711,7 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
                             f"[{', '.join(str(e.get('id')) for e in picked) or '-'}]")
             return f"armed:{len(picked)}"
         results = remove_fn([Path(e["root"]) for e in picked], days, volumes="cache", strict=True,
-                            agent_days=agent_days) if picked else []
+                            agent_days=agent_days, auto=True) if picked else []
         removed = [r for r in results if r.get("removed")]
         freed = sum(int(r.get("freedMb") or 0) for r in removed)
         backups = [b for r in removed for b in (r.get("backups") or [])]

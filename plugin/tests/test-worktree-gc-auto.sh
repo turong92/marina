@@ -26,8 +26,8 @@ wg.AUTO_MAX_PER_RUN = 5          # 상한 동작 검증용(기본값 0=무제한
 def plan_fn(days, apply, refresh, strict, agent_days=None):
     calls.append(("plan", days, apply, refresh, strict))
     return [entry(1, 8), entry(2, 30), entry(3, 9, eligible=False), entry(4, 12), entry(5, 20), entry(6, 40), entry(7, 10)]
-def remove_fn(roots, days, volumes, strict, agent_days=None):
-    calls.append(("remove", [str(r) for r in roots], days, volumes, strict))
+def remove_fn(roots, days, volumes, strict, agent_days=None, auto=False):
+    calls.append(("remove", [str(r) for r in roots], days, volumes, strict, auto))
     return [{"id": Path(r).name, "root": str(r), "removed": Path(r).name != "w4", "freedMb": 1000,
              "reason": None if Path(r).name != "w4" else "더는 유휴가 아님",
              "backups": [{"repo": "/repo", "branch": "backup/worktree-w6-20260917"}] if Path(r).name == "w6" else [],
@@ -51,8 +51,8 @@ calls.clear()
 # 다음 주기: 적격만, 오래 쉰 순, 최대 5개, volumes=cache, strict(gitignore 로컬 파일 보호), 7일 기준
 r = wg.auto_tick(3900, now=NOW, primary=True, plan_fn=plan_fn, remove_fn=remove_fn)
 assert calls[0] == ("plan", 7, False, True, True), calls[0]
-kind, roots, days, volumes, strict = calls[1]
-assert kind == "remove" and days == 7 and volumes == "cache" and strict is True, calls[1]
+kind, roots, days, volumes, strict, auto = calls[1]
+assert kind == "remove" and days == 7 and volumes == "cache" and strict is True and auto is True, calls[1]   # 자동 삭제는 보관 표식을 남긴다
 assert roots == ["/wt/w6", "/wt/w2", "/wt/w5", "/wt/w4", "/wt/w7"], ("오래 쉰 순·부적격 제외·5개 제한", roots)
 assert r == "ran:4", r
 st = json.loads(wg.AUTO_STATE_FILE.read_text())
@@ -345,7 +345,7 @@ wg.AUTO_STATE_FILE.write_text(json.dumps({"armedAt": 1, "finishedAt": 1}))
 dgc.set_policy("worktree_artifact_days", 0)
 many = [{"root": f"/wt/m{i}", "id": f"m{i}", "gcIdleDays": 10 + i, "eligible": True} for i in range(40)]
 picked = []
-def rm_all(roots, days, volumes, strict, agent_days=None):
+def rm_all(roots, days, volumes, strict, agent_days=None, auto=False):
     picked.append(len(roots)); return []
 assert wg.AUTO_MAX_PER_RUN == 0
 wg.auto_tick(3900, now=NOW + 10 * 86400, primary=True, plan_fn=lambda *a, **k: many, remove_fn=rm_all)

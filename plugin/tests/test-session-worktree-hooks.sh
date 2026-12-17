@@ -39,8 +39,11 @@ try:
     marina_lifecycle.remove_worktree(ra, keep_images=True); check(False, "잠긴 세션 워크트리를 지웠다")
 except ValueError as exc:
     check("잠김" in str(exc), f"이유: {exc}")
-v = gc.idle_verdict(ra, {"lastCommitTs": time.time() - 30 * 86400}, [], set(), days=14)
-check(v["gcIdle"] is False and v.get("gcLocked"), f"세션 워크트리는 정리 안 함: {v}")
+v = gc.idle_verdict(ra, {"lastCommitTs": time.time() - 30 * 86400}, [], set(), days=7)
+check(ms.tmux_alive(a["tmux"]) and v["gcIdle"] is False and v.get("gcLocked") and not v.get("gcSleepingRoom"),
+      f"방 tmux 창이 떠 있으면 잠금 방은 정리 안 함: {v}")
+v = gc.idle_verdict(ra, {"lastCommitTs": time.time() - 10 * 86400}, [], set(), days=7)
+check(v["gcIdle"] is False, f"10일 쉰 방은 14일 안 됐으니 정리 안 함: {v}")
 
 # 3) 밖에서 지워지면(force) — 바로는 안 지우고, 2분 넘게 계속 없을 때 채널·세션 정리
 marina_lifecycle.remove_worktree(ra, force=True, keep_images=True)

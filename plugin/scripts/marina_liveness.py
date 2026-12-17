@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -91,6 +92,30 @@ def _root_has_live_agent(root: Path | None, live_cwds: set[Path]) -> bool:
 
 live_agent_cwds = _live_agent_cwds
 root_has_live_agent = _root_has_live_agent
+
+
+def tmux_pane_cwds() -> Optional[set[Path]]:
+    """열려 있는 tmux 창(pane)들의 현재 폴더 집합. tmux 가 없거나 서버가 안 떠 있으면 빈 집합, 시간 초과처럼 **모르면 None**
+    (호출부가 '쓰는 중'으로 본다). 테스트는 MARINA_TMUX_SOCKET 으로 전용 소켓을 쓴다 — 형의 tmux 와 섞이지 않게."""
+    exe = shutil.which("tmux") or next((c for c in ("/opt/homebrew/bin/tmux", "/usr/local/bin/tmux") if os.access(c, os.X_OK)), "")
+    if not exe:
+        return set()
+    sock = os.environ.get("MARINA_TMUX_SOCKET")
+    try:
+        out = subprocess.run([exe, *(["-L", sock] if sock else []), "list-panes", "-a", "-F", "#{pane_current_path}"],
+                             capture_output=True, text=True, timeout=3)
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError:
+        return set()
+    cwds: set[Path] = set()
+    for line in out.stdout.splitlines():
+        if line.strip():
+            try:
+                cwds.add(Path(line.strip()).resolve())
+            except OSError:
+                pass
+    return cwds
 
 _PID = re.compile(r"\(pid (\d+)")
 

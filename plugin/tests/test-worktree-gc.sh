@@ -49,6 +49,7 @@ mkdir -p "$MARINA_HOME/proj"; printf 'services: {}\n' > "$MARINA_HOME/proj/docke
 
 PYTHONPATH="$SCR" python3 - "$SRC" "$TMP" <<'PY'
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -100,9 +101,37 @@ def lock(reason):
     subprocess.run(["git", "-C", str(src), "worktree", "lock", "--reason", reason, str(W("wt-idle"))], check=True)
 def unlock():
     subprocess.run(["git", "-C", str(src), "worktree", "unlock", str(W("wt-idle"))], check=True)
+# 잠든 방(잠금 주인 marina-session + 살아있는 에이전트·tmux 창 없음)은 잠금을 활동 신호로 안 친다 — 기한만 14일로 늘린다(형 2026-12-17)
 lock("marina-session proj/x")
-v8 = gc.idle_verdict(W("wt-idle"), info_idle, [], set(), days=14)
-check(v8["gcIdle"] is False and "marina-session" in (v8.get("gcLocked") or ""), f"잠긴 워크트리는 정리 안 함: {v8}")
+v8 = gc.idle_verdict(W("wt-idle"), info_idle, [], set(), days=7)
+check(v8["gcIdle"] is True and v8.get("gcSleepingRoom") is True and "gcLocked" not in v8 and v8["gcDays"] == 14,
+      f"30일 쉰 잠든 방은 유휴(기한 14일): {v8}")
+v8b = gc.idle_verdict(W("wt-idle"), {**info_idle, "lastCommitTs": time.time() - 10 * 86400}, [], set(), days=7)
+check(v8b["gcIdle"] is False and v8b.get("gcSleepingRoom") is True, f"10일 쉰 잠든 방은 7일은 넘었어도 14일 안 됐으니 유휴 아님: {v8b}")
+v8c = gc.idle_verdict(W("wt-idle"), info_idle, [], {W("wt-idle")}, days=7)
+check(v8c["gcIdle"] is False and not v8c.get("gcSleepingRoom"), f"살아있는 에이전트가 있으면 잠든 방이 아니다: {v8c}")
+unlock(); lock("other-tool build 1")
+v8d = gc.idle_verdict(W("wt-idle"), info_idle, [], set(), days=7)
+check(v8d["gcIdle"] is False and "other-tool" in (v8d.get("gcLocked") or "") and not v8d.get("gcSleepingRoom"), f"다른 주인 잠금은 지금처럼 존중: {v8d}")
+unlock(); lock("marina-session proj/x")
+if shutil.which("tmux"):
+    sock = f"marina-gc-test-{os.getpid()}"
+    tm = lambda *a: subprocess.run(["tmux", "-L", sock, *a], capture_output=True, text=True)
+    os.environ["MARINA_TMUX_SOCKET"] = sock
+    try:
+        tm("new-session", "-d", "-s", "t", "-c", str(W("wt-idle") / "sub"), "sleep 60")
+        for _ in range(30):     # pane_current_path 는 창이 뜬 직후엔 비어 있을 수 있다
+            if tm("list-panes", "-a", "-F", "#{pane_current_path}").stdout.strip(): break
+            time.sleep(0.1)
+        v8e = gc.idle_verdict(W("wt-idle"), info_idle, [], set(), days=7)
+        check(v8e["gcIdle"] is False and not v8e.get("gcSleepingRoom") and v8e.get("gcLocked"), f"tmux 창이 그 폴더(하위)에 있으면 사용 중: {v8e}")
+    finally:
+        tm("kill-server")
+    v8f = gc.idle_verdict(W("wt-idle"), info_idle, [], set(), days=7)
+    check(v8f["gcIdle"] is True and v8f.get("gcSleepingRoom") is True, f"tmux 서버가 없으면 잠든 방: {v8f}")
+    del os.environ["MARINA_TMUX_SOCKET"]
+else:
+    print("SKIP: tmux 없음 — tmux pane 사용 중 단언 생략")
 unlock(); lock("claude session x (pid 999999 start y)")
 v9 = gc.idle_verdict(W("wt-idle"), info_idle, [], set(), days=14)
 check(v9["gcIdle"] is True, f"죽은 Claude 잠금은 무시: {v9}")
@@ -168,6 +197,52 @@ subprocess.run(["git", "-C", str(W("wt-untracked") / "sub"), "commit", "-qm", "s
                env={**os.environ, "GIT_AUTHOR_DATE": _old_iso, "GIT_COMMITTER_DATE": _old_iso}, check=True)   # 30일 전 커밋(유휴 유지)
 r4 = gc.guard_report(W("wt-untracked"), apply=True, date=date)
 check(r4["backups"] and not any(b["created"] for b in r4["backups"]), f"부적격인데 백업을 만들었다: {r4}")
+
+# ── gc_remove(auto) — 잠든 방은 잠금을 풀고 지우며 보관 표식을 남긴다. 수동 삭제는 표식 없음 ──
+import json
+import marina_lifecycle as lc
+import marina_liveness as lv
+os.environ["MARINA_TMUX_SOCKET"] = f"marina-gc-test-none-{os.getpid()}"     # 실 tmux 서버와 섞이지 않게(서버 없음)
+marker = gc.ARCHIVE_FILE
+check(marker == Path(os.environ["MARINA_HOME"]) / "worktree-archive.json", f"표식 파일 경로: {marker}")
+seen = {}
+def fake_remove(root, force=False, volumes="all"):
+    seen["locked"] = lv.worktree_lock(root)
+    seen["force"] = force
+    return {"root": {"removed": True}}
+lc.remove_worktree = fake_remove
+rw = W("wt-idle")
+head_full = git(rw, "rev-parse", "HEAD")
+real_root = os.path.realpath(rw)
+lock_sleep = lambda: subprocess.run(["git", "-C", str(src), "worktree", "lock", "--reason", "marina-session proj/x", str(rw)], check=True)
+marker.parent.mkdir(parents=True, exist_ok=True)
+marker.write_text(json.dumps({"roots": {"/other/gone": {"branch": "x", "head": "a" * 40, "backup": None, "at": 1, "reason": "auto-gc"}}}))
+lock_sleep()
+res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
+check(res[0]["removed"] is True and seen["locked"] is None and seen["force"] is False, f"잠든 방은 삭제 직전 잠금을 풀고 force 없이 지운다: {res} {seen}")
+data = json.loads(marker.read_text())
+ent = data["roots"].get(real_root)
+check(ent and ent["head"] == head_full and ent["branch"] is None and ent["reason"] == "auto-gc" and isinstance(ent["at"], int) and "backup" in ent,
+      f"표식 항목: {ent}")
+check("/other/gone" in data["roots"], "기존 다른 표식 항목은 보존")
+# 삭제가 실패하면 표식 항목을 지운다
+data["roots"].pop(real_root); marker.write_text(json.dumps(data))
+lc.remove_worktree = lambda root, force=False, volumes="all": {"root": {"error": "boom"}}
+lock_sleep() if lv.worktree_lock(rw) is None else None
+res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
+check(res[0]["removed"] is False and real_root not in json.loads(marker.read_text())["roots"], f"실패하면 표식 없음: {res}")
+# 수동(auto=False)은 표식 없음 + 다른 주인 잠금은 안 푼다
+marker.write_text(json.dumps({"roots": {}}))
+lc.remove_worktree = fake_remove
+if lv.worktree_lock(rw) is not None: subprocess.run(["git", "-C", str(src), "worktree", "unlock", str(rw)], check=True)
+lock_sleep()
+gc.gc_remove([rw], days=7, volumes="all", strict=False)
+check(json.loads(marker.read_text())["roots"] == {}, "수동 삭제는 표식을 안 쓴다")
+subprocess.run(["git", "-C", str(src), "worktree", "unlock", str(rw)], check=True)
+subprocess.run(["git", "-C", str(src), "worktree", "lock", "--reason", "other-tool build 1", str(rw)], check=True)
+seen.clear(); res = gc.gc_remove([rw], days=7, volumes="cache", strict=True, auto=True)
+check(not seen and res[0]["removed"] is False and lv.worktree_lock(rw)["owner"] == "other-tool", f"다른 주인 잠금은 안 풀고 지우지도 않는다: {res}")
+subprocess.run(["git", "-C", str(src), "worktree", "unlock", str(rw)], check=True)
 
 if fails:
     print("FAIL test-worktree-gc"); [print("  -", f) for f in fails]; sys.exit(1)
