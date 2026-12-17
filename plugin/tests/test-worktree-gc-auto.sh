@@ -189,6 +189,28 @@ g = blocked("노트·코드")
 assert any("loop.ts" in r for r in g["reasons"]) and any("tasks/" in r for r in g["reasons"]), g
 print("ok regenerable-guards")
 PY
+# 2026-12-17: 중첩 레포 폴더 자체의 mtime(안에서 빌드 결과를 지우면 바뀜)은 활동이 아니다 — 잠든 mdc 방이 '방금 씀'으로 잡혔다
+W4="$S2/.claude/worktrees/wt2"
+PYTHONPATH="$HERE/../scripts" python3 - "$W4" <<'PY'
+import os, subprocess, sys, time
+from pathlib import Path
+import marina_worktree_gc as wg
+wt = Path(sys.argv[1])
+sub = wt / "sub-api"
+sub.mkdir()
+subprocess.run(["git", "init", "-q", str(sub)], check=True)
+(sub / "a.py").write_text("x")
+subprocess.run(["git", "-C", str(sub), "add", "a.py"], check=True)
+subprocess.run(["git", "-C", str(sub), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i"], check=True)
+old = time.time() - 40 * 86400
+for p in [*wt.rglob("*")]:
+    if ".git" not in p.parts:
+        os.utime(p, (old, old), follow_symlinks=False)
+os.utime(sub, None)                 # 폴더 mtime 만 '지금'(안의 .venv 를 지운 것처럼)
+got = wg.latest_file_mtime(wt, refresh=True)
+assert got < time.time() - 30 * 86400, ("폴더 mtime 을 활동으로 셈", time.time() - got)
+print("ok nested-dir-mtime")
+PY
 # ── 2026-11-30 디스크 압박: ① 산출물 정리(2일) ② agent-* 유휴 2일 ③ 한 번에 무제한(기본 0) ──
 PYTHONPATH="$HERE/../scripts" python3 - "$T" <<'PY'
 import json, subprocess, sys

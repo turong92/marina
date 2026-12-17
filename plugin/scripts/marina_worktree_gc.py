@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -226,6 +227,9 @@ def latest_file_mtime(root: Path, refresh: bool = False) -> int:
             try:
                 st = os.lstat(repo / os.fsdecode(rel))
             except OSError:
+                continue
+            # 폴더 항목(중첩 레포·접힌 untracked 폴더)의 mtime 은 안의 것을 지우기만 해도 바뀐다 — 활동이 아니다(2026-12-17)
+            if stat.S_ISDIR(st.st_mode):
                 continue
             if st.st_mtime > latest:
                 latest = int(st.st_mtime)
