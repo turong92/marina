@@ -1,8 +1,8 @@
-"""방 ↔ Plane 일감 동기화 — 방 상태 판정(스펙 docs/handoff/2026-12-18-plane-integration-spec.md 6.1~6.3).
+"""방 ↔ Plane 일감 동기화 — 방 상태 판정(스펙 docs/handoff/2026-12-18-plane-integration-spec.md 6.1~6.3, 12-18 레퍼런스 최소판).
 
 runtime 모듈이다 — Discord 모듈을 import 하지 않는다. 방 정보는 파일 계약으로 읽는다:
   rec(= ~/.marina/sessions.json 한 줄): project, task, kind, root, stateDir, createdAt, title, archived{branch,head}
-  방 상태 폴더(rec["stateDir"]): turn-at·stopped-at(초 단위 숫자), question.json, perm-*.json/perm-*.answer
+  방 상태 폴더(rec["stateDir"]): turn-at·stopped-at(초 단위 숫자)
   별칭: <root>/.workspace/marina(없고 dev-sessions 가 있으면 그쪽)/<세션 id>/meta.json 의 alias
 python3.9 호환·표준 라이브러리만.
 """
@@ -31,31 +31,19 @@ def _num(sd: Path, name: str) -> float:
         return 0.0
 
 
-def _needs_owner(sd: Path) -> bool:
-    """question.json 이 있거나 .answer 짝 없는 perm-*.json 이 있다(#상태의 ❓·🔐 와 같은 파일)."""
-    if (sd / "question.json").exists():
-        return True
-    return any(not f.with_suffix(".answer").exists() for f in sd.glob("perm-*.json"))
-
-
 TURN_STALE = 600.0       # turn-at 이 이보다 오래됐으면 진행 중으로 안 본다(Esc·오류로 끝난 턴은 Stop 훅이 안 온다 — #상태와 같은 10분)
 
 
-def room_state(rec: dict, merged: bool, now: Optional[float] = None) -> str:
-    """6.3 표 — done > needsOwner > working > review > todo. cancelled(방이 사라짐)는 호출 쪽이 정한다.
-    tmux 가 꺼진 방은 working·needsOwner 를 내지 않고(#상태처럼 살아 있을 때만), working 은 turn-at 이 10분 안일 때만."""
-    if merged:
-        return "done"
+def room_state(rec: dict, now: Optional[float] = None) -> str:
+    """6.3 표 — working > review > todo. cancelled(방이 사라짐)는 호출 쪽이 정한다.
+    tmux 가 꺼진 방은 working 을 내지 않고(#상태처럼 살아 있을 때만), working 은 turn-at 이 10분 안일 때만."""
     raw = rec.get("stateDir")
     if not raw:
         return "todo"
     sd = Path(str(raw))
     turn, stopped = _num(sd, "turn-at"), _num(sd, "stopped-at")
-    if _tmux_alive(rec):
-        if _needs_owner(sd):
-            return "needsOwner"
-        if turn > stopped and (time.time() if now is None else now) - turn < TURN_STALE:
-            return "working"
+    if turn > stopped and (time.time() if now is None else now) - turn < TURN_STALE and _tmux_alive(rec):
+        return "working"
     return "review" if max(turn, stopped) > 0 else "todo"
 
 
@@ -65,53 +53,6 @@ def _git(repo: Path, *args: str) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
-
-
-def _tip(rec: dict, repo: Path) -> str:
-    """방 브랜치 끝 커밋 — 보관 방은 archived.head, 아니면 방 폴더의 HEAD."""
-    arch = rec.get("archived")
-    if isinstance(arch, dict) and arch.get("head"):
-        return str(arch["head"])
-    root = rec.get("root")
-    if root and Path(str(root)).is_dir():
-        return _git(Path(str(root)), "rev-parse", "HEAD")
-    return ""
-
-
-def _own_commits(rec: dict, repo: Path) -> bool:
-    """이 방이 직접 커밋한 적이 있나 — reflog 에 'commit' 동작이 있을 때만 참. 쉬는 방이 origin/main 에 자동 rebase 되면
-    tip 이 main tip 과 같아지므로 tip 만으로는 합침을 못 가른다. 보관 방은 남은 브랜치(archived.branch)의 reflog 를 본다. 못 알면 거짓."""
-    arch = rec.get("archived")
-    if isinstance(arch, dict) and arch.get("head"):
-        branch = str(arch.get("branch") or "")
-        out = _git(repo, "reflog", "show", "--format=%gs", "refs/heads/" + branch) if branch else ""
-    else:
-        root = rec.get("root")
-        out = _git(Path(str(root)), "reflog", "show", "--format=%gs", "HEAD") if root and Path(str(root)).is_dir() else ""
-    return any(l.startswith("commit") for l in out.splitlines())
-
-
-def is_merged(rec: dict, repo: Path) -> bool:
-    """방이 직접 커밋했고, 방 끝 커밋이 기본 브랜치(origin/HEAD, 없으면 main)의 조상이며 그 커밋 시각이 방 createdAt 이후면 참.
-    커밋 시각 조건은 오래된 브랜치를, 직접 커밋 조건은 main 과 같은 tip 이 된 무커밋 방(자동 rebase)을 합친 것으로 보지 않게 한다."""
-    tip = _tip(rec, repo)
-    if not tip or not _own_commits(rec, repo):
-        return False
-    base = _git(repo, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
-    if not base or not _git(repo, "rev-parse", "--verify", "-q", base + "^{commit}"):
-        base = "main"
-    full = _git(repo, "rev-parse", "--verify", "-q", tip + "^{commit}")
-    if not full or not _git(repo, "rev-parse", "--verify", "-q", base + "^{commit}"):
-        return False
-    try:
-        subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", full, base],
-                       check=True, capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    try:
-        return int(_git(repo, "show", "-s", "--format=%ct", full)) >= int(rec.get("createdAt") or 0)
-    except ValueError:
-        return False
 
 
 def eligible(rec: dict, cfg: dict) -> bool:
@@ -153,16 +94,15 @@ def external_id(rec: dict) -> str:
     return "%s/%s@%s" % (rec.get("project"), rec.get("task"), rec.get("createdAt"))
 
 
-# --- 등록·상태 밀기·형이 닫음(스펙 6.2·6.3·6.5) ---
+# --- 등록·상태 밀기·댓글(스펙 6.2·6.3·6.4) ---
 MAX_CALLS = 40            # 한 판의 Plane 호출 상한(한도 60/분의 여유분)
-LINE_CALLS = 3            # room-events 한 줄이 쓰는 최대 호출(받는 방 댓글·보낸 방 댓글·연결)
-POLL_EVERY = 300         # 형이 Plane 에서 닫았는지 프로젝트별로 읽는 간격(초)
-STATE_NAMES = {"todo": "할 일", "working": "진행 중", "needsOwner": "형 필요", "review": "리뷰", "done": "끝", "cancelled": "취소"}
+LINE_CALLS = 1            # room-events 한 줄이 쓰는 최대 호출(보낸 방 댓글 하나)
+BODY_MAX = 300            # room-send 댓글에 싣는 본문 길이
+TURN_END = "✅ 턴 끝"
+STATE_NAMES = {"todo": "할 일", "working": "진행 중", "review": "리뷰", "cancelled": "취소"}
 _RENAMES = (("Todo", "unstarted", "할 일"), ("In Progress", "started", "진행 중"),
             ("Done", "completed", "끝"), ("Cancelled", "cancelled", "취소"))
-_EXTRA_STATES = (("형 필요", "started", "#F59E0B"), ("리뷰", "started", "#8B5CF6"))
-_CLOSED_GROUPS = ("completed", "cancelled")
-OWNER_DONE = "ownerDone"  # link.pushed 가 이 값이면 형이 Plane 에서 닫은 것 — 마리나가 민 done·cancelled 와 구분
+_EXTRA_STATES = (("리뷰", "started", "#8B5CF6"),)
 
 
 def _log(msg: str) -> None:
@@ -179,7 +119,7 @@ def _fresh_state(home=None) -> dict:
             pass
         if off:
             _log("state.json 을 새로 만듦 — room-events 는 현재 끝(%d바이트)부터" % off)
-    return {"projects": {}, "links": {}, "eventsOffset": off, "relations": []}
+    return {"projects": {}, "links": {}, "eventsOffset": off}
 
 
 @contextlib.contextmanager
@@ -213,17 +153,15 @@ def _open_state(home, now):
             os.replace(str(tmp), str(path))
 
 
-def _project_entry(pid, states, old) -> dict:
+def _project_entry(pid, states) -> dict:
     by_name = {}
     for s in states:
         by_name.setdefault(s["name"], s["id"])
-    return {"id": pid, "pollAt": old.get("pollAt", 0),
-            "states": {k: by_name[n] for k, n in STATE_NAMES.items() if n in by_name},
-            "groups": {s["id"]: s.get("group") for s in states}}
+    return {"id": pid, "states": {k: by_name[n] for k, n in STATE_NAMES.items() if n in by_name}}
 
 
 def setup(home, client) -> dict:
-    """프로젝트마다 상태를 맞춘다 — 기본 Todo·In Progress·Done·Cancelled 는 이름만 바꾸고 형 필요·리뷰(started)를 더한다.
+    """프로젝트마다 상태를 맞춘다 — 기본 Todo·In Progress·Done·Cancelled 는 이름만 바꾸고 리뷰(started) 하나만 더한다.
     Backlog 는 안 건드린다. 이미 맞으면 쓰기 0. 맞춘 상태 id 는 state.json 에 캐시한다."""
     out = {"projects": 0, "renamed": 0, "created": 0}
     cfg = mp.load_config(home)
@@ -255,7 +193,7 @@ def setup(home, client) -> dict:
                     changed = True
             if changed:
                 states = client.states(pid)
-            st["projects"][ident] = _project_entry(pid, states, st["projects"].get(ident, {}))
+            st["projects"][ident] = _project_entry(pid, states)
             out["projects"] += 1
     return out
 
@@ -268,16 +206,6 @@ def _read_sessions(home):
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return [r for r in recs if isinstance(r, dict)] if isinstance(recs, list) else None
-
-
-def _repo_of(rec: dict):
-    """합침 판정에 쓸 레포 — 작업 폴더(.claude/worktrees/…)면 그 위의 원본 클론. 원본 클론에서 직접 도는 방은 합칠 브랜치가 없어 None."""
-    root = str(rec.get("root") or "")
-    i = root.find("/.claude/worktrees/")
-    if i > 0:
-        return Path(root[:i])
-    p = Path(root) if root else None
-    return p if p and (p / ".git").is_file() else None
 
 
 def _body(rec: dict) -> str:
@@ -306,7 +234,7 @@ def _ensure_project(client, st, ident, memo):
     if not p:
         _log("Plane 에 프로젝트 %s 없음" % ident)
         return None
-    pr = _project_entry(p["id"], client.states(p["id"]), {})
+    pr = _project_entry(p["id"], client.states(p["id"]))
     if len(pr["states"]) < len(STATE_NAMES):
         _log("프로젝트 %s 상태가 안 맞음 — marina plane setup 필요" % ident)
         return None
@@ -314,42 +242,24 @@ def _ensure_project(client, st, ident, memo):
     return pr
 
 
-def _poll_owner_close(client, st, now) -> None:
-    """프로젝트별로 5분마다 일감 목록을 읽어, 마리나가 안 민 끝·취소 그룹이 된 일감에 ownerDone 을 켠다."""
-    for pr in st["projects"].values():
-        if now - pr.get("pollAt", 0) < POLL_EVERY:
-            continue
-        open_links = [l for l in st["links"].values()
-                      if l["projectId"] == pr["id"] and not l.get("ownerDone") and l["pushed"] not in ("done", "cancelled")]
-        if not open_links:
-            continue
-        try:
-            issues = {i["id"]: i for i in client.list_issues(pr["id"])}
-            if any(i.get("state") not in pr["groups"] for i in issues.values()):    # 형이 만든 새 상태 — 그룹을 다시 읽는다
-                pr["groups"] = {s["id"]: s.get("group") for s in client.states(pr["id"])}
-        except mp.PlaneError as e:                      # 403·404·비JSON — 이 프로젝트만 건너뛰고 다음 폴링에 다시
-            _log("프로젝트 %s 닫음 확인 건너뜀: %s" % (pr["id"], e))
-            pr["pollAt"] = now
-            continue
-        for l in open_links:
-            i = issues.get(l["issueId"])
-            if i and pr["groups"].get(i.get("state")) in _CLOSED_GROUPS:
-                l["ownerDone"], l["pushed"] = now, OWNER_DONE
-        pr["pollAt"] = now
+def _comment(client, link, text_html, res) -> None:
+    client.add_comment(link["projectId"], link["issueId"], text_html)
+    res["comments"] += 1
 
 
-def _push(client, link, pr, state, res) -> None:
+def _push(client, link, pr, state, res) -> bool:
     sid = pr["states"].get(state)
     if not sid:
         res["skipped"] += 1
         _log("상태 %s 를 Plane 에서 못 찾음" % state)
-        return
+        return False
     client.update_issue(link["projectId"], link["issueId"], state=sid)
     link["pushed"] = state
     res["updated"] += 1
+    return True
 
 
-def _create(client, st, cfg, rec, state, now, memo, res):
+def _create(client, st, cfg, rec, state, memo, res):
     pr = _ensure_project(client, st, cfg["projects"][str(rec.get("project"))], memo)
     if not pr or state not in pr["states"]:
         res["skipped"] += 1
@@ -357,27 +267,20 @@ def _create(client, st, cfg, rec, state, now, memo, res):
     sid = pr["states"][state]
     iss = client.create_issue(pr["id"], issue_title(rec), _body(rec), sid, external_id(rec))
     link = {"ref": "%s/%s" % (rec.get("project"), rec.get("task")), "projectId": pr["id"], "issueId": iss["id"],
-            "seq": iss.get("sequence_id"), "pushed": state, "ownerDone": 0}
+            "seq": iss.get("sequence_id"), "pushed": state}
     if not iss.get("duplicate"):
         res["created"] += 1
     elif iss.get("state") != sid:        # state.json 을 잃고 다시 찾은 일감 — Plane 쪽 상태가 다르면 아래에서 맞춘다
         link["pushed"] = ""
-        if pr["groups"].get(iss.get("state")) in _CLOSED_GROUPS and state not in ("done", "cancelled"):
-            link["ownerDone"], link["pushed"] = now, OWNER_DONE      # 형이 닫아 둔 일감을 다시 열지 않는다
     return link
 
 
 def _state_of(rec: dict, now: Optional[float] = None):
-    """방 하나의 계산 상태. 보관 방은 합쳤을 때만 done — 아니면 None(그대로 둔다)."""
-    repo = _repo_of(rec)
-    merged = bool(repo) and is_merged(rec, repo)
-    if rec.get("archived"):
-        return "done" if merged else None
-    return room_state(rec, merged, now)
+    """방 하나의 계산 상태. 보관 방은 None(그대로 둔다 — 취소도 아니다)."""
+    return None if rec.get("archived") else room_state(rec, now)
 
 
-def _pass(client, cfg, recs, st, now, res, retire) -> None:
-    _poll_owner_close(client, st, now)
+def _pass(client, cfg, recs, st, now, res) -> None:
     memo = {}
     by_ext = {external_id(r): r for r in recs}
     for rec in recs:
@@ -390,27 +293,20 @@ def _pass(client, cfg, recs, st, now, res, retire) -> None:
             continue
         try:
             if link is None:
-                link = _create(client, st, cfg, rec, state, now, memo, res)
+                link = _create(client, st, cfg, rec, state, memo, res)
                 if link is None:
                     continue
                 st["links"][ext] = link
-            done = state == "done"
-            if link.get("ownerDone"):
-                if _num(Path(str(rec.get("stateDir") or "/nonexistent")), "turn-at") <= link["ownerDone"]:
-                    done = True                        # 형이 닫음 — 상태는 밀지 않고 폴더 내리기만 본다
-                else:
-                    link["ownerDone"] = 0              # 닫은 뒤 새 턴 — 다시 연다
-            if not link.get("ownerDone") and state != link["pushed"]:
+            if state != link["pushed"]:
+                was = link["pushed"]
                 pr = next((p for p in st["projects"].values() if p["id"] == link["projectId"]), None)
-                if pr:
-                    _push(client, link, pr, state, res)
-            if done and not link.get("retired") and not rec.get("archived"):
-                _retire(rec, link, retire, res)
+                if pr and _push(client, link, pr, state, res) and was == "working" and state == "review":
+                    _comment(client, link, "<p>%s</p>" % html.escape(TURN_END), res)
         except mp.PlaneError as e:
             res["skipped"] += 1
             _log("%s 건너뜀: %s" % (ext, e))
     for ext, link in st["links"].items():              # 방이 사라진 일감 → 취소
-        if ext in by_ext or link["pushed"] in ("cancelled", OWNER_DONE) or link.get("ownerDone"):
+        if ext in by_ext or link["pushed"] == "cancelled":
             continue
         pr = next((p for p in st["projects"].values() if p["id"] == link["projectId"]), None)
         try:
@@ -432,23 +328,6 @@ def _tmux_alive(rec: dict) -> bool:
         return True
 
 
-def _retire(rec, link, retire, res) -> None:
-    """끝난 방이 꺼져 있고 폴더가 있으면 한 번만 폴더를 내린다. 결과가 removed False 여도 다시 안 부른다(가드는 retire 쪽 몫)."""
-    root = rec.get("root")
-    if not root or not Path(str(root)).is_dir() or _tmux_alive(rec):
-        return
-    link["retired"] = True
-    try:
-        if retire is None:
-            from marina_worktree_gc import retire_room as retire
-        out = retire(Path(str(root)))
-    except Exception as e:                             # retire 실패가 동기화를 멈추면 안 된다
-        _log("폴더 내리기 실패 %s: %s" % (root, str(e)[-200:]))
-        return
-    if isinstance(out, dict) and out.get("removed"):
-        res["retired"] += 1
-
-
 def comment_html(prefix: str, body: str) -> str:
     return "<p>%s: %s</p>" % (html.escape(prefix), html.escape(body))
 
@@ -463,14 +342,8 @@ def _link_by_ref(st) -> dict:
     return {ref: v[1] for ref, v in out.items()}
 
 
-def _tag(st, link) -> str:
-    """'MAR-3' 꼴 일감 번호. 프로젝트를 못 찾으면 번호만."""
-    ident = next((k for k, p in st["projects"].items() if p["id"] == link["projectId"]), "")
-    return ("%s-%s" % (ident, link["seq"]) if ident else str(link["seq"])) if link.get("seq") else ""
-
-
-def _consume_events(client, cfg, st, home, res) -> None:
-    """room-events.jsonl 을 eventsOffset 부터 한 줄씩 — 받는 방에 📨, 보낸 방에 📤 댓글, relationRooms 쌍이면 연결 한 번.
+def _consume_events(client, st, home, res) -> None:
+    """room-events.jsonl 을 eventsOffset 부터 한 줄씩 — room-send 마다 보낸 방 일감에 📤 댓글 하나(받는 방엔 안 씀).
     한 줄을 다 처리한 뒤에 오프셋을 옮긴다(PlaneDown 이면 그 줄부터 다시). 파일이 오프셋보다 짧으면 0부터."""
     path = Path(home) / "room-events.jsonl"
     try:
@@ -483,7 +356,6 @@ def _consume_events(client, cfg, st, home, res) -> None:
     except OSError:
         return
     links = _link_by_ref(st)
-    rel_rooms = set(cfg.get("relationRooms") or [])
     pos = 0
     while True:
         nl = data.find(b"\n", pos)
@@ -496,45 +368,29 @@ def _consume_events(client, cfg, st, home, res) -> None:
             ev = None
         if isinstance(ev, dict) and ev.get("type") == "room-send":
             if client.budget is not None and client.budget < LINE_CALLS:
-                break                                   # 줄 중간에서 한도가 끊기면 같은 댓글이 겹친다 — 줄은 통째로 다음 판에
-            _event_to_plane(client, st, links, rel_rooms, ev, res)
+                break                                   # 한도가 없으면 줄을 시작하지 않는다 — 다음 판에
+            _send_to_plane(client, links, ev, res)
         st["eventsOffset"] += len(raw) + 1
 
 
-def _event_to_plane(client, st, links, rel_rooms, ev, res) -> None:
-    frm, to, body = str(ev.get("from") or ""), str(ev.get("to") or ""), str(ev.get("body") or "")
-    lf, lt = links.get(frm), links.get(to)
-    for link, prefix in ((lt, "📨 %s%s → 이 방" % (frm, _paren(st, lf))), (lf, "📤 → %s%s" % (to, _paren(st, lt)))):
-        if link is None:
-            continue
-        try:
-            client.add_comment(link["projectId"], link["issueId"], comment_html(prefix, body))
-            res["comments"] += 1
-        except mp.PlaneError as e:
-            res["skipped"] += 1
-            _log("댓글 건너뜀 %s: %s" % (link["ref"], e))
-    if lf and lt and (frm in rel_rooms or to in rel_rooms):
-        key = "|".join(sorted((frm, to)))
-        if key not in st["relations"]:
-            try:
-                client.add_relation(lf["projectId"], lf["issueId"], [lt["issueId"]])
-                st["relations"].append(key)
-                res["relations"] += 1
-            except mp.PlaneError as e:
-                res["skipped"] += 1
-                _log("연결 건너뜀 %s: %s" % (key, e))
+def _send_to_plane(client, links, ev, res) -> None:
+    link = links.get(str(ev.get("from") or ""))         # 보낸 쪽이 터미널이거나 일감이 없으면 건너뜀
+    if link is None:
+        return
+    body = str(ev.get("body") or "")
+    if len(body) > BODY_MAX:
+        body = body[:BODY_MAX] + "…"
+    try:
+        _comment(client, link, comment_html("📤 → %s" % str(ev.get("to") or ""), body), res)
+    except mp.PlaneError as e:
+        res["skipped"] += 1
+        _log("댓글 건너뜀 %s: %s" % (link["ref"], e))
 
 
-def _paren(st, link) -> str:
-    t = _tag(st, link) if link else ""
-    return "(%s)" % t if t else ""
-
-
-def sync_once(home, client, now, retire=None) -> dict:
-    """한 판 — 형이 닫은 일감 읽기 → 방마다 등록·상태 밀기 → 사라진 방 취소. 호출은 MAX_CALLS 번까지.
-    PlaneDown 은 그 판을 멈추고(down=True), 한도가 닿으면 남은 방은 다음 판에 한다. 예외는 밖으로 안 나간다.
-    retire(root)->dict 는 끝난 잠든 방의 폴더 내리기(기본 marina_worktree_gc.retire_room)."""
-    res = {"created": 0, "updated": 0, "comments": 0, "relations": 0, "retired": 0, "skipped": 0, "down": False}
+def sync_once(home, client, now) -> dict:
+    """한 판 — 방마다 등록·상태 밀기(턴 끝 댓글) → 사라진 방 취소 → room-send 댓글. 호출은 MAX_CALLS 번까지.
+    PlaneDown 은 그 판을 멈추고(down=True), 한도가 닿으면 남은 방은 다음 판에 한다. 예외는 밖으로 안 나간다."""
+    res = {"created": 0, "updated": 0, "comments": 0, "skipped": 0, "down": False}
     cfg = mp.load_config(home)
     recs = _read_sessions(home) if cfg else None
     if recs is None:
@@ -542,8 +398,8 @@ def sync_once(home, client, now, retire=None) -> dict:
     client.budget = MAX_CALLS
     with _open_state(home, now) as st:
         try:
-            _pass(client, cfg, recs, st, now, res, retire)
-            _consume_events(client, cfg, st, home, res)
+            _pass(client, cfg, recs, st, now, res)
+            _consume_events(client, st, home, res)
         except mp.BudgetExhausted:
             pass
         except mp.PlaneDown as e:
@@ -612,7 +468,7 @@ def sync_dry(home, client, now) -> dict:
             if src.is_file():
                 (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(str(src), str(Path(tmp) / name))
-        res = sync_once(tmp, dry, now, retire=lambda root: {})
+        res = sync_once(tmp, dry, now)
     res["unsent"] = dry.unsent
     return res
 
@@ -640,7 +496,7 @@ def status(home, client) -> "tuple[list, int]":
         if state is None:
             continue
         shown = plane.get(link["issueId"]) if link else None
-        ok = bool(link) and (bool(link.get("ownerDone")) or shown == STATE_NAMES[state])
+        ok = bool(link) and shown == STATE_NAMES[state]
         bad += 0 if ok else 1
         rows.append(("%s/%s" % (rec.get("project"), rec.get("task")), state, shown, ok))
     return rows, bad

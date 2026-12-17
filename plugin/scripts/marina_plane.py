@@ -172,8 +172,3 @@ class Client:
 
     def add_comment(self, pid, iid, html) -> dict:
         return self._request("POST", "projects/%s/work-items/%s/comments/" % (pid, iid), {"comment_html": html})
-
-    def add_relation(self, pid, iid, others, kind="relates_to"):
-        return self._request("POST", "projects/%s/work-items/%s/relations/" % (pid, iid),
-                             {"relation_type": kind, "issues": list(others)})
-

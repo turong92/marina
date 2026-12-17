@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""테스트용 가짜 Plane v1.5.2 REST — marina_plane 이 쓰는 호출만(프로젝트·상태·일감·댓글·연결).
+"""테스트용 가짜 Plane v1.5.2 REST — marina_plane 이 쓰는 호출만(프로젝트·상태·일감·댓글).
 테스트(파이썬)에서: `from fake_plane import FakePlane` (PYTHONPATH 에 tests/lib)
     fp = FakePlane.start(tmpdir, projects=["MAR"])   # 별도 프로세스로 뜬다. fp.base · fp.key
-    fp.issues() / fp.comments() / fp.relations() / fp.states(pid)   # 서버 안의 현재 값
+    fp.issues() / fp.comments() / fp.states(pid)   # 서버 안의 현재 값
     fp.log() / fp.clear_log()      # 받은 요청 [{method,path,query,headers(소문자 키),body}] — 관리용(/_fake/) 호출은 안 남는다
     fp.mode("503"|"429"|"400"|"reject"|"delay:1.5"|"off", after=0)   # 장애 주입. after=N 이면 앞으로 N 번은 정상, 그 뒤부터 실패
     fp.config(page_size=2)         # 커서 페이지 크기(기본 100)
-    fp.set_issue_group(iid, "completed")   # 형이 Plane 에서 일감을 옮긴 것 흉내(그 그룹 첫 상태로)
     fp.add_project("OVA") / fp.stop()
 직접 띄우기: python3 fake_plane.py <dir> [MAR,OVA] → <dir>/port 에 포트.
 - 인증은 X-API-Key == fp.key(없거나 다르면 401). 기본 상태 4개(Todo·In Progress·Done·Cancelled)가 프로젝트마다 있다.
@@ -37,7 +36,6 @@ class Store:
         self.states = {}     # pid -> [state]
         self.issues = {}     # iid -> issue (+ "project")
         self.comments = []
-        self.relations = []
         self.log = []
         self.page_size = 100
         self.mode = "off"
@@ -119,7 +117,7 @@ def make_handler(store):
                              "count": len(chunk), "total_results": len(items)})
 
         def _api(self, method, parts, q, body):
-            # api v1 workspaces {ws} projects [pid [states [sid] | work-items [iid [comments|relations]]]]
+            # api v1 workspaces {ws} projects [pid [states [sid] | work-items [iid [comments]]]]
             if parts[:3] != ["api", "v1", "workspaces"] or len(parts) < 5 or parts[4] != "projects":
                 return self._send(404, {"error": "not found"})
             rest = parts[5:]
@@ -196,12 +194,6 @@ def make_handler(store):
                 c = {"id": store.uid("cmt"), "issue": iid, "project": pid, "comment_html": body["comment_html"]}
                 store.comments.append(c)
                 return self._send(201, c)
-            if sub[1] == "relations" and method == "POST":
-                if not body.get("relation_type") or not body.get("issues"):
-                    return self._send(400, {"error": "relation_type and issues required"})
-                for other in body["issues"]:
-                    store.relations.append({"issue": iid, "related_issue": other, "relation_type": body["relation_type"]})
-                return self._send(201, {"message": "ok"})
             self._send(404, {"error": "not found"})
 
         def _admin(self, method, parts, q, body):
@@ -224,14 +216,8 @@ def make_handler(store):
                     return self._send(200, store.issues)
                 if name == "comments":
                     return self._send(200, store.comments)
-                if name == "relations":
-                    return self._send(200, store.relations)
                 if name == "states":
                     return self._send(200, store.states.get(q.get("pid"), []))
-                if name == "set-issue-group":
-                    issue = store.issues[body["id"]]
-                    issue["state"] = next(s["id"] for s in store.states[issue["project"]] if s["group"] == body["group"])
-                    return self._send(200, issue)
             self._send(404, {"error": "unknown admin call"})
 
         def do_GET(self):
@@ -311,14 +297,8 @@ class FakePlane:
     def comments(self):
         return self._call("GET", "comments")
 
-    def relations(self):
-        return self._call("GET", "relations")
-
     def states(self, pid):
         return self._call("GET", "states?pid=" + pid)
-
-    def set_issue_group(self, iid, group):
-        return self._call("POST", "set-issue-group", {"id": iid, "group": group})
 
     def stop(self):
         self.proc.terminate()
