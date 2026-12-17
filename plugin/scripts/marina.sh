@@ -482,6 +482,10 @@ PY
         gc)
           # 유휴 워크트리 판정 + 삭제 전 가드(백업 브랜치). 삭제는 안 한다 — 대시보드 '유휴 정리'에서 골라서.
           shift; PYTHONPATH="$SCRIPT_DIR" MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_worktree_gc.py" "$@" ;;
+        retire)
+          # 방이 쉬러 들어갈 때(Discord idle) 그 작업 폴더를 보관 후 삭제 — 결과 JSON. 사람이 쓰는 명령이 아니다
+          [[ -n "${2:-}" ]] || die "worktree retire <root>"
+          PYTHONPATH="$SCRIPT_DIR" MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_worktree_gc.py" --retire "$2" ;;
         ""|-h|--help) echo "usage: marina worktree create <branch> [base] | rm <이름|경로> [--force] | gc [--dry-run] [--days K] [--json]" >&2; exit 2 ;;
         *) die "worktree: 미지원 하위명령 '${1}' — create <branch> [base] | gc [--dry-run] [--days K]" ;;
       esac ;;

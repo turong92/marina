@@ -199,6 +199,11 @@ msess new proj feat/e --no-start >/dev/null 2>&1 || fail "new e"
 msess new proj feat/f --no-start >/dev/null 2>&1 || fail "new f"
 msess new proj feat/g --no-start >/dev/null 2>&1 || fail "new g"
 msess new proj feat/h --no-start >/dev/null 2>&1 || fail "new h"
+msess new proj feat/i --no-start >/dev/null 2>&1 || fail "new i"
+msess new proj feat/j --no-start >/dev/null 2>&1 || fail "new j"
+msess new proj feat/k --no-start >/dev/null 2>&1 || fail "new k"
+msess new proj feat/l --no-start >/dev/null 2>&1 || fail "new l"
+msess new proj feat/m --no-start >/dev/null 2>&1 || fail "new m"
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$SRC" "$FD" "$FAKE_OUT" <<'PY'
 import subprocess, sys, time, uuid
 from pathlib import Path
@@ -289,6 +294,129 @@ started, failed = ms.cmd_start("proj/feat/g")
 check(not started and failed and not root.exists(), f"복원 실패는 실패로 보고: {started} {failed}")
 rec = ms.find_session("proj/feat/g")
 check(rec.get("archived") and f'"DELETE", "p": "/channels/{s["channelId"]}"' not in log(), "실패해도 보관 방은 그대로")
+# 5) 자동 정리가 보관해 둔 안 올린 파일(cleanupArchive)을 되살릴 때 되돌린다 — 수정은 working 에, staged 는 index 에, untracked 는 기존 파일을 안 덮고
+import marina_worktree_gc as wg
+s = ms.find_session("proj/feat/i"); root = Path(s["root"])
+tracked = git("ls-files", cwd=root).splitlines()[0]
+(root / tracked).write_text("edited-by-room\n")
+(root / "memo.txt").write_text("my memo\n")
+(root / "keep.txt").write_text("from archive\n")
+git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "work", cwd=root)
+(root / tracked).write_text("edited-by-room\n")
+h, br = git("rev-parse", "HEAD", cwd=root), git("rev-parse", "--abbrev-ref", "HEAD", cwd=root)
+kept = wg._archive_losable(root, "proj", br, h, None)
+check(kept["path"] and (Path(kept["path"]) / "diff.patch").exists(), f"보관본 생성: {kept}")
+ms.tmux_stop(s["tmux"])
+marina_lifecycle.remove_worktree(root, force=True, keep_images=True)
+items = ms.load_sessions()
+for x in items:
+    if x["task"] == "feat/i":
+        x["archived"] = {"at": int(time.time()), "branch": br, "head": h, "backup": None, "cleanupArchive": kept["path"]}
+ms.save_sessions(items)
+started, failed = ms.cmd_start("proj/feat/i")
+check(started == ["proj/feat/i"] and (root / tracked).read_text() == "edited-by-room\n", f"수정 되돌림: {started} {failed}")
+check((root / "memo.txt").read_text() == "my memo\n" and (root / "keep.txt").read_text() == "from archive\n", "untracked 되돌림")
+ms.tmux_stop(ms.find_session("proj/feat/i")["tmux"])
+# 기존 파일은 안 덮고, 보관본이 사라졌으면 방은 띄우되 안내 한 줄
+(root / "memo.txt").write_text("newer\n")
+ms._restore_archived_files(root, kept["path"])      # 재적용: 던지지 않는다
+check((root / "memo.txt").read_text() == "newer\n", "기존 파일은 덮지 않는다")
+note = ms._restore_archived_files(root, "/nonexistent/archive")
+check("직접 되돌려야 함" in note and "/nonexistent/archive" in note, f"보관본 없음 안내: {note}")
+
+# 6) staged(git add 한 새 파일)는 index 에 돌아온다 — 리뷰 Minor
+import tarfile, io, hashlib, json, os
+s = ms.find_session("proj/feat/i"); root = Path(s["root"])
+(root / "staged-new.txt").write_text("staged\n"); git("add", "staged-new.txt", cwd=root)
+kept2 = wg._archive_losable(root, "proj", br, h, None)
+git("reset", "-q", "--hard", cwd=root); git("clean", "-fdq", cwd=root)
+note = ms._restore_archived_files(root, kept2["path"])
+check("staged-new.txt" in git("diff", "--cached", "--name-only", cwd=root).splitlines(), f"staged 가 index 로: {note}")
+
+# 7) 경로 탈출·링크 tar 항목은 안 풀고, 건너뛴 수를 안내에 적는다 — 리뷰 Minor
+ev = Path(sys.argv[1]).parent / "evil-arch"; ev.mkdir(exist_ok=True)
+with tarfile.open(ev / "untracked.tgz", "w:gz") as tf:
+    for nm, data in (("../escaped.txt", b"x"), ("ok.txt", b"ok"), ("memo.txt", b"dup")):
+        ti = tarfile.TarInfo(nm); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+    ti = tarfile.TarInfo("lnk"); ti.type = tarfile.SYMTYPE; ti.linkname = "/etc"; tf.addfile(ti)
+(root / "memo.txt").write_text("mine\n")
+note = ms._restore_archived_files(root, str(ev))
+check(not (root.parent / "escaped.txt").exists() and not os.path.lexists(root / "lnk"), "경로 탈출·링크는 안 풀림")
+check((root / "ok.txt").read_text() == "ok" and (root / "memo.txt").read_text() == "mine\n", "정상 항목만 풀고 기존 파일은 그대로")
+check("3" in note and "건너뜀" in note, f"건너뛴 항목 수 안내: {note}")
+
+# 8) 보관 표식만 있고 방 기록에 archived 가 비었어도(reconcile 전) 말을 걸면 되살린다 + 방 별칭(meta.json)·overrides.env 도 돌려놓는다 — 리뷰 I3·I5
+import os
+def retire_room(task, with_mark=True, set_archived=None):
+    s = ms.find_session(f"proj/{task}"); root = Path(s["root"])
+    sd = wg.session_dir(root); sd.mkdir(parents=True, exist_ok=True)
+    (sd / "meta.json").write_text('{"alias": "별칭-%s"}' % task); (sd / "overrides.env").write_text("A=1\n")
+    (root / "scratch.txt").write_text("scratch\n")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "w", cwd=root)
+    h, br = git("rev-parse", "HEAD", cwd=root), git("rev-parse", "--abbrev-ref", "HEAD", cwd=root)
+    kept = wg._archive_losable(root, "proj", br, h, None)
+    ms.tmux_stop(s["tmux"])
+    marina_lifecycle.remove_worktree(root, force=True, keep_images=True)
+    return s, root, h, br, kept
+s, root, h, br, kept = retire_room("feat/j")
+mf = ms.archive_mark_file(root); mf.parent.mkdir(parents=True, exist_ok=True)
+mf.write_text(json.dumps({"at": int(time.time()), "branch": br, "head": h, "backup": None, "cleanupArchive": kept["path"]}))
+check("archived" not in ms.find_session("proj/feat/j"), "시험 준비: archived 비어 있음")
+started, failed = ms.cmd_start("proj/feat/j")
+check(started == ["proj/feat/j"] and root.is_dir(), f"표식만으로 되살림: {started} {failed}")
+check((root / "scratch.txt").exists(), "표식의 cleanupArchive 로 untracked 복원")
+check(not mf.exists(), "표식만 보고 되살렸으면 표식 파일은 지운다(다음 쉼 때 옛 표식이 되살아나지 않게)")
+check("별칭-feat/j" in str(ms.room_alias_of(ms.find_session("proj/feat/j"))) or ms.room_alias_of(ms.find_session("proj/feat/j")) == "별칭-feat/j", "방 별칭 돌아옴")
+check((wg.session_dir(root) / "overrides.env").read_text() == "A=1\n", "overrides.env 돌아옴")
+ms.tmux_stop(ms.find_session("proj/feat/j")["tmux"])
+
+# 9) cleanupArchive 가 표식에서 사라졌어도 MARINA_HOME/cleanup-archive 에서 root 가 같은 가장 최근 보관본을 찾는다 — 리뷰 I4
+s, root, h, br, kept = retire_room("feat/k")
+items = ms.load_sessions()
+for x in items:
+    if x["task"] == "feat/k":
+        x["archived"] = {"at": int(time.time()), "branch": br, "head": h, "backup": None}
+ms.save_sessions(items)
+started, failed = ms.cmd_start("proj/feat/k")
+check(started == ["proj/feat/k"] and (root / "scratch.txt").exists(), f"cleanupArchive 없이도 폴백 복원: {started} {failed}")
+ms.tmux_stop(ms.find_session("proj/feat/k")["tmux"])
+
+# 9b) cleanupArchive 가 None 으로 있으면 "보관할 것 없음" 확정 — 옛 보관본을 찾아 버린 변경을 되살리지 않는다(최종 리뷰 C1)
+s, root, h, br, kept = retire_room("feat/l")
+items = ms.load_sessions()
+for x in items:
+    if x["task"] == "feat/l":
+        x["archived"] = {"at": int(time.time()), "branch": br, "head": h, "backup": None, "cleanupArchive": None}
+ms.save_sessions(items)
+started, failed = ms.cmd_start("proj/feat/l")
+check(started == ["proj/feat/l"] and root.is_dir() and not (root / "scratch.txt").exists(), f"cleanupArchive None 이면 옛 보관본을 안 씀: {started} {failed}")
+ms.tmux_stop(ms.find_session("proj/feat/l")["tmux"])
+
+# 9c) 키가 없을 때 찾은 보관본도 meta.json 의 head 가 방 기록 head 와 같을 때만 쓴다
+s, root, h, br, kept = retire_room("feat/m")
+items = ms.load_sessions()
+for x in items:
+    if x["task"] == "feat/m":
+        x["archived"] = {"at": int(time.time()), "branch": br, "head": "0" * 40, "backup": None}
+ms.save_sessions(items)
+started, failed = ms.cmd_start("proj/feat/m")
+check(started == ["proj/feat/m"] and root.is_dir() and not (root / "scratch.txt").exists(), f"head 가 다른 보관본은 안 씀: {started} {failed}")
+ms.tmux_stop(ms.find_session("proj/feat/m")["tmux"])
+
+# 10) 서브레포 경로 아래 항목은 루트에 풀지 않는다 — 나중에 서브레포를 붙일 때 충돌한다 — 리뷰 I7
+pj = ms.marina_home() / "projects.json"; _pj = pj.read_text()
+d = json.loads(_pj)
+for e in d["projects"]: e["subrepos"] = ["svc"]
+pj.write_text(json.dumps(d))
+sr = Path(sys.argv[1]).parent / "sub-arch"; sr.mkdir(exist_ok=True)
+with tarfile.open(sr / "untracked.tgz", "w:gz") as tf:
+    for nm, data in (("svc/x.txt", b"x"), ("top.txt", b"t")):
+        ti = tarfile.TarInfo(nm); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+root2 = Path(ms.find_session("proj/feat/i")["root"])
+note = ms._restore_archived_files(root2, str(sr), project="proj")
+pj.write_text(_pj)
+check(not (root2 / "svc" / "x.txt").exists() and (root2 / "top.txt").exists(), "서브레포 경로 항목은 안 풀고 나머지는 풂")
+check("svc" in note, f"안내에 서브레포 항목: {note}")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

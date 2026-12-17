@@ -20,6 +20,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tarfile
 import tempfile
 import unicodedata
 import sys
@@ -6079,7 +6080,8 @@ def reconcile_gone(now: float | None = None) -> list[str]:
             if mark is not None:
                 tmux_stop(str(s.get("tmux") or ""))      # 폴더가 없으니 잠금은 풀 것도 없다
                 s["archived"] = {"at": int(mark.get("at") or now), "branch": mark.get("branch"),
-                                 "head": mark.get("head"), "backup": mark.get("backup")}
+                                 "head": mark.get("head"), "backup": mark.get("backup"),
+                                 **({"cleanupArchive": mark["cleanupArchive"]} if "cleanupArchive" in mark else {})}
                 archived_now.append(s)
                 used.add(mf)
                 changed = True
@@ -6545,6 +6547,85 @@ def _project_subrepos(project: str) -> list[str]:
     return []
 
 
+def _restore_archived_files(root: Path, cdir: str, project: str = "") -> str:
+    """자동 정리가 지우기 전 cleanup-archive 에 묶어 둔 안 올린 파일을 되돌린다 — diff.patch(HEAD 대비 전체)를 working 에, staged.patch 는
+    index 에만(diff.patch 가 이미 working 에 담고 있어 --index 로 다시 적용하면 충돌한다), untracked.tgz 는 기존 파일을 덮지 않고 푼다.
+    프로젝트 서브레포 경로 아래 항목은 풀지 않는다(나중에 서브레포를 붙일 때 폴더가 겹쳐 충돌) — 안내에 남긴다.
+    돌려주는 것: 채널에 알릴 한 줄(문제 없으면 빈 문자열)."""
+    d = Path(cdir)
+    if not d.is_dir():
+        return f"보관본 폴더가 없어졌다: {cdir} — 직접 되돌려야 함"
+    bad: list[str] = []
+    for name, flags in (("diff.patch", ["--whitespace=nowarn"]), ("staged.patch", ["--cached", "--whitespace=nowarn"])):
+        f = d / name
+        if f.is_file() and f.stat().st_size:
+            r = subprocess.run(["git", "-C", str(root), "apply", *flags, str(f)], capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                bad.append(f"{name}: {(r.stderr or r.stdout).strip()[-120:]}")
+    tgz = d / "untracked.tgz"
+    if tgz.is_file():
+        subs = [s.strip("/") for s in _project_subrepos(project) if s.strip("/")] if project else []
+        skipped, held = 0, 0
+        try:
+            base = os.path.realpath(root)
+            with tarfile.open(tgz, "r:gz") as tf:
+                for m in tf.getmembers():
+                    dest = os.path.realpath(os.path.join(base, m.name))
+                    if not (m.isfile() or m.isdir()) or not dest.startswith(base + os.sep) or os.path.lexists(dest):
+                        skipped += 1                              # 기존 파일은 덮지 않는다 · 경로 탈출·링크는 풀지 않는다
+                        continue
+                    rel = os.path.relpath(dest, base)
+                    if any(rel == x or rel.startswith(x + os.sep) for x in subs):
+                        held += 1
+                        continue
+                    try:
+                        tf.extract(m, base)
+                    except (OSError, tarfile.TarError):
+                        skipped += 1                              # 한 항목이 깨져도 나머지는 푼다
+        except (OSError, tarfile.TarError) as exc:
+            bad.append(f"untracked.tgz: {exc}")
+        if skipped:
+            bad.append(f"이미 있거나 링크·경로 밖이라 {skipped}개 건너뜀")
+        if held:
+            bad.append(f"서브레포({', '.join(subs)}) 경로 항목 {held}개는 안 풀었다")
+    return f"일부만 되돌렸다({'; '.join(bad)})" + f" — 보관본: {cdir}, 직접 되돌려야 함" if bad else ""
+
+
+def _find_cleanup_archive(root: Path, head: str = "") -> str:
+    """표식·레코드에 cleanupArchive 키가 아예 없을 때(옛 표식) MARINA_HOME/cleanup-archive/<날짜>/<프로젝트>/<이름>/meta.json 중
+    root 가 같고 head 가 방 기록의 head 와 같은 가장 최근(날짜 폴더·mtime) 보관본을 찾는다. 없으면 빈 문자열."""
+    best, best_key = "", ("", 0.0)
+    want = os.path.realpath(str(root))
+    if not head:
+        return ""
+    for mj in (marina_home() / "cleanup-archive").glob("*/*/*/meta.json"):
+        day = mj.parent.parent.parent.name
+        if not re.fullmatch(r"\d{8}", day):
+            continue
+        try:
+            meta = json.loads(mj.read_text(encoding="utf-8"))
+            if os.path.realpath(str(meta.get("root") or "")) != want or str(meta.get("head") or "") != head:
+                continue
+            key = (day, mj.stat().st_mtime)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if key >= best_key:
+            best, best_key = str(mj.parent), key
+    return best
+
+
+def _restore_workspace_meta(s: dict[str, Any], cdir: str) -> None:
+    """보관본의 workspace-meta/(방 별칭 meta.json·overrides.env)를 방의 세션 폴더로 돌려놓는다. 이미 있으면 덮지 않는다."""
+    src = Path(cdir) / "workspace-meta"
+    dest = _room_meta_file(s)
+    if not dest or not src.is_dir():
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    for f in src.iterdir():
+        if f.is_file() and not (dest.parent / f.name).exists():
+            shutil.copy2(f, dest.parent / f.name)
+
+
 def restore_archived_worktree(s: dict[str, Any]) -> None:
     """보관된 방(자동 GC 가 폴더만 지움)의 작업 폴더를 **같은 경로**에 되살린다 — 대화 기록 폴더 키가 같아야 이어진다.
     브랜치 → backup 브랜치 → head sha(방 이름으로 새 브랜치) 순. 설치(pnpm install 등)는 안 한다(에이전트가 필요할 때).
@@ -6570,11 +6651,20 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
     subs = _project_subrepos(str(s.get("project") or ""))
     s["_restoreNote"] = (f"루트만 되살렸다 — 서브레포({', '.join(subs)})는 안 붙었어. 대시보드의 서브레포 붙이기(attach)나 "
                          f"attach-detached-subrepos.sh 로 붙여야 해") if subs else ""
+    cdir = str(arch.get("cleanupArchive") or "") if "cleanupArchive" in arch else _find_cleanup_archive(root, str(arch.get("head") or ""))    # None = 보관할 것 없음 확정
+    if cdir:                                             # 실패해도 방은 계속 띄운다 — 안내 한 줄만
+        try:
+            lost = _restore_archived_files(root, cdir, str(s.get("project") or ""))
+            _restore_workspace_meta(s, cdir)
+        except Exception as exc:
+            lost = f"보관 파일 되돌리기 실패({exc!r}) — 보관본: {cdir}, 직접 되돌려야 함"
+        if lost:
+            s["_restoreNote"] = (s["_restoreNote"] + "\n" if s["_restoreNote"] else "") + lost
     if s.get("channelId"):
         try:
             dc = Discord(read_token(load_config()))
             try:
-                dc.send_message(str(s["channelId"]), "📦 작업 폴더 되살리는 중 — 설치가 필요하면 시간이 걸릴 수 있어" + (f"\n{s['_restoreNote']}" if subs else ""))
+                dc.send_message(str(s["channelId"]), "📦 작업 폴더 되살리는 중 — 설치가 필요하면 시간이 걸릴 수 있어" + (f"\n{s['_restoreNote']}" if s["_restoreNote"] else ""))
             except Exception:
                 pass
             set_archived_topic(dc, str(s["channelId"]), False)
@@ -6604,9 +6694,18 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
         if tmux_alive(name):
             continue
         root = Path(str(s.get("root") or ""))
+        mark_used: "Path | None" = None
+        if not s.get("archived") and s.get("root") and not root.is_dir() and _dev(s):
+            mark = _read_mark(archive_mark_file(s["root"]))      # reconcile_gone 이 표식을 옮기기 전에 말이 오면 — 표식을 먼저 반영
+            if mark is not None:
+                s["archived"] = {"at": int(mark.get("at") or time.time()), "branch": mark.get("branch"), "head": mark.get("head"),
+                                 "backup": mark.get("backup"), **({"cleanupArchive": mark["cleanupArchive"]} if "cleanupArchive" in mark else {})}
+                mark_used = archive_mark_file(s["root"])
         if s.get("archived") and s.get("root") and not root.is_dir():
             try:
                 restore_archived_worktree(s)
+                if mark_used:                              # 표식만 보고 되살렸으면 표식도 지운다 — 남으면 다음 쉼 때 옛 표식이 되살아난다
+                    mark_used.unlink(missing_ok=True)
                 note = s.pop("_restoreNote", "")
                 if note:
                     first = f"[마리나] {note}\n\n{first}" if first else f"[마리나] {note}"

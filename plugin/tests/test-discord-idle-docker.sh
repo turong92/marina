@@ -79,6 +79,58 @@ ms.tmux_start = lambda *a, **k: None
 ms.tmux_alive = lambda name: False
 ms.cmd_start("proj/feat/a")
 check(not any("start" in c for c in calls()), f"띄울 때 도커 안 켬: {calls()}")
+
+# 형(2026-12-17): 내린 방의 작업 폴더는 컨테이너를 멈춘 뒤 `marina worktree retire <root>` 로 바로 치운다 — 채팅방·runtime 없음은 건너뜀, 실패해도 던지지 않음
+import marina_discord_idle as mi
+import marina_discord_bot as mb
+logs = []; mb._log = lambda m, *a, **k: logs.append(str(m))
+fb = home / "fakemarina"
+fb.write_text('#!/bin/sh\necho "$*" >> "$MARINA_HOME/retire.log"\necho \'{"removed": true, "archived": "/arch/x"}\'\n')
+fb.chmod(0o755)
+rl = home / "retire.log"
+os.environ["MARINA_RUNTIME_BIN"] = str(fb)
+mi.Idler._retire_folder(rec, "proj/feat/a")
+check(rl.exists() and rl.read_text().strip() == f"worktree retire {rec['root']}", f"retire 호출: {rl.read_text() if rl.exists() else None}")
+check(any("작업 폴더 치움" in m and "/arch/x" in m for m in logs), f"로그: {logs}")
+rl.unlink()
+mi.Idler._retire_folder(dict(rec, kind="chat"), "proj/chat")
+check(not rl.exists(), "채팅방은 폴더를 안 치운다")
+os.environ["MARINA_RUNTIME_BIN"] = "none"
+mi.Idler._retire_folder(rec, "proj/feat/a")
+check(not rl.exists(), "runtime 없으면 건너뜀")
+fb.write_text('#!/bin/sh\necho boom >&2\nexit 3\n')
+os.environ["MARINA_RUNTIME_BIN"] = str(fb)
+mi.Idler._retire_folder(rec, "proj/feat/a")     # 던지지 않는다
+check(any("작업 폴더 남김" in m for m in logs), f"실패 로그: {logs}")
+
+# 리뷰 I3: 폴더 치우기는 방 잠금(wake.lock) 안에서 — 깨우기·재시작 중이면(못 잡으면) 건너뛴다(다음 기회는 7일 자동 정리)
+fb.write_text('#!/bin/sh\necho "$*" >> "$MARINA_HOME/retire.log"\necho \'{"removed": true, "archived": "/arch/x"}\'\n')
+ms._write_json(sd / ms.IDLE_DOCKER_FILE, {"projects": ["proj-a"]})
+if rl.exists(): rl.unlink()
+with ms.room_lock(sd) as got:
+    check(got, "시험 준비: 방 잠금을 잡아야")
+    mi.Idler._stop_docker(rec, sd, "proj/feat/a")
+check(not rl.exists(), "방 잠금을 못 잡으면 폴더를 안 치운다")
+# 치운 뒤엔 idle-docker.json 을 지운다 — 폴더가 없는데 'marina start 로 켜라' 안내가 나가면 틀린다. 못 치웠으면 그대로 둔다
+mi.Idler._stop_docker(rec, sd, "proj/feat/a")
+check(rl.exists() and not (sd / ms.IDLE_DOCKER_FILE).exists(), f"치웠으면 idle-docker.json 도 지운다: retire={rl.exists()} file={(sd / ms.IDLE_DOCKER_FILE).exists()}")
+# 최종 리뷰 I1: retire 동안 온 글은 wake() 가 잠금 때문에 busy 로 끝난다 — 잠금을 놓은 직후 깨우기를 한 번 더 건다(잠금 안에서가 아니라)
+woken = []
+def _fake_wake(ch):
+    with ms.room_lock(sd) as free:
+        woken.append((ch, free))
+mi._spawn_wake = _fake_wake
+ms._write_json(sd / ms.IDLE_DOCKER_FILE, {"projects": ["proj-a"]})
+mi.Idler._stop_docker(dict(rec, channelId="C123"), sd, "proj/feat/a")
+check(woken == [("C123", True)], f"retire 끝나고 잠금 놓은 뒤 깨우기를 한 번 더: {woken}")
+woken.clear()
+with ms.room_lock(sd) as got:
+    mi.Idler._stop_docker(dict(rec, channelId="C123"), sd, "proj/feat/a")
+check(woken == [], f"잠금을 못 잡아 retire 를 안 했으면 깨우지 않는다: {woken}")
+fb.write_text('#!/bin/sh\necho \'{"removed": false, "reason": "x"}\'\n')
+ms._write_json(sd / ms.IDLE_DOCKER_FILE, {"projects": ["proj-a"]})
+mi.Idler._retire_folder(rec, "proj/feat/a")
+check((sd / ms.IDLE_DOCKER_FILE).exists(), "못 치웠으면 idle-docker.json 은 그대로")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

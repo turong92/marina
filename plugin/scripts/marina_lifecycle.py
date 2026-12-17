@@ -212,7 +212,8 @@ def cleanup_session(root: Path) -> dict[str, Any]:
         shutil.rmtree(path)
     return {"removed": str(path)}
 
-def remove_git_worktree(source_repo: Path, target: Path, force: bool = False) -> dict[str, Any]:
+def remove_git_worktree(source_repo: Path, target: Path, force: bool = False, rmtree_fallback: bool | None = None) -> dict[str, Any]:
+    # rmtree_fallback: 실패 시 폴더째 지우는 폴백을 force 와 따로 정한다(None = force 를 따름). 자동 정리는 git 의 force 만 쓰고 폴백은 끈다.
     if not target.exists():
         return {"missing": str(target)}
     args = ["worktree", "remove"]
@@ -225,7 +226,7 @@ def remove_git_worktree(source_repo: Path, target: Path, force: bool = False) ->
     except subprocess.CalledProcessError as exc:
         # 고아/깨진 워크트리는 'git worktree remove' 가 실패('not a working tree' 등) → 폴더가 남는다.
         # force 면 폴더 직접 정리 + prune 으로 메타데이터까지 청소(깨진 워크트리도 실제로 삭제되게).
-        if force:
+        if force if rmtree_fallback is None else rmtree_fallback:
             shutil.rmtree(target, ignore_errors=True)
             try:
                 git_output(["worktree", "prune"], source_repo)
@@ -467,9 +468,11 @@ def reclaim_worktree_docker(root: Path, volumes: str = "all") -> dict[str, Any]:
     return out
 
 
-def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, volumes: str = "all") -> dict[str, Any]:
+def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, volumes: str = "all", root_guard=None) -> dict[str, Any]:
     """워크트리 삭제. keep_images=False(기본)면 그 compose 프로젝트의 이미지·볼륨도 함께 회수한다
-    (결과 `reclaim` — freedMb·errors). 회수가 실패해도 삭제는 진행한다."""
+    (결과 `reclaim` — freedMb·errors). 회수가 실패해도 삭제는 진행한다.
+    root_guard(자동 정리): 미커밋 검사를 대신해 도커 회수 뒤·삭제 직전에 부르는 확인 — 예외를 던지면 지우지 않는다(results.root.error).
+    루트에만 git --force 를 쓰고(보관한 미커밋·untracked 를 폐기), 남의 잠금 검사·서브레포 삭제·rmtree 폴백은 force 를 따르지 않는다."""
     # 전역 대시보드는 프로젝트 worktree 밖(marina 레포)에서 돌므로 "자기 세션 삭제" 가드 불요.
     # 원본(main) 보호 — 레지스트리 root 일치(subrepos=[] 단일레포도 커버) 또는 서브레포 .git 존재.
     project = project_for(root)
@@ -477,7 +480,7 @@ def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, 
         raise ValueError("원본 체크아웃(main)은 삭제할 수 없습니다")
 
     status = worktree_status(root)
-    if not status["clean"] and not force:
+    if not status["clean"] and not (force or root_guard):
         raise ValueError("변경사항이 있어 삭제할 수 없습니다 (force 로 폐기+삭제 가능): " + json.dumps(status, ensure_ascii=False))
 
     # git 표준 잠금 = 쓰는 중(Discord 세션 등). 남이 잠갔으면 force 없이 안 지운다(분리 A, 스펙 3장).
@@ -501,6 +504,12 @@ def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, 
             reclaim_result = reclaim_worktree_docker(root, volumes=volumes)
         except Exception as exc:
             reclaim_result = {"images": [], "volumes": [], "freedMb": 0, "errors": [str(exc)[-200:]]}
+    if root_guard is not None:
+        try:
+            root_guard()
+        except Exception as exc:
+            return {"subrepos": {}, "branches": {}, "reclaim": reclaim_result,
+                    "root": {"error": f"삭제 직전 확인 실패 — 지우지 않음: {str(exc)[-200:]}", "path": str(root)}}
     cleanup_session(root)
     bootout_session_dashboard(sid)
 
@@ -526,11 +535,16 @@ def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, 
         elif target.exists():
             results["subrepos"][repo] = {"error": f"source repo not found: {source_repo}", "path": str(target)}
 
+    # 자동 정리(root_guard)의 루트 --force 는 남은 중첩 레포까지 지운다 — 서브레포 삭제가 하나라도 실패했으면 루트를 지우지 않는다.
+    if root_guard is not None and any("error" in (v or {}) for v in results["subrepos"].values()):
+        results["root"] = {"error": "서브레포 삭제 실패 — 루트를 지우지 않음", "path": str(root)}
+        return results
+
     # force 거나 낡은 잠금 — git 은 잠긴 워크트리를 안 지우므로 **지우기 직전에** 푼다
     # (앞 단계가 실패하면 잠금이 그대로 남아야 한다 — 실측: stop_all 실패로 잠금만 풀린 채 남았음)
     if worktree_lock(root):
         subprocess.run(["git", "-C", str(root), "worktree", "unlock", str(root)], capture_output=True, timeout=10)
-    results["root"] = remove_git_worktree(main_checkout, root, force=force)
+    results["root"] = remove_git_worktree(main_checkout, root, force=force or root_guard is not None, rmtree_fallback=force)
     # 루트 레포 브랜치 정리: claude worktree 는 claude/<id> 를 물고 있음. codex 루트는 보통
     # detached HEAD 라 root_branch 가 비어 스킵되지만, 브랜치 체크아웃이면 동일하게 -d 시도.
     if root_branch and re.match(r"^(codex|claude)/", root_branch) and "removed" in (results["root"] or {}):

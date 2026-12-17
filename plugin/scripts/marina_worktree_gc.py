@@ -18,6 +18,8 @@
       서브레포로 같은 이름의 브랜치로 fetch 해 보존.
   (c) 서브레포 밖의 진짜 untracked/미커밋 파일이 있으면 삭제 대상에서 빼고 사유를 남긴다.
       (서브레포 안의 미커밋도 같은 이유로 뺀다 — remove 는 서브레포를 --force 로 지운다.)
+      단 자동 정리(archive=True)는 서브레포 밖 미커밋·untracked·다시 못 만드는 ignored 를 막지 않고, 지우기 직전
+      MARINA_HOME/cleanup-archive/<날짜>/<projectId>/<폴더>/ 에 diff.patch·untracked.tgz·meta.json 으로 묶어 둔 뒤 지운다(형 2026-12-17).
 
 **잠든 방**: 잠금 주인이 방(Discord 세션)이고 방이 꺼져 있으면(에이전트 프로세스·그 폴더의 tmux 창 없음) 잠금을 활동으로
 안 치고 기한만 SLEEPING_ROOM_DAYS(14)로 늘린다. 자동 삭제(auto_tick → gc_remove(auto=True))는 이 잠금을 풀고 지우며
@@ -36,13 +38,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 from typing import Any
 
 from marina_state import MARINA_HOME, _env
-from marina_registry import discover_all_roots, is_source_checkout, project_label, source_root_for
-from marina_paths import read_meta, session_id
+from marina_registry import discover_all_roots, is_source_checkout, project_label, source_root_for, subrepos_of, project_for
+from marina_paths import read_meta, session_dir, session_id
 
 GC_DAYS_DEFAULT = int(_env("GC_DAYS", "7"))      # 2026-09-17 형: "7일 사용 안 한 거 자동 gc" (배지·CLI·자동 정리가 같은 기준)
 SLEEPING_ROOM_DAYS = 14      # 형(2026-12-17): 잠든 방(Discord 방 잠금만 남고 꺼진 것)은 최소 14일은 둔다 — 일반 기본 7일은 그대로
@@ -320,13 +323,9 @@ def _unpushed_count(repo: Path) -> int | None:
 def _own_changes(repo: Path) -> tuple[list[str], list[str]]:
     """(미커밋 수정, untracked) — 중첩 레포·마리나 자기 폴더는 뺀다(방 상태 판정과 같은 규칙)."""
     from marina_worktrees import own_changed_paths
-    try:   # _git 은 strip 을 한다 — porcelain 의 첫 레코드(" M a") 앞 공백이 날아가면 경로가 뭉개진다
-        out = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "-z"], capture_output=True, text=True, timeout=120)
-    except Exception:
-        return [], []
-    if out.returncode != 0:
-        return [], []
-    text = out.stdout
+    # _git 은 strip 을 한다 — porcelain 의 첫 레코드(" M a") 앞 공백이 날아가면 경로가 뭉개진다. 사용자 설정(untracked 숨김)에 흔들리지 않게 -unormal,
+    # 비 UTF-8 이름은 surrogateescape. 못 읽으면 "변경 없음"이 아니라 예외 — 모르는 채 보관 안 하고 지우면 untracked 를 잃는다.
+    text = _git_bytes(repo, "status", "--porcelain", "-z", "-unormal", timeout=120).decode("utf-8", "surrogateescape")
     own = set(own_changed_paths(text, repo))
     modified: list[str] = []
     untracked: list[str] = []
@@ -361,8 +360,290 @@ def _preserve_into(main_repo: Path, src_repo: Path, sha: str, name: str, apply: 
     return item
 
 
-def guard_report(root: Path, apply: bool = False, date: str | None = None, strict: bool = False) -> dict[str, Any]:
-    """삭제 전 가드 (a)(b)(c). apply=False 면 계획만(쓰기 0). eligible=False 면 삭제 대상에서 뺀다."""
+CLEANUP_ARCHIVE_DIR = MARINA_HOME / "cleanup-archive"   # 형(2026-12-17): 자동 정리가 지우기 직전 묶어 두는 "안 올린 파일" 보관소(<날짜>/<projectId>/<폴더>/)
+_ARCHIVE_IGNORED_LIMIT = 500
+
+
+def _newest_mtime(root: Path, rels: list[str], now: float) -> float:
+    """rels(미커밋·untracked 경로, 폴더면 안의 파일까지)의 가장 최근 mtime. 이미 지워진 파일은 건너뛴다.
+    그 밖에 읽을 수 없는 것은 now(주입)로 본다(모르면 최근)."""
+    newest = 0.0
+    for rel in rels:
+        p = root / rel
+        try:
+            newest = max(newest, p.lstat().st_mtime)
+            if p.is_dir() and not p.is_symlink():
+                for dirpath, _dirs, files in os.walk(p):
+                    for name in files:
+                        try:
+                            newest = max(newest, os.lstat(os.path.join(dirpath, name)).st_mtime)
+                        except FileNotFoundError:
+                            continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return now
+    return newest
+
+
+_ARCHIVE_DIFF_OPTS = ["--binary", "--no-textconv", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3"]   # 사용자 git 설정(noprefix·textconv·ext diff)에 흔들리지 않게
+ARCHIVE_MAX_BYTES = 500 * 1024 * 1024          # 보관 한 폴더의 untracked·ignored 합산 상한 — 넘으면 보관 실패=지우지 않음
+CLEANUP_ARCHIVE_KEEP_DAYS = 30                 # cleanup-archive 날짜 폴더는 이 일수가 지나면 auto_tick 이 지운다
+_NESTED_WALK_LIMIT = 20000
+
+
+def _git_bytes(repo: Path, *args: str, timeout: float = 300) -> bytes:
+    out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=timeout)
+    if out.returncode != 0:
+        raise RuntimeError(f"git {args[0]} 실패: " + out.stderr.decode("utf-8", "replace")[-200:])
+    return out.stdout
+
+
+def _contains_git(path: Path) -> bool:
+    """path 안(어느 깊이든)에 .git 이 있는가. 다 못 보면(너무 많음·못 읽음) 있다고 본다 — 모르면 막는다."""
+    errors: list[OSError] = []
+    walked = 0
+    for dirpath, dirnames, filenames in os.walk(path, onerror=errors.append):
+        if ".git" in dirnames or ".git" in filenames:
+            return True
+        base = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not _untracked_regenerable_path((base / d).relative_to(path).as_posix() + "/")]   # 상대경로로 — 절대경로에 node_modules 가 있어도 안쪽을 건너뛰지 않게
+        walked += len(dirnames) + len(filenames)
+        if walked > _NESTED_WALK_LIMIT:
+            return True
+    return bool(errors)
+
+
+def _hidden_nested(root: Path, status_text: str) -> str | None:
+    """git status 에서 own_changed_paths 가 빼 버리는 것 — 중첩 레포(깊이·이름 무관)와 gitlink(서브모듈) 변경. 있으면 그 경로.
+    깊이 1의 점 없는 서브레포(nested_repos)는 가드·remove_worktree 가 따로 다룬다."""
+    known = set(nested_repos(root))
+    gitlinks: set[str] | None = None
+    records = [r for r in status_text.split("\0") if r.strip()]
+    i = 0
+    while i < len(records):
+        rec = records[i]
+        i += 1
+        if rec[:1] in ("R", "C"):
+            i += 1
+        path = rec[3:] if len(rec) > 3 else ""
+        if not path or path.rstrip("/") == ".workspace" or path.startswith(".workspace/"):
+            continue
+        if rec.startswith("?? "):
+            if path.endswith("/") and path.rstrip("/") not in known and not _untracked_regenerable(root, path) and _contains_git(root / path):
+                return path
+            continue
+        if gitlinks is None:
+            gitlinks = {e.split(b"\t", 1)[1].decode("utf-8", "surrogateescape") for e in _git_bytes(root, "ls-files", "-s", "-z").split(b"\0")
+                        if e.startswith(b"160000 ") and b"\t" in e}
+        if path.rstrip("/") in gitlinks:
+            return path
+    return None
+
+
+def _archive_files(root: Path, ignored: list[str]) -> list[str]:
+    """tar 에 담을 파일 목록(파일 단위·정렬) — untracked 는 `git ls-files --others --exclude-standard`, ignored 는 unrecoverable_ignored 결과를 파일로 풀어서.
+    폴더째 add 하면 그 안의 ignored 빌드 산출물까지 GB 로 들어간다."""
+    files: set[str] = set()
+    for raw in _git_bytes(root, "ls-files", "-z", "--others", "--exclude-standard").split(b"\0"):
+        rel = os.fsdecode(raw)
+        if rel and not rel.endswith("/") and not _untracked_regenerable_path(rel) and ".workspace" not in rel.split("/"):
+            files.add(rel)
+    for entry in ignored:
+        rel = entry.rstrip("/")
+        p = root / rel
+        if p.is_symlink():
+            continue
+        if p.is_file():
+            files.add(rel)
+        elif p.is_dir():
+            for dirpath, dirnames, names in os.walk(p):
+                base = Path(dirpath)
+                dirnames[:] = [d for d in dirnames if not _regenerable_path((base / d).relative_to(root).as_posix())]
+                for name in names:
+                    f = base / name
+                    frel = f.relative_to(root).as_posix()
+                    if not f.is_symlink() and not _regenerable_path(frel):
+                        files.add(frel)
+    return sorted(files)
+
+
+def _loss_snapshot(root: Path) -> dict[str, Any]:
+    """지우면 잃는 것의 한 장면 — 보관할 것(modified·untracked·ignored·files·diff·staged)과 지문(fp). 보관할 수 없으면 RuntimeError.
+    같은 함수로 삭제 직전에 다시 떠서 지문이 같을 때만 지운다."""
+    status = _git_bytes(root, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none",
+                        timeout=120).decode("utf-8", "surrogateescape")    # 사용자 git 설정(untracked 숨김·서브모듈 무시)에 흔들리지 않게
+    bad = _hidden_nested(root, status)
+    if bad:
+        raise RuntimeError(f"중첩 레포·서브모듈({bad})은 보관할 수 없다")
+    registered = set(subrepos_of(root))
+    loose = [n for n in nested_repos(root) if n not in registered]
+    if loose:                                  # 등록 안 된 깊이 1 클론은 루트 --force 가 폴더째 지운다 — 마리나가 되살리지도 못한다
+        raise RuntimeError(f"등록 안 된 중첩 레포({', '.join(loose[:3])})는 보관할 수 없다")
+    external = root / ".workspace" / "external"
+    if not (root / ".workspace").is_symlink() and external.is_dir() and any(external.iterdir()):   # 링크면 공용 폴더 — 그 안은 이 방 것이 아니다
+        raise RuntimeError(".workspace/external 에 외부 레포가 있어 보관할 수 없다")
+    heads: dict[str, str] = {}
+    for name in nested_repos(root):
+        if _git_bytes(root / name, "status", "--porcelain", "-z", "-unormal", timeout=120).strip(b"\0"):
+            raise RuntimeError(f"서브레포 {name} 에 미커밋 변경이 있어 보관할 수 없다")
+        heads[name] = _git_ok(root / name, "rev-parse", "--verify", "-q", "HEAD")
+    modified, untracked_all = _own_changes(root)
+    untracked = [p for p in untracked_all if not _untracked_regenerable(root, p)]
+    ignored = unrecoverable_ignored(root, limit=_ARCHIVE_IGNORED_LIMIT)
+    if any("판단 불가" in x for x in ignored) or len(ignored) >= _ARCHIVE_IGNORED_LIMIT:
+        raise RuntimeError("gitignore 파일을 다 헤아릴 수 없어 보관할 수 없다")
+    files = _archive_files(root, ignored)
+    stats: list[list[Any]] = []
+    total = 0
+    for rel in files:
+        st = os.lstat(root / rel)
+        total += st.st_size
+        if total > ARCHIVE_MAX_BYTES:
+            raise RuntimeError(f"보관 크기 상한({ARCHIVE_MAX_BYTES // (1024 * 1024)}MB)을 넘어 보관할 수 없다")
+        stats.append([rel, st.st_size, st.st_mtime_ns])
+    diff = _git_bytes(root, "diff", "HEAD", *_ARCHIVE_DIFF_OPTS)
+    staged = _git_bytes(root, "diff", "--cached", *_ARCHIVE_DIFF_OPTS)
+    if total + len(diff) + len(staged) > ARCHIVE_MAX_BYTES:
+        raise RuntimeError(f"보관 크기 상한({ARCHIVE_MAX_BYTES // (1024 * 1024)}MB)을 넘어 보관할 수 없다")
+    h = hashlib.sha256()
+    h.update(json.dumps([modified, untracked, stats, heads], ensure_ascii=True).encode())
+    h.update(b"\0" + diff + b"\0" + staged)
+    return {"modified": modified, "untracked_all": untracked_all, "untracked": untracked, "ignored": ignored, "files": files,
+            "diff": diff, "staged": staged, "fp": h.hexdigest()}
+
+
+def _archive_losable(root: Path, project_id: str, branch: str | None, head: str, backup: str | None) -> dict[str, Any]:
+    """지우기 직전 미커밋 수정(diff.patch·staged.patch)·untracked·다시 못 만드는 ignored(untracked.tgz, 파일 단위)를 CLEANUP_ARCHIVE_DIR 에 묶는다.
+    {"path": 보관 폴더 또는 None(보관할 것 없음), "force": 삭제에 force 가 필요한가(stray 용), "fp": 삭제 직전 재확인용 지문}.
+    실패(중첩 레포·크기 상한 포함)하면 예외 — 그러면 지우지 않는다."""
+    snap = _loss_snapshot(root)
+    modified, untracked, ignored = snap["modified"], snap["untracked"], snap["ignored"]
+    force = bool(modified or snap["untracked_all"])
+    kept = untracked + ignored
+    sdir = session_dir(root)                  # 쉴 때마다 cleanup_session 이 지우는 방 별칭(meta.json)·overrides.env — 되살릴 때 돌려놓게 같이 담는다
+    ws_meta = [sdir / n for n in ("meta.json", "overrides.env") if (sdir / n).is_file()]
+    if not (modified or kept or snap["files"] or snap["diff"] or snap["staged"] or ws_meta):   # 보관 여부는 스냅샷(ls-files·diff)으로도 — status 파싱이 비어도 파일을 잃지 않게
+        return {"path": None, "force": force, "fp": snap["fp"]}
+    slug = re.sub(r"[^0-9A-Za-z._-]+", "-", str(project_id or "")).strip("-.") or "project"
+    base = CLEANUP_ARCHIVE_DIR / time.strftime("%Y%m%d") / slug
+    name = session_id(root)
+    dest = base / name
+    n = 1
+    while dest.exists():                      # 같은 날 같은 이름이 또 있으면 덮지 않는다
+        n += 1
+        dest = base / f"{name}-{n}"
+    try:
+        dest.mkdir(parents=True)
+        if modified or snap["diff"]:
+            (dest / "diff.patch").write_bytes(snap["diff"])
+        if snap["staged"]:
+            (dest / "staged.patch").write_bytes(snap["staged"])
+        if snap["files"]:
+            with tarfile.open(dest / "untracked.tgz", "w:gz") as tf:
+                for rel in snap["files"]:
+                    tf.add(str(root / rel), arcname=rel, recursive=False)
+        if ws_meta:
+            (dest / "workspace-meta").mkdir()
+            for f in ws_meta:
+                shutil.copy2(f, dest / "workspace-meta" / f.name)
+        (dest / "meta.json").write_text(json.dumps({"root": str(root), "branch": branch or None, "head": head, "backup": backup,
+                                                    "modified": modified, "kept": kept}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    return {"path": str(dest), "force": force, "fp": snap["fp"]}
+
+
+def _unchanged_since_archive(root: Path, fp: str) -> None:
+    """삭제 바로 앞 재확인 — 보관 뒤 파일이 바뀌었으면(방이 열려 고침) RuntimeError. 보관에 없는 변경을 지우지 않는다."""
+    if _loss_snapshot(root)["fp"] != fp:
+        raise RuntimeError("보관 뒤 파일이 바뀌어 지우지 않음(보관에 없는 변경)")
+
+
+def _archived_room_refs() -> tuple[set[str], set[str]]:
+    """아직 보관 상태인 방이 가리키는 (root, 보관본 경로) — sessions.json 의 archived 레코드 + worktree-archive 표식. 못 읽으면 예외(모름)."""
+    roots: set[str] = set()
+    paths: set[str] = set()
+
+    def add(root: Any, cleanup: Any) -> None:
+        if root:
+            roots.update({str(root), os.path.realpath(str(root))})
+        if cleanup:
+            paths.add(str(cleanup))
+
+    sessions = MARINA_HOME / "sessions.json"
+    if sessions.exists():
+        data = json.loads(sessions.read_text(encoding="utf-8"))
+        items = data.get("sessions") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("sessions.json 모양이 예상과 다르다")
+        for rec in items:
+            arch = rec.get("archived") if isinstance(rec, dict) else None
+            if arch:
+                add(rec.get("root"), arch.get("cleanupArchive") if isinstance(arch, dict) else None)
+    if ARCHIVE_DIR.is_dir():
+        for f in ARCHIVE_DIR.glob("*.json"):
+            mark = json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(mark, dict):
+                add(mark.get("root"), mark.get("cleanupArchive"))
+    return roots, paths
+
+
+def prune_cleanup_archive(now: float | None = None, keep_days: int = CLEANUP_ARCHIVE_KEEP_DAYS) -> list[str]:
+    """cleanup-archive/<YYYYMMDD> 폴더 중 keep_days 가 지난 것을 지운다. 날짜 모양이 아닌 이름·심링크는 건드리지 않는다.
+    단 그 보관본의 방이 아직 보관 상태(sessions.json archived·worktree-archive 표식)면 그 보관본은 둔다 — 방 기록이 없는 것만 지운다.
+    방 기록을 못 읽으면 아무것도 지우지 않는다. 날짜 폴더째 지운 이름 목록."""
+    now = time.time() if now is None else now
+    removed: list[str] = []
+    if not CLEANUP_ARCHIVE_DIR.is_dir():
+        return removed
+    refs: tuple[set[str], set[str]] | None = None
+    for child in sorted(CLEANUP_ARCHIVE_DIR.iterdir()):
+        if not re.fullmatch(r"\d{8}", child.name) or child.is_symlink() or not child.is_dir():
+            continue
+        try:
+            made = time.mktime(time.strptime(child.name, "%Y%m%d"))
+        except ValueError:
+            continue
+        if now - made <= keep_days * 86400:
+            continue
+        try:
+            if refs is None:
+                refs = _archived_room_refs()
+            held: list[Path] = []
+            for meta in child.glob("*/*/meta.json"):
+                if meta.parent.parent.is_symlink():
+                    continue                                 # 심링크 프로젝트 폴더는 밖을 가리킨다 — 건드리지 않는다
+                try:
+                    root = str(json.loads(meta.read_text(encoding="utf-8")).get("root") or "")
+                except (OSError, ValueError, AttributeError):
+                    held.append(meta.parent)                 # 이 보관본의 방을 모른다 — 이것만 두고 나머지는 계속
+                    continue
+                if str(meta.parent) in refs[1] or (root and (root in refs[0] or os.path.realpath(root) in refs[0])):
+                    held.append(meta.parent)
+        except Exception:
+            return removed                                   # 방 기록(sessions.json·표식)을 못 읽었다 — 모르면 지우지 않는다
+        if not held:
+            shutil.rmtree(child, ignore_errors=True)
+            if not child.exists():
+                removed.append(child.name)
+            continue
+        for proj in [p for p in child.iterdir() if p.is_dir() and not p.is_symlink()]:
+            for arch in [a for a in proj.iterdir() if a not in held]:
+                if arch.is_dir() and not arch.is_symlink():
+                    shutil.rmtree(arch, ignore_errors=True)
+                else:
+                    arch.unlink(missing_ok=True)
+            if not any(proj.iterdir()):
+                proj.rmdir()
+    return removed
+
+
+def guard_report(root: Path, apply: bool = False, date: str | None = None, strict: bool = False, archive: bool = False) -> dict[str, Any]:
+    """삭제 전 가드 (a)(b)(c). apply=False 면 계획만(쓰기 0). eligible=False 면 삭제 대상에서 뺀다.
+    archive=True(자동 정리)면 서브레포 밖 미커밋·untracked·다시 못 만드는 ignored 가 있어도 막지 않고 out["archive"] 에 싣는다 —
+    gc_remove 가 지우기 직전 _archive_losable 로 묶어 둔다."""
     out: dict[str, Any] = {"eligible": True, "reasons": [], "backups": []}
     try:
         main = source_root_for(root)
@@ -376,25 +657,36 @@ def guard_report(root: Path, apply: bool = False, date: str | None = None, stric
     bname = backup_branch_name(name, date)
 
     # (c) 서브레포 밖 진짜 untracked/미커밋 — 잃을 수 있는 것은 자동으로 지우지 않는다
-    modified, untracked = _own_changes(root)
+    try:
+        modified, untracked = _own_changes(root)
+    except Exception as exc:                                               # 변경을 못 읽으면 "없다"가 아니라 모른다 — 제외
+        out["eligible"] = False
+        out["reasons"].append(f"git status 실패 — 변경 여부를 몰라 제외: {str(exc)[-120:]}")
+        return out
     regen = [p for p in untracked if _untracked_regenerable(root, p)]       # untracked 생성물(.generated 등)은 다시 만든다
     if regen:
         out["regenUntracked"] = regen                                      # 사람이 고를 때도 보이게 — 삭제 직전 gc_remove 가 지운다
     untracked = [p for p in untracked if p not in regen]
-    if untracked:
+    if untracked and not archive:
         out["eligible"] = False
         out["reasons"].append(f"untracked {len(untracked)}개: " + ", ".join(untracked[:3]) + (" …" if len(untracked) > 3 else ""))
-    if modified:
+    if modified and not archive:
         out["eligible"] = False
         out["reasons"].append(f"미커밋 수정 {len(modified)}개: " + ", ".join(modified[:3]) + (" …" if len(modified) > 3 else ""))
 
-    # (d) 다시 못 만드는 gitignore 파일 — strict(자동 정리)면 제외, 아니면(사람이 고를 때) 경고로만 싣는다
-    lost = unrecoverable_ignored(root)
+    # (d) 다시 못 만드는 gitignore 파일 — strict(자동 정리)면 제외, 아니면(사람이 고를 때) 경고로만 싣는다. archive 면 보관한다(헤아릴 수 없을 때만 제외)
+    lost = unrecoverable_ignored(root, limit=_ARCHIVE_IGNORED_LIMIT if archive else 20)
     if lost:
         out["ignoredLocal"] = lost
-        if strict:
+        if archive:
+            if any("판단 불가" in x for x in lost) or len(lost) >= _ARCHIVE_IGNORED_LIMIT:
+                out["eligible"] = False
+                out["reasons"].append(f"gitignore 된 로컬 파일을 다 헤아릴 수 없어 보관 불가: " + ", ".join(lost[:3]) + (" …" if len(lost) > 3 else ""))
+        elif strict:
             out["eligible"] = False
             out["reasons"].append(f"gitignore 된 로컬 파일 {len(lost)}개(자동 삭제 제외): " + ", ".join(lost[:3]) + (" …" if len(lost) > 3 else ""))
+    if archive and (modified or untracked or lost):
+        out["archive"] = {"modified": modified, "untracked": untracked, "ignored": lost}
 
     # (a) detached HEAD — 어느 ref 에서도 못 닿으면 이름을 붙여 둔다(폴더가 사라지면 sha 를 잃는다)
     head = _git_ok(root, "rev-parse", "--verify", "-q", "HEAD")
@@ -410,7 +702,12 @@ def guard_report(root: Path, apply: bool = False, date: str | None = None, stric
     # (b) 서브레포 클론 — 원격에 없는 커밋은 메인 클론에 브랜치로
     for repo in nested_repos(root):
         sub = root / repo
-        sub_mod, sub_untracked = _own_changes(sub)
+        try:
+            sub_mod, sub_untracked = _own_changes(sub)
+        except Exception as exc:
+            out["eligible"] = False
+            out["reasons"].append(f"{repo}: git status 실패 — 변경 여부를 몰라 제외: {str(exc)[-120:]}")
+            continue
         if sub_mod or sub_untracked:
             out["eligible"] = False
             out["reasons"].append(f"{repo}: 미커밋 {len(sub_mod)}·untracked {len(sub_untracked)}")
@@ -451,7 +748,7 @@ def _days_for(root: Path, days: int, agent_days: int | None) -> int:
 
 def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: bool = False,
             refresh: bool = False, can_root=None, strict: bool = False,
-            agent_days: int | None = None, sleeping_ok: bool = True) -> list[dict[str, Any]]:
+            agent_days: int | None = None, sleeping_ok: bool = True, archive: bool = False) -> list[dict[str, Any]]:
     """유휴 워크트리 목록(가드 포함). sleeping_ok=False 면 잠든 방은 가드(백업 브랜치 생성)를 돌리지 않고 부적격으로 싣는다. apply=True 면 가드 (a)(b) 를 실제로 적용(백업 브랜치 생성).
     삭제는 여기서 하지 않는다."""
     from marina_liveness import live_agent_cwds
@@ -478,7 +775,7 @@ def gc_plan(days: int | None = None, roots: list[Path] | None = None, apply: boo
         if verdict.get("gcSleepingRoom") and not sleeping_ok:
             entry.update({"eligible": False, "backups": [], "reasons": ["잠든 방 — 자동 정리만 지운다"]})
         else:
-            entry.update(guard_report(root, apply=apply, strict=strict))
+            entry.update(guard_report(root, apply=apply, strict=strict, archive=archive))
         entries.append(entry)
     return entries
 
@@ -506,18 +803,39 @@ def _in_use(root: Path) -> bool:
     return panes is None or root_has_live_agent(root.resolve(), live_agent_cwds(True)) or root_has_live_agent(root.resolve(), panes)
 
 
+def _discard_archive(kept: dict[str, Any]) -> None:
+    """지우지 못한 폴더의 보관본(방금 만든 것)을 치운다 — 폴더가 그대로 있으니 사본은 30일 뒤까지 쌓일 뿐이다."""
+    if kept.get("path"):
+        shutil.rmtree(kept["path"], ignore_errors=True)
+
+
+def _retire_entry(root: Path) -> dict[str, Any]:
+    """retire_room 용 계획 항목 — 유휴 일수 판정 없이 가드(자동 정리와 같은 strict·archive)만 건다. 방 잠금이 방 자신의 것이면 잠든 방으로 다룬다."""
+    from marina_liveness import worktree_lock
+    entry: dict[str, Any] = {"root": str(root), "id": session_id(root), "projectId": project_label(root)}
+    lk = worktree_lock(root)
+    if lk and lk["owner"] == SESSION_LOCK_OWNER:
+        entry["gcSleepingRoom"] = True
+    entry.update(guard_report(root, apply=True, strict=True, archive=True))
+    return entry
+
+
 def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", strict: bool = False,
-              agent_days: int | None = None, auto: bool = False) -> list[dict[str, Any]]:
+              agent_days: int | None = None, auto: bool = False, retire: bool = False) -> list[dict[str, Any]]:
     """대시보드 일괄 삭제 — 고른 root 마다 **지금** 다시 유휴인지 보고, 가드를 적용한 뒤 지운다.
     하나가 실패해도 나머지는 계속. 결과에 회수 용량(reclaim)을 싣는다.
     auto=True(데몬 자동 정리)면 ① 잠든 방의 방 잠금을 삭제 직전에 풀고 ② 지우기 직전에 보관 표식(ARCHIVE_FILE)을 남겨
     데몬이 방 채널을 지우지 않고 보관하게 한다(삭제가 실패하면 그 표식 파일만 거둔다). 수동 삭제는 표식이 없어 채널까지 지워지므로
     잠든 방은 손대기 전에 건너뛴다. 자동 삭제도 잠든 방은 지우기 직전 한 번 더 쓰는 중인지 본다."""
     from marina_lifecycle import remove_worktree
-    from marina_liveness import unlock_worktree
+    from marina_liveness import unlock_worktree, worktree_lock
     results: list[dict[str, Any]] = []
-    plan = {e["root"]: e for e in gc_plan(days, roots=roots, apply=True, refresh=True, strict=strict,
-                                          agent_days=agent_days, sleeping_ok=auto)}
+    auto = auto or retire
+    if retire:                                       # 방이 스스로 쉬러 들어갔다 — 유휴 일수는 이미 idle 이 판정했으니 가드만 건다
+        plan = {str(r): _retire_entry(r) for r in roots}
+    else:
+        plan = {e["root"]: e for e in gc_plan(days, roots=roots, apply=True, refresh=True, strict=strict,
+                                              agent_days=agent_days, sleeping_ok=auto, archive=auto)}
     for root in roots:
         entry = plan.get(str(root))
         item: dict[str, Any] = {"root": str(root), "id": session_id(root), "removed": False, "freedMb": 0}
@@ -534,31 +852,55 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
             item["reason"] = "판정 뒤 방이 깨어났다(에이전트·tmux 창) — 건너뜀"
             results.append(item)
             continue
+        undo: list[Any] = []                                 # 지우지 못했을 때 되돌릴 것(잠금·링크)
+        deleting = {"started": False}
+        kept: dict[str, Any] | None = None
         try:
-            for rel in regenerable_untracked(root):   # 다시 만들 수 있는 untracked 만 먼저 지운다 — 그래야 force 없이 지워진다
+            key = os.path.realpath(root)
+            guard = None
+            if auto:
+                head = _git_ok(root, "rev-parse", "--verify", "-q", "HEAD")
+                branch = _git_ok(root, "branch", "--show-current")
+                root_backup = next((b.get("branch") for b in item["backups"] if not b.get("subrepo")), None)
+                try:                                         # 안 올린 파일은 지우기 전에 묶어 둔다 — 못 묶으면 지우지 않는다(아무것도 안 건드린 채로)
+                    kept = _archive_losable(root, entry.get("projectId") or project_label(root), branch, head, root_backup)
+                except Exception as exc:
+                    item["reason"] = f"보관 실패 — 지우지 않음: {str(exc)[-200:]}"
+                    results.append(item)
+                    continue
+                item["archived"] = kept["path"]
+                _archive_update(key, {"branch": branch or None, "head": head, "backup": root_backup,
+                                      "at": int(time.time()), "reason": "auto-gc", "cleanupArchive": kept["path"]})
+                if _in_use(root):                            # 보관하는 사이 방이 열렸을 수 있다 — 잠든 방이 아니어도 지우기 직전에 본다
+                    _archive_update(key, None)
+                    _discard_archive(kept)
+                    item["archived"] = None
+                    item["reason"] = "보관 뒤 방이 깨어났다(에이전트·tmux 창) — 건너뜀"
+                    results.append(item)
+                    continue
+                if entry.get("gcSleepingRoom"):
+                    lock0 = worktree_lock(root)
+                    if unlock_worktree(root, SESSION_LOCK_OWNER) and lock0:     # 잠든 방만 푼다 — 다른 주인 잠금은 plan 단계에서 이미 걸러졌다
+                        undo.append(lambda root=root, why=lock0["reason"]: subprocess.run(
+                            ["git", "-C", str(root), "worktree", "lock", "--reason", why, str(root)], capture_output=True, timeout=10))
+                fp = kept["fp"]
+                def guard(root=root, fp=fp):                     # remove_worktree 가 도커 회수 뒤·git 삭제 직전에 부른다
+                    if _in_use(root):
+                        raise RuntimeError("지우기 직전 방이 깨어났다(에이전트·tmux 창)")
+                    _unchanged_since_archive(root, fp)
+                    deleting["started"] = True                   # 여기를 지나면 삭제가 시작된다 — 일부만 지우고 실패해도 보관본이 유일한 사본
+            for rel in regenerable_untracked(root):   # 다시 만들 수 있는 untracked 만 먼저 지운다 — 그래야 force 없이 지워진다(auto 는 보관 성공 뒤에야)
                 target = root / rel
                 if target.is_dir() and not target.is_symlink():
                     shutil.rmtree(target)
                 else:
                     target.unlink()
             ws_link = root / ".workspace"          # 마리나가 건 공용 폴더 링크 — 판정에선 빠지지만 git 엔 untracked 라 remove 를 막는다
-            if ws_link.is_symlink():               # 링크만 끊는다(대상 폴더는 공용)
+            if ws_link.is_symlink():               # 링크만 끊는다(대상 폴더는 공용) — 지우지 못하면 되돌린다
+                link_to = os.readlink(ws_link)
                 ws_link.unlink()
-            key = os.path.realpath(root)
-            if auto:
-                head = _git_ok(root, "rev-parse", "--verify", "-q", "HEAD")
-                branch = _git_ok(root, "branch", "--show-current")
-                root_backup = next((b.get("branch") for b in item["backups"] if not b.get("subrepo")), None)
-                _archive_update(key, {"branch": branch or None, "head": head, "backup": root_backup,
-                                      "at": int(time.time()), "reason": "auto-gc"})
-                if entry.get("gcSleepingRoom"):
-                    if _in_use(root):                            # regenerable 삭제를 하는 사이 깨어났을 수 있다 — 푸는 바로 앞에서 한 번 더
-                        _archive_update(key, None)
-                        item["reason"] = "잠금을 풀기 직전 방이 깨어났다(에이전트·tmux 창) — 건너뜀"
-                        results.append(item)
-                        continue
-                    unlock_worktree(root, SESSION_LOCK_OWNER)    # 잠든 방만 푼다 — 다른 주인 잠금은 plan 단계에서 이미 걸러졌다
-            res = remove_worktree(root, force=False, volumes=volumes)
+                undo.append(lambda link=ws_link, to=link_to: os.symlink(to, link))
+            res = remove_worktree(root, force=False, volumes=volumes, root_guard=guard)   # force 는 안 쓴다 — 미커밋·서브레포 검사를 끄면 보관 뒤 바뀐 파일이 지워진다
             root_res = res.get("root") if isinstance(res, dict) else None
             item["removed"] = isinstance(root_res, dict) and ("removed" in root_res or "missing" in root_res)
             item["result"] = res
@@ -570,20 +912,52 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
                 item["reason"] = json.dumps(root_res, ensure_ascii=False)[:200]
         except Exception as exc:
             item["reason"] = str(exc)[-300:]
-        if auto and not item["removed"]:
-            try:
-                _archive_update(os.path.realpath(root), None)
-            except Exception:
-                pass
+        if not item["removed"]:
+            if auto and root.exists():                 # 폴더가 이미 없으면 표식을 둔다 — 지우면 데몬이 방 채널까지 지운다
+                try:
+                    _archive_update(os.path.realpath(root), None)
+                except Exception:
+                    pass
+            if root.exists():                      # 폴더가 남았으면 방이 계속 쓴다 — 풀었던 잠금·끊은 링크를 되돌리고, 쓸모없어진 보관본을 치운다
+                for fn in reversed(undo):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+                if kept and not deleting["started"]:   # 아무것도 지우기 전에 멈춘 경우만 — 삭제가 시작된 뒤의 실패는 보관본이 유일한 사본일 수 있다
+                    _discard_archive(kept)
+                    item["archived"] = None
         results.append(item)
     return results
+
+
+def retire_room(root: Path, volumes: str = "cache") -> dict[str, Any]:
+    """형(2026-12-17): "작업 폴더는 일회용" — 방이 쉬러 들어가면(Discord idle 이 내린 뒤) 그 자리에서 폴더를 지운다. 안 올린 파일은
+    cleanup-archive 에 보관하고, 보관 표식을 남겨 데몬이 방 채널을 지우지 않고 보관한다(다시 말 걸면 새로 만든다).
+    자동 정리(gc_remove auto)와 같은 가드·보관·재확인이고 유휴 일수만 안 본다. 지울 수 없으면(중첩 레포·상한·쓰는 중·보관 실패) 폴더를 남기고
+    reason 을 돌려준다. 서브레포가 있는 프로젝트는 제외 — 되살리기가 루트만 붙인다(기존 7일 자동 정리가 맡는다)."""
+    root = Path(root)
+    try:
+        project = project_for(root)
+        known = {p.resolve() for p in discover_all_roots(True)}
+    except Exception as exc:
+        return {"root": str(root), "removed": False, "reason": f"프로젝트 확인 실패: {str(exc)[-200:]}"}
+    out: dict[str, Any] = {"root": str(root), "id": session_id(root), "removed": False}
+    if not project or not root.is_dir() or root.resolve() not in known:
+        out["reason"] = "마리나가 아는 작업 폴더가 아님"
+    elif project.get("subrepos"):
+        out["reason"] = "서브레포가 있는 프로젝트 — 되살리기가 루트만 붙여 제외(7일 자동 정리 유지)"
+    else:
+        out = gc_remove([root], volumes=volumes, strict=True, retire=True)[0]
+    return out
 
 
 # ── 마리나 밖 작업 폴더(stray) ────────────────────────────────────────────────
 # 등록 프로젝트 레포의 `git worktree list` 에 있지만 .claude/worktrees/ 밖(crabs/zero/*, *-wt/* 등)인 폴더. 마리나 방이 아니라
 # remove_worktree(프로젝트 경로로 main 을 판정한다)를 쓰지 않고 원본 레포에서 `git worktree remove` 를 직접 한다.
-# 가드는 일부러 가장 단순하게 — 미커밋·untracked 는 생성물이어도 하나라도 있으면 남기고(재생성 완화 안 씀), 다시 못 만드는
-# ignored·중첩 레포·잠금(주인 무관)·tmux 창·살아 있는 에이전트가 있으면 남긴다. 판정 시각은 마지막 커밋(파일 mtime 은 안 본다).
+# 가드는 일부러 가장 단순하게 — 다시 못 만드는 ignored·중첩 레포·잠금(주인 무관)·tmux 창·살아 있는 에이전트가 있으면 남긴다.
+# 판정 시각은 마지막 커밋. 미커밋·untracked 는 형(2026-12-17)대로 막지 않고 cleanup-archive 에 묶은 뒤 지우되(_archive_losable),
+# 그 파일을 STRAY_DAYS 안에 만졌으면 쓰는 중이니 남긴다.
 
 def _stray_listed(repo: Path) -> list[dict[str, Any]]:
     """`git worktree list --porcelain` 의 메인 뒤 항목들 — {path, head, locked, bare, prunable}."""
@@ -616,8 +990,12 @@ def _stray_check(path: Path, panes: set[Path], live: set[Path], days: int, now: 
         return "쓰는 중(tmux·에이전트)", "", 0.0
     if _git(path, "status", "--porcelain")[0] != 0:
         return "git status 실패", "", 0.0
-    if any(_own_changes(path)):
-        return "미커밋·untracked", "", 0.0
+    try:
+        modified, untracked = _own_changes(path)
+    except Exception:
+        return "git status 실패", "", 0.0
+    if (modified or untracked) and now - _newest_mtime(path, modified + untracked, now) <= days * 86400:
+        return "미커밋·untracked 를 최근에 만짐", "", 0.0       # 안 올린 파일은 지우기 전에 보관하지만(stray_remove), 쓰는 중인 건 남긴다
     if nested_repos(path) or unrecoverable_ignored(path):
         return "중첩 레포·다시 못 만드는 ignored", "", 0.0
     head = _git_ok(path, "rev-parse", "--verify", "-q", "HEAD")
@@ -694,12 +1072,34 @@ def stray_remove(entries: list[dict[str, Any]], days: int = STRAY_DAYS, now: flo
             if backup.get("error"):
                 item["reason"] = f"백업 실패: {backup['error']}"
             else:
-                code, err = _git(repo, "worktree", "remove", str(path), timeout=300)
+                try:                                         # 안 올린 파일은 지우기 전에 묶어 둔다 — 못 묶으면 지우지 않는다
+                    kept = _archive_losable(path, e.get("projectId") or "", _git_ok(path, "branch", "--show-current") or None, head, backup.get("branch"))
+                except Exception as exc:
+                    item["reason"] = f"보관 실패 — 지우지 않음: {str(exc)[-200:]}"
+                    results.append(item)
+                    continue
+                item["archived"] = kept["path"]
+                try:                                         # 보관하는 사이 방이 열려 고쳤으면 보관에 없는 변경이다 — 지우기 직전에 다시 본다(tmux 도 새로)
+                    panes2 = tmux_pane_cwds()
+                    again, head2, _ = _stray_check(path, panes2 if panes2 is not None else {path}, live_agent_cwds(True), days, now)
+                    if again or head2 != head:
+                        raise RuntimeError(again or "HEAD 가 바뀜")
+                    _unchanged_since_archive(path, kept["fp"])
+                except Exception as exc:
+                    _discard_archive(kept)
+                    item["archived"] = None
+                    item["reason"] = f"보관 뒤 상태가 바뀌어 지우지 않음: {str(exc)[-200:]}"
+                    results.append(item)
+                    continue
+                code, err = _git(repo, "worktree", "remove", *(["--force"] if kept["force"] else []), str(path), timeout=300)
                 item["removed"] = code == 0
                 if code == 0:
                     item["freedMb"] = int(du[0]) // 1024 if du and du[0].isdigit() else 0
                 else:
                     item["reason"] = f"git worktree remove 실패: {err[-200:]}"
+                    if path.exists():                        # 삭제를 시작하기 전에 실패했다 — 방금 만든 보관본은 쌓일 뿐이다
+                        _discard_archive(kept)
+                        item["archived"] = None
         except Exception as exc:
             item["reason"] = str(exc)[-300:]
         results.append(item)
@@ -846,7 +1246,13 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
                                     f"idle>{artifact_days}d  freed ~{dgc.fmt_mb(artifacts['freedMb'])} (df)")
             except Exception as exc:
                 dgc._append_log(f"{stamp} worktree  artifacts FAILED {exc}")
-        eligible = [e for e in plan_fn(days, apply=False, refresh=True, strict=True, agent_days=agent_days) if e.get("eligible")]
+        try:                                           # 보관(cleanup-archive)은 30일 뒤 지운다 — 디스크를 다시 채우지 않게
+            pruned = prune_cleanup_archive(now)
+            if pruned:
+                dgc._append_log(f"{datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec='seconds')} worktree  cleanup-archive expired {','.join(pruned)}")
+        except Exception as exc:
+            dgc._append_log(f"{datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec='seconds')} worktree  cleanup-archive prune FAILED {exc}")
+        eligible = [e for e in plan_fn(days, apply=False, refresh=True, strict=True, agent_days=agent_days, archive=True) if e.get("eligible")]
         try:
             eligible += stray_plan(now=now)                    # 마리나 밖 작업 폴더도 같은 예고·상한·기록에 묶는다
         except Exception as exc:
@@ -872,10 +1278,11 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
         removed = [r for r in results if r.get("removed")]
         freed = sum(int(r.get("freedMb") or 0) for r in removed)
         backups = [b for r in removed for b in (r.get("backups") or [])]
+        archived = [r for r in removed if r.get("archived")]
         state = {"armedAt": prev.get("armedAt"), "finishedAt": now, "days": days, "eligible": len(eligible), "removed": len(removed), "artifacts": artifacts,
                  "deferred": max(0, len(eligible) - len(picked)), "freedMb": freed,
                  "items": [{"id": r.get("id"), "root": r.get("root"), "kind": r.get("kind"), "removed": bool(r.get("removed")),
-                            "freedMb": int(r.get("freedMb") or 0), "reason": r.get("reason"),
+                            "freedMb": int(r.get("freedMb") or 0), "reason": r.get("reason"), "archived": r.get("archived"),
                             "backups": [f"{b.get('repo')}:{b.get('branch')}" for b in (r.get("backups") or [])],
                             "keptVolumes": ((r.get("result") or {}).get("reclaim") or {}).get("keptVolumes", [])}
                            for r in results]}
@@ -885,7 +1292,8 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
             pass
         names = ", ".join(str(r.get("id")) for r in removed) or "-"
         line = (f"{when} worktree  removed {len(removed)}/{len(eligible)} idle>{days}d  freed {dgc.fmt_mb(freed)}  [{names}]"
-                + (f"  backups {len(backups)}" if backups else "") + (f"  deferred {state['deferred']}" if state["deferred"] else ""))
+                + (f"  backups {len(backups)}" if backups else "") + (f"  archived {len(archived)} → {CLEANUP_ARCHIVE_DIR}" if archived else "")
+                + (f"  deferred {state['deferred']}" if state["deferred"] else ""))
         failed = [r for r in results if not r.get("removed")]
         if failed:
             line += "  SKIPPED " + "; ".join(f"{r.get('id')}: {str(r.get('reason') or '')[:80]}" for r in failed)
@@ -914,7 +1322,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--days", type=int, default=GC_DAYS_DEFAULT, help=f"유휴 기준 일수(기본 {GC_DAYS_DEFAULT})")
     ap.add_argument("--dry-run", action="store_true", help="가드를 적용하지 않고 계획만(백업 브랜치를 만들지 않는다)")
     ap.add_argument("--json", action="store_true", help="JSON 출력")
+    ap.add_argument("--retire", metavar="ROOT", help="이 방의 작업 폴더를 지금 보관 후 삭제(Discord idle 이 방을 내린 뒤 부른다). 결과를 JSON 으로 낸다")
     args = ap.parse_args(argv)
+    if args.retire:
+        print(json.dumps(retire_room(Path(args.retire)), ensure_ascii=False))
+        return 0
     entries = gc_plan(args.days, apply=not args.dry_run, refresh=True)
     if args.json:
         print(json.dumps({"days": args.days, "dryRun": bool(args.dry_run), "items": entries}, ensure_ascii=False, indent=2))

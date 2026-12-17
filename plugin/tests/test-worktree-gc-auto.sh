@@ -23,14 +23,15 @@ def entry(i, idle, eligible=True):
 calls = []
 wg.prune_idle_artifacts = lambda *a, **k: []   # 안전핀: 이 블록은 실 워크트리를 발견·정리하지 않는다
 wg.AUTO_MAX_PER_RUN = 5          # 상한 동작 검증용(기본값 0=무제한은 아래 별도 확인)
-def plan_fn(days, apply, refresh, strict, agent_days=None):
-    calls.append(("plan", days, apply, refresh, strict))
+def plan_fn(days, apply, refresh, strict, agent_days=None, archive=False):
+    calls.append(("plan", days, apply, refresh, strict, archive))
     return [entry(1, 8), entry(2, 30), entry(3, 9, eligible=False), entry(4, 12), entry(5, 20), entry(6, 40), entry(7, 10)]
 def remove_fn(roots, days, volumes, strict, agent_days=None, auto=False):
     calls.append(("remove", [str(r) for r in roots], days, volumes, strict, auto))
     return [{"id": Path(r).name, "root": str(r), "removed": Path(r).name != "w4", "freedMb": 1000,
              "reason": None if Path(r).name != "w4" else "더는 유휴가 아님",
              "backups": [{"repo": "/repo", "branch": "backup/worktree-w6-20260917"}] if Path(r).name == "w6" else [],
+             "archived": "/ca/20260917/p/w5" if Path(r).name == "w5" else None,
              "result": {"reclaim": {"keptVolumes": ["p-w2_mysql"]}} if Path(r).name == "w2" else {}} for r in roots]
 
 # 기록된 데몬이 아니면 안 돈다(격리 프리뷰가 실 워크트리를 지우면 안 됨)
@@ -50,7 +51,7 @@ calls.clear()
 
 # 다음 주기: 적격만, 오래 쉰 순, 최대 5개, volumes=cache, strict(gitignore 로컬 파일 보호), 7일 기준
 r = wg.auto_tick(3900, now=NOW, primary=True, plan_fn=plan_fn, remove_fn=remove_fn)
-assert calls[0] == ("plan", 7, False, True, True), calls[0]
+assert calls[0] == ("plan", 7, False, True, True, True), calls[0]   # 자동 계획은 archive=True(미커밋·untracked 를 보관하고 지우니 막지 않는다)
 kind, roots, days, volumes, strict, auto = calls[1]
 assert kind == "remove" and days == 7 and volumes == "cache" and strict is True and auto is True, calls[1]   # 자동 삭제는 보관 표식을 남긴다
 assert roots == ["/wt/w6", "/wt/w2", "/wt/w5", "/wt/w4", "/wt/w7"], ("오래 쉰 순·부적격 제외·5개 제한", roots)
@@ -62,6 +63,8 @@ w2 = next(i for i in st["items"] if i["id"] == "w2"); assert w2["keptVolumes"] =
 w6 = next(i for i in st["items"] if i["id"] == "w6"); assert w6["backups"] == ["/repo:backup/worktree-w6-20260917"], w6
 log = dgc.LOG_FILE.read_text().splitlines()[-1]
 assert "worktree  removed 4/6 idle>7d" in log and "backups 1" in log and "deferred 1" in log and "SKIPPED w4" in log, log
+w5 = next(i for i in st["items"] if i["id"] == "w5"); assert w5["archived"] == "/ca/20260917/p/w5", w5
+assert "archived 1" in log, log
 assert dgc.status(with_disk=False)["worktreeAuto"]["removed"] == 4, "대시보드 상태에 실린다"
 
 # 주기 안이면 다시 안 돈다
@@ -152,7 +155,7 @@ assert g["eligible"] and g.get("regenUntracked") == ["apps/"], ("untracked 생�
 # 리뷰 I1: 가드만 통과하고 git worktree remove(force 없음)가 untracked 때문에 거부하면 안 된다 — gc_remove 가 생성물을 먼저 지운다
 import subprocess
 import marina_lifecycle as lc
-def fake_remove(root, force=False, volumes="all"):
+def fake_remove(root, force=False, volumes="all", root_guard=None):
     r = subprocess.run(["git", "-C", str(root), "worktree", "remove", str(root)], capture_output=True, text=True)
     return {"root": {"removed": True} if r.returncode == 0 else {"error": r.stderr}}
 lc.remove_worktree = fake_remove
@@ -316,7 +319,7 @@ assert wg._compose_running(repo) is False
 
 # gc_plan: agent-* 는 worktree_agent_days 로 판정(그보다 길게 잡지 않는다), 나머지는 days
 seen.clear()
-wg.guard_report = lambda root, apply=False, strict=False: {"eligible": True}
+wg.guard_report = lambda root, apply=False, strict=False, archive=False: {"eligible": True}
 wg.session_id = lambda root: Path(root).name
 wg.read_meta = lambda root: {}
 wg.project_label = lambda root: "p"
@@ -341,13 +344,22 @@ def artifact_fn(days):
     acalls.append(days)
     return [{"root": "/wt/a", "dirs": ["node_modules", "build"]}, {"root": "/wt/b", "dirs": [".next"]}]
 plans = []
-def plan_fn(days, apply, refresh, strict, agent_days=None):
+def plan_fn(days, apply, refresh, strict, agent_days=None, archive=False):
     plans.append((days, apply, refresh, strict, agent_days)); return []
 r = wg.auto_tick(3900, now=NOW, primary=True, plan_fn=plan_fn, remove_fn=lambda *a, **k: [], artifact_fn=artifact_fn)
 assert r == "armed:0" and acalls == [2] and plans == [(7, False, True, True, 2)], (r, acalls, plans)
 st = json.loads(wg.AUTO_STATE_FILE.read_text())
 assert st["artifacts"]["roots"] == 2 and st["artifacts"]["dirs"] == 3, st
 assert "artifacts 3 dirs/2 worktrees" in dgc.LOG_FILE.read_text(), dgc.LOG_FILE.read_text()
+# 리뷰 I1: cleanup-archive 날짜 폴더는 30일 지나면 틱이 지운다(최근 폴더·날짜 아닌 이름은 둔다)
+import time
+_ca = wg.CLEANUP_ARCHIVE_DIR
+_d_old, _d_new = time.strftime("%Y%m%d", time.localtime(NOW - 31 * 86400)), time.strftime("%Y%m%d", time.localtime(NOW - 29 * 86400))
+for _n in (_d_old, _d_new, "memo"):
+    (_ca / _n / "p" / "w").mkdir(parents=True, exist_ok=True)
+wg.AUTO_STATE_FILE.unlink()
+wg.auto_tick(3900, now=NOW, primary=True, plan_fn=plan_fn, remove_fn=lambda *a, **k: [], artifact_fn=artifact_fn)
+assert not (_ca / _d_old).exists() and (_ca / _d_new).exists() and (_ca / "memo").exists(), sorted(p.name for p in _ca.iterdir())
 # 끄기: worktree_artifact_days=0 이면 안 돈다
 dgc.set_policy("worktree_artifact_days", 0)
 acalls.clear()
@@ -430,7 +442,7 @@ plan = wg.stray_plan()
 ids = sorted(e["id"] for e in plan)
 want = ["old-clean"]
 wg.AUTO_STATE_FILE.unlink(missing_ok=True)      # 앞 블록이 남긴 상태(예고 끝남)를 비운다
-assert ids == want, ("후보는 14일 넘게 쉰 깨끗한 밖 폴더뿐(미커밋·10일·잠금·tmux·메인·기존 후보·prunable 제외)", ids)
+assert ids == want, ("후보는 14일 넘게 쉰 깨끗한 밖 폴더뿐(최근에 만진 미커밋·10일·잠금·tmux·메인·기존 후보·prunable 제외)", ids)
 e = plan[0]
 assert e["kind"] == "stray" and Path(e["root"]) == wts / "old-clean" and Path(e["repo"]) == proj and e["gcIdleDays"] > 14, e
 
@@ -477,6 +489,136 @@ assert res["late-dirty"]["removed"] is False and (wts / "late-dirty" / "n.txt").
 assert res["late-commit"]["removed"] is True, res["late-commit"]
 bk = gitout("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/backup/stray-late-commit*")
 assert bk.endswith(" " + new_head), (bk, new_head)
+
+# 형(2026-12-17): 미커밋·untracked 가 있어도 오래(14일↑) 안 만졌으면 막지 않고 cleanup-archive 에 묶은 뒤 지운다. 최근에 만졌으면 계속 남긴다.
+env_30 = {**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00"}
+for n in ["arch-old", "arch-fresh"]:
+    subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "-b", "br-" + n, str(wts / n), "main"], check=True, env=env_30)
+    (wts / n / "r").write_text("edited-" + n + "\n")                      # 미커밋 수정(tracked r)
+    (wts / n / "memo.txt").write_text("memo-" + n + "\n")                 # untracked
+(wts / "arch-old" / "node_modules").mkdir(); (wts / "arch-old" / "node_modules" / "f.js").write_text("x")   # 다시 만들 수 있는 ignored
+old = time.time() - 40 * 86400
+for p in [wts / "arch-old", *(wts / "arch-old").rglob("*")]:
+    os.utime(p, (old, old), follow_symlinks=False)
+plan3 = {e["id"]: e for e in wg.stray_plan()}
+assert "arch-old" in plan3 and "arch-fresh" not in plan3, ("오래 만지지 않은 미커밋 폴더만 후보", sorted(plan3))
+res = wg.stray_remove([plan3["arch-old"]])[0]
+assert res["removed"] is True and not (wts / "arch-old").exists() and "arch-old" not in plist(), res
+arch = Path(res["archived"])
+assert arch.parent.name == "sx" and arch.name == "arch-old" and arch.parent.parent.parent == wg.CLEANUP_ARCHIVE_DIR, arch
+assert "edited-arch-old" in (arch / "diff.patch").read_text()
+import tarfile
+with tarfile.open(arch / "untracked.tgz") as tf:
+    assert [m.name for m in tf.getmembers() if m.isfile()] == ["memo.txt"], tf.getnames()
+meta = json.loads((arch / "meta.json").read_text())
+assert meta["modified"] == ["r"] and meta["branch"] == "br-arch-old", meta   # 리뷰 Minor: stray meta.json branch 는 실제 브랜치
+assert (wts / "arch-fresh").is_dir(), "최근에 만진 폴더는 남는다"
+
+# 리뷰 C1: stray 도 보관 뒤 삭제 직전에 다시 본다 — 보관 사이에 파일이 바뀌면 지우지 않는다
+env_30b = {**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00"}
+subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "-b", "br-arch-race", str(wts / "arch-race"), "main"], check=True, env=env_30b)
+(wts / "arch-race" / "r").write_text("edited-race\n")
+for p_ in [wts / "arch-race", *(wts / "arch-race").rglob("*")]:
+    os.utime(p_, (old, old), follow_symlinks=False)
+plan4 = {e["id"]: e for e in wg.stray_plan()}
+assert "arch-race" in plan4, sorted(plan4)
+_orig_arch = wg._archive_losable
+def _arch_then_touch(*a, **k):
+    out = _orig_arch(*a, **k)
+    (wts / "arch-race" / "r").write_text("changed-after-archive\n")      # 보관 뒤(=tar 하는 사이) 방이 열려 고침
+    return out
+wg._archive_losable = _arch_then_touch
+res = wg.stray_remove([plan4["arch-race"]])[0]
+wg._archive_losable = _orig_arch
+assert res["removed"] is False and (wts / "arch-race" / "r").read_text() == "changed-after-archive\n", res
+assert not list(wg.CLEANUP_ARCHIVE_DIR.glob("*/sx/arch-race*")), ("최종 리뷰: 재확인에 걸려 안 지웠으면 방금 만든 보관본도 치운다", list(wg.CLEANUP_ARCHIVE_DIR.glob("*/sx/*")))
+# 최종 리뷰: git worktree remove 가 (삭제를 시작하기 전에) 실패해도 방금 만든 보관본을 치운다 — 폴더가 그대로 있으니 사본은 쌓일 뿐이다
+subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "-b", "br-arch-rmfail", str(wts / "arch-rmfail"), "main"], check=True, env=env_30b)
+(wts / "arch-rmfail" / "r").write_text("edited-rmfail\n")
+for p_ in [wts / "arch-rmfail", *(wts / "arch-rmfail").rglob("*")]:
+    os.utime(p_, (old, old), follow_symlinks=False)
+plan_rf = {e["id"]: e for e in wg.stray_plan()}
+assert "arch-rmfail" in plan_rf, sorted(plan_rf)
+_orig_git = wg._git
+wg._git = lambda repo, *a, **k: (1, "boom") if a[:2] == ("worktree", "remove") else _orig_git(repo, *a, **k)
+res = wg.stray_remove([plan_rf["arch-rmfail"]])[0]
+wg._git = _orig_git
+assert res["removed"] is False and (wts / "arch-rmfail").is_dir(), res
+assert not list(wg.CLEANUP_ARCHIVE_DIR.glob("*/sx/arch-rmfail*")), ("remove 실패면 보관본을 치운다", list(wg.CLEANUP_ARCHIVE_DIR.glob("*/sx/*")))
+assert res.get("archived") is None, res
+# 리뷰 I2: 보관 뒤 재검사는 tmux 창을 **새로** 읽는다 — 보관하는 사이 그 폴더에 창이 열렸으면 지우지 않는다
+import marina_liveness as _lv
+subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "-b", "br-arch-pane", str(wts / "arch-pane"), "main"], check=True, env=env_30b)
+(wts / "arch-pane" / "r").write_text("edited-pane\n")
+for p_ in [wts / "arch-pane", *(wts / "arch-pane").rglob("*")]:
+    os.utime(p_, (old, old), follow_symlinks=False)
+plan5 = {e["id"]: e for e in wg.stray_plan()}
+assert "arch-pane" in plan5, sorted(plan5)
+_panes_calls = []
+_real_panes = _lv.tmux_pane_cwds
+_lv.tmux_pane_cwds = lambda: (_panes_calls.append(1), set() if len(_panes_calls) == 1 else {(wts / "arch-pane").resolve()})[1]
+res = wg.stray_remove([plan5["arch-pane"]])[0]
+_lv.tmux_pane_cwds = _real_panes
+assert res["removed"] is False and (wts / "arch-pane" / "r").exists() and len(_panes_calls) >= 2, (res, len(_panes_calls))
 print("ok stray")
+
+# ── 형(2026-12-17): 방이 쉬러 들어가면 그 자리에서 폴더를 지운다(retire_room) — 자동 정리와 같은 가드·보관·표식, 유휴 일수만 안 본다 ──
+import hashlib
+import marina_lifecycle as lc
+lc.reclaim_worktree_docker = lambda root, volumes="all": {"freedMb": 0, "errors": []}     # docker 는 여기 관심사가 아니다
+lc._stop_all_if_any = lambda root: None
+os.environ.setdefault("MARINA_TMUX_SOCKET", f"marina-retire-none-{os.getpid()}")          # 실 tmux 와 섞이지 않게
+rwt = proj / ".claude" / "worktrees"
+def room(name, dirty=True):
+    subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "-b", "br-" + name, str(rwt / name), "main"], check=True)
+    if dirty:
+        (rwt / name / "r").write_text("edited-" + name + "\n")
+        (rwt / name / "memo.txt").write_text("memo-" + name + "\n")
+    return rwt / name
+mark = lambda r: wg.ARCHIVE_DIR / (hashlib.sha1(os.path.realpath(r).encode()).hexdigest() + ".json")
+
+# 방금 커밋·수정한 폴더(유휴 일수 미달)도 지운다 + 안 올린 파일은 보관하고 표식에 보관 경로를 싣는다
+ra = room("retire-a")
+res = wg.retire_room(ra)
+arch_a = Path(res.get("archived") or "/nonexistent")
+assert res["removed"] is True and not ra.exists(), res
+assert "edited-retire-a" in (arch_a / "diff.patch").read_text() and (arch_a / "untracked.tgz").exists(), arch_a
+m = json.loads(mark(ra).read_text())
+assert m["reason"] == "auto-gc" and m["branch"] == "br-retire-a" and m["cleanupArchive"] == str(arch_a), m
+mark(ra).unlink()
+# 잠든 방(잠금 주인이 방)도 지운다
+rb = room("retire-b", dirty=False)
+subprocess.run(["git", "-C", str(proj), "worktree", "lock", "--reason", "marina-session sx/retire-b", str(rb)], check=True)
+res = wg.retire_room(rb)
+assert res["removed"] is True and not rb.exists(), res
+mark(rb).unlink(missing_ok=True)
+# 중첩 레포가 있으면 보관할 수 없으니 폴더를 남기고 표식도 안 남긴다
+rc = room("retire-c")
+subprocess.run(["git", "init", "-q", "-b", "main", str(rc / "clone")], check=True)
+res = wg.retire_room(rc)
+assert res["removed"] is False and rc.exists() and (rc / "r").read_text() == "edited-retire-c\n" and not mark(rc).exists() and res.get("reason"), res
+# 쓰는 중이면(보관 뒤 확인) 남기고, 만든 보관본도 치운다
+rd = room("retire-d")
+_real_in_use = wg._in_use
+wg._in_use = lambda r: True
+res = wg.retire_room(rd)
+wg._in_use = _real_in_use
+assert res["removed"] is False and rd.exists() and not mark(rd).exists() and not res.get("archived"), res
+# 서브레포가 등록된 프로젝트는 제외(되살리기가 루트만 붙인다)
+re_ = room("retire-e")
+_real_pf = wg.project_for
+wg.project_for = lambda r: {**(_real_pf(r) or {}), "subrepos": ["sub"]}
+res = wg.retire_room(re_)
+wg.project_for = _real_pf
+assert res["removed"] is False and re_.exists() and "서브레포" in res["reason"] and not mark(re_).exists(), res
+# 원본 체크아웃·마리나가 모르는 폴더는 건드리지 않는다
+assert wg.retire_room(proj)["removed"] is False and proj.exists()
+for n in ("retire-c", "retire-d", "retire-e"):
+    subprocess.run(["git", "-C", str(proj), "worktree", "remove", "--force", str(rwt / n)], capture_output=True)
+print("ok retire")
 PY
+# CLI 배선: marina worktree retire <root> 는 결과 JSON 을 낸다(원본 체크아웃은 지우지 않는다)
+out="$(bash "$HERE/../scripts/marina.sh" worktree retire "$SXP")"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["removed"] is False, d' "$out" || { echo "FAIL: retire CLI: $out"; exit 1; }
+[[ -d "$SXP/.git" ]] || { echo "FAIL: retire CLI 가 원본을 지웠다"; exit 1; }
 echo "PASS test-worktree-gc-auto"

@@ -484,6 +484,36 @@ class Idler:
                 mb._log(f"idle {ref}: 도커 {', '.join(names)} 멈춤(방이 다시 뜰 때 켠다)")
         except Exception as exc:
             mb._log(f"idle {ref}: 도커 멈추기 실패 {exc!r}")
+        with ms.room_lock(sd) as got:        # 깨우기·재시작이 방을 만지는 중이면 건너뛴다 — 다음 기회는 7일 자동 정리
+            if not got:
+                mb._log(f"idle {ref}: 작업 폴더 남김 — 방 잠금을 못 잡음(깨우는 중)")
+                return
+            Idler._retire_folder(rec, ref)
+        _spawn_wake(str(rec.get("channelId") or ""))      # retire 동안(최대 600초) 온 글은 wake() 가 잠금 때문에 busy 로 끝났다 — 놓은 직후 한 번 더
+
+    @staticmethod
+    def _retire_folder(rec: dict[str, Any], ref: str) -> None:
+        """형(2026-12-17): 작업 폴더는 일회용 — 쉬러 들어간 방의 폴더를 컨테이너를 내린 뒤 바로 지운다(안 올린 파일은 보관, 말 걸면 새로 만든다).
+        runtime 의 `marina worktree retire` 로만 부른다(자동 정리와 같은 가드·보관). 못 지우면 폴더를 남기고 로그만. 수동 session stop 은 이 길을 안 탄다."""
+        root = str(rec.get("root") or "")
+        if not root or rec.get("kind") in ms.CHAT_KINDS:
+            return
+        try:
+            if not ms.runtime_bin():
+                return
+            cp = ms._run_marina(["worktree", "retire", root], timeout=600)
+            out = (cp.stdout or "").strip().splitlines()
+            res = json.loads(out[-1]) if out else {}
+            if res.get("removed"):
+                try:                          # 폴더가 없는데 "marina start 로 켜라" 안내가 방이 뜰 때 나가면 틀리다
+                    (Path(str(rec.get("stateDir") or "/nonexistent")) / ms.IDLE_DOCKER_FILE).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                mb._log(f"idle {ref}: 작업 폴더 치움(보관본: {res.get('archived') or '없음'})")
+            else:
+                mb._log(f"idle {ref}: 작업 폴더 남김 — {res.get('reason') or (cp.stderr or '')[-200:]}")
+        except Exception as exc:
+            mb._log(f"idle {ref}: 작업 폴더 치우기 실패 {exc!r}")
 
 
 def daemon_started() -> "float | None":
