@@ -125,6 +125,70 @@ g2 = wg.guard_report(wt, apply=False, strict=False)
 assert g2.get("ignoredLocal") and not any("gitignore" in r for r in g2["reasons"]), ("사람이 고를 땐 경고로만", g2)
 print("ok ignored")
 PY
+# ── 2026-12-17 맥미니 디스크 98%: 7일 넘은 워크트리가 '다시 만들 수 있는 파일' 때문에 자동 삭제에서 빠졌다 ──
+# 실측 사유: apps/m2/.generated/(빌드 생성물, untracked·ignored 둘 다), tsconfig.tsbuildinfo, .superpowers/sdd/(에이전트 작업 메모),
+# .pnpm-store/, *.pyc. 이런 것만 있으면 자동 삭제 대상이어야 한다. 진짜 노트(tasks/…research.md)·untracked 코드는 계속 막는다.
+T2="$(mktemp -d)"; trap 'rm -rf "$T" "$T2"' EXIT
+S2="$T2/src"; mkdir -p "$S2" && cd "$S2" && git init -q && printf 'apps/m2/.generated/\n*.tsbuildinfo\n.superpowers/\n.pnpm-store/\n*.pyc\ntasks/\n' > .gitignore && git add .gitignore && git -c user.email=t@t -c user.name=t commit -qm init
+git -C "$S2" worktree add -q "$S2/.claude/worktrees/wt" -b wt
+W2="$S2/.claude/worktrees/wt"
+mkdir -p "$W2/apps/m2/.generated" "$W2/.superpowers/sdd/plan" "$W2/.pnpm-store/v10" "$W2/py"
+echo gen > "$W2/apps/m2/.generated/a.json"; echo '{}' > "$W2/tsconfig.tsbuildinfo"; echo memo > "$W2/.superpowers/sdd/plan/progress.md"
+echo blob > "$W2/.pnpm-store/v10/x"; echo pyc > "$W2/py/t.cpython-315.pyc"
+cd "$T2"
+PYTHONPATH="$HERE/../scripts" python3 - "$W2" <<'PY'
+import sys
+from pathlib import Path
+import marina_worktree_gc as wg
+wt = Path(sys.argv[1])
+lost = wg.unrecoverable_ignored(wt)
+assert lost == [], ("다시 만들 수 있는 것만 있으면 빈 목록", lost)
+g = wg.guard_report(wt, apply=False, strict=True)
+assert g["eligible"], ("다시 만들 수 있는 것만 있으면 자동 삭제 대상", g)
+# untracked 생성물(.generated)도 막지 않는다
+gen = wt / "apps/m4/.generated"; gen.mkdir(parents=True); (gen / "c.json").write_text("{}")
+g = wg.guard_report(wt, apply=False, strict=True)
+assert g["eligible"] and g.get("regenUntracked") == ["apps/"], ("untracked 생성물만 있으면 자동 삭제 대상", g)
+# 리뷰 I1: 가드만 통과하고 git worktree remove(force 없음)가 untracked 때문에 거부하면 안 된다 — gc_remove 가 생성물을 먼저 지운다
+import subprocess
+import marina_lifecycle as lc
+def fake_remove(root, force=False, volumes="all"):
+    r = subprocess.run(["git", "-C", str(root), "worktree", "remove", str(root)], capture_output=True, text=True)
+    return {"root": {"removed": True} if r.returncode == 0 else {"error": r.stderr}}
+lc.remove_worktree = fake_remove
+wg.gc_plan = lambda *a, **k: [{"root": str(wt), "eligible": True, "reasons": []}]
+res = wg.gc_remove([wt], days=7, strict=True)
+assert res[0]["removed"] and not wt.exists(), res
+print("ok regenerable-2026-12-17")
+PY
+# 진짜 작업은 계속 막는다 — 리뷰 I2(흔한 이름 build 는 untracked 면 새 소스) · I3(.superpowers 는 sdd 만)
+git -C "$S2" worktree add -q "$S2/.claude/worktrees/wt2" -b wt2
+W3="$S2/.claude/worktrees/wt2"
+PYTHONPATH="$HERE/../scripts" python3 - "$W3" <<'PY'
+import sys
+from pathlib import Path
+import marina_worktree_gc as wg
+wt = Path(sys.argv[1])
+def blocked(why):
+    g = wg.guard_report(wt, apply=False, strict=True)
+    assert not g["eligible"], (why, g)
+    return g
+(wt / "src/build").mkdir(parents=True); (wt / "src/build/x.ts").write_text("export {}")
+blocked("untracked src/build/x.ts 는 새 소스")
+(wt / "src/build/x.ts").unlink(); (wt / "src/build").rmdir(); (wt / "src").rmdir()
+mixed = wt / "apps/m4"; (mixed / ".generated").mkdir(parents=True); (mixed / ".generated/c.json").write_text("{}"); (mixed / "real.ts").write_text("x")
+g = blocked("생성물과 진짜 파일이 섞인 접힌 폴더")
+assert any("apps/" in r for r in g["reasons"]), g
+(mixed / "real.ts").unlink()
+assert wg.guard_report(wt, apply=False, strict=True)["eligible"]
+(wt / ".superpowers/brainstorm").mkdir(parents=True); (wt / ".superpowers/brainstorm/idea.html").write_text("<p>")
+g = blocked(".superpowers/brainstorm 은 사람이 볼 자료")
+assert any(".superpowers" in r for r in g["reasons"]), g
+(wt / "tasks").mkdir(); (wt / "tasks/research.md").write_text("노트"); (wt / "loop.ts").write_text("export const x = 1")
+g = blocked("노트·코드")
+assert any("loop.ts" in r for r in g["reasons"]) and any("tasks/" in r for r in g["reasons"]), g
+print("ok regenerable-guards")
+PY
 # ── 2026-11-30 디스크 압박: ① 산출물 정리(2일) ② agent-* 유휴 2일 ③ 한 번에 무제한(기본 0) ──
 PYTHONPATH="$HERE/../scripts" python3 - "$T" <<'PY'
 import json, subprocess, sys

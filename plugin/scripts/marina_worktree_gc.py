@@ -64,8 +64,15 @@ def _git_ok(repo: Path, *args: str, timeout: float = 60) -> str:
 #     원본 체크아웃의 같은 경로와 내용이 같은 파일(links copy 로 들어온 .env*.local·*local.yml 등).
 _REGENERABLE_DIRS = {"node_modules", ".next", "dist", "build", "out", "target", ".gradle", ".venv", "venv", "__pycache__",
                      ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".turbo", ".cache", "coverage", ".parcel-cache",
-                     ".nuxt", ".svelte-kit", ".expo", "DerivedData", "Pods", ".workspace"}
+                     ".nuxt", ".svelte-kit", ".expo", "DerivedData", "Pods", ".workspace",
+                     # 형(2026-12-17, 맥미니 디스크 98%): 빌드 생성물·패키지 저장소만 남은 워크트리도 자동 삭제 대상
+                     ".generated", ".pnpm-store"}
 _REGENERABLE_FILES = {".DS_Store"}
+_REGENERABLE_SUFFIXES = (".tsbuildinfo", ".pyc")
+# 에이전트 작업 메모(.superpowers/sdd — 기록은 git 커밋이 정본)만. .superpowers 의 brainstorm·mockups·shots 는 사람이 볼 자료라 지키다
+_REGENERABLE_PREFIXES = ((".superpowers", "sdd"),)
+# untracked(ignore 도 안 된) 항목에는 좁은 목록만 — build·out·dist 같은 흔한 이름은 새 소스 폴더일 수 있다(prune_artifacts 와 같은 규칙)
+_UNTRACKED_REGENERABLE_DIRS = {".generated", ".pnpm-store", "node_modules", "__pycache__"}
 _IGNORED_WALK_LIMIT = 400
 
 
@@ -80,10 +87,50 @@ def _ignored_entries(repo: Path) -> list[str]:
     return [e for e in out.stdout.split("\0") if e]
 
 
+def _has_prefix(parts: list[str]) -> bool:
+    return any(tuple(parts[i:i + len(pre)]) == pre for pre in _REGENERABLE_PREFIXES for i in range(len(parts)))
+
+
 def _regenerable_path(rel: str) -> bool:
     parts = [p for p in rel.split("/") if p]
-    return (not parts or any(p in _REGENERABLE_DIRS for p in parts) or parts[-1] in _REGENERABLE_FILES
-            or parts[-1].endswith(".log"))
+    return (not parts or any(p in _REGENERABLE_DIRS for p in parts) or _has_prefix(parts) or parts[-1] in _REGENERABLE_FILES
+            or parts[-1].endswith(".log") or parts[-1].endswith(_REGENERABLE_SUFFIXES))
+
+
+def _untracked_regenerable_path(rel: str) -> bool:
+    parts = [p for p in rel.split("/") if p]
+    return bool(parts) and (any(p in _UNTRACKED_REGENERABLE_DIRS for p in parts) or _has_prefix(parts)
+                            or parts[-1] in _REGENERABLE_FILES or parts[-1].endswith(_REGENERABLE_SUFFIXES))
+
+
+def _untracked_regenerable(root: Path, rel: str) -> bool:
+    """git status 의 untracked 항목이 다시 만들 수 있는 것뿐인가. git 은 untracked 폴더를 'apps/' 처럼 접어 주므로
+    폴더면 안의 파일을 다 본다. 모르면 막는다: 파일이 너무 많거나, 못 읽는 폴더가 있으면 다시 못 만든다고 본다."""
+    if _untracked_regenerable_path(rel):
+        return True
+    p = root / rel
+    if not rel.endswith("/") or p.is_symlink() or not p.is_dir():
+        return False
+    errors: list[OSError] = []
+    walked = 0
+    for dirpath, dirnames, filenames in os.walk(p, onerror=errors.append):
+        base = Path(dirpath)
+        dirnames[:] = [d for d in dirnames
+                       if not _untracked_regenerable_path((base / d).relative_to(root).as_posix() + "/")]   # 생성물 폴더는 안 들어간다
+        for name in filenames:
+            walked += 1
+            f = base / name
+            if walked > _IGNORED_WALK_LIMIT:
+                return False
+            if not f.is_symlink() and not _untracked_regenerable_path(f.relative_to(root).as_posix()):
+                return False
+    return not errors
+
+
+def regenerable_untracked(root: Path) -> list[str]:
+    """지워도 되는 untracked 항목(가드가 사유에서 뺀 것). 삭제 직전에 이것만 먼저 지워야 git worktree remove 가 통과한다."""
+    _, untracked = _own_changes(root)
+    return [p for p in untracked if _untracked_regenerable(root, p)]
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -308,6 +355,10 @@ def guard_report(root: Path, apply: bool = False, date: str | None = None, stric
 
     # (c) 서브레포 밖 진짜 untracked/미커밋 — 잃을 수 있는 것은 자동으로 지우지 않는다
     modified, untracked = _own_changes(root)
+    regen = [p for p in untracked if _untracked_regenerable(root, p)]       # untracked 생성물(.generated 등)은 다시 만든다
+    if regen:
+        out["regenUntracked"] = regen                                      # 사람이 고를 때도 보이게 — 삭제 직전 gc_remove 가 지운다
+    untracked = [p for p in untracked if p not in regen]
     if untracked:
         out["eligible"] = False
         out["reasons"].append(f"untracked {len(untracked)}개: " + ", ".join(untracked[:3]) + (" …" if len(untracked) > 3 else ""))
@@ -428,6 +479,12 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
             results.append(item)
             continue
         try:
+            for rel in regenerable_untracked(root):   # 다시 만들 수 있는 untracked 만 먼저 지운다 — 그래야 force 없이 지워진다
+                target = root / rel
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
             res = remove_worktree(root, force=False, volumes=volumes)
             root_res = res.get("root") if isinstance(res, dict) else None
             item["removed"] = isinstance(root_res, dict) and ("removed" in root_res or "missing" in root_res)
