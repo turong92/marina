@@ -27,6 +27,10 @@ echo "$out" | grep -q "unknown command" && { echo "FAIL: forward 가 unknown com
 out=$(cd "$(mktemp -d)" && MARINA_HOME="$(mktemp -d)" bash "$EP" term-request 2>&1 || true)
 echo "$out" | grep -q "unknown command" && { echo "FAIL: term-request 가 unknown command"; exit 1; }
 echo "$out" | grep -q "usage: marina term-request" || { echo "FAIL: term-request 미라우팅 — $out"; exit 1; }
+# plane: Plane 연동 — 입구에 안 걸면 unknown command (key-save 는 환경 변수가 비면 usage 가 아닌 전용 메시지)
+out=$(cd "$(mktemp -d)" && MARINA_HOME="$(mktemp -d)" bash "$EP" plane 2>&1 || true)
+echo "$out" | grep -q "unknown command" && { echo "FAIL: plane 이 unknown command"; exit 1; }
+echo "$out" | grep -q "usage: marina plane" || { echo "FAIL: plane 미라우팅 — $out"; exit 1; }
 # runtime: 런타임 타깃(옛 marina remote use) — 입구에 안 걸면 unknown command. status 는 전역 기본(로컬)이 나와야 한다
 out=$(cd "$(mktemp -d)" && MARINA_HOME="$(mktemp -d)" bash "$EP" runtime status --global 2>&1 || true)
 echo "$out" | grep -q "unknown command" && { echo "FAIL: runtime 이 unknown command"; exit 1; }

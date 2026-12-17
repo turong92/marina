@@ -393,7 +393,7 @@ def run_forever() -> int:
             held = inst is not None and inst == hold[0] and now < hold[1]
             # 받는 중(_updating)엔 끝내지 않는다 — 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1)
             if (not _is_dev() and stale_code(HERE, inst) and inst is not None and not held
-                    and not _updating.locked() and not _stack_idling.locked() and (inst / "marina_runtimed.py").is_file()):
+                    and not _updating.locked() and not _stack_idling.locked() and not _plane_syncing.locked() and (inst / "marina_runtimed.py").is_file()):
                 ok, wait = _new_code_ok(inst)
                 if ok:
                     _log(f"플러그인이 업데이트됨({HERE} → {inst}) — 끝내고 새 코드로 다시 뜬다")
