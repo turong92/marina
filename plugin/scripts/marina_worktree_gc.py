@@ -545,6 +545,11 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
                 _archive_update(key, {"branch": branch or None, "head": head, "backup": root_backup,
                                       "at": int(time.time()), "reason": "auto-gc"})
                 if entry.get("gcSleepingRoom"):
+                    if _in_use(root):                            # regenerable 삭제를 하는 사이 깨어났을 수 있다 — 푸는 바로 앞에서 한 번 더
+                        _archive_update(key, None)
+                        item["reason"] = "잠금을 풀기 직전 방이 깨어났다(에이전트·tmux 창) — 건너뜀"
+                        results.append(item)
+                        continue
                     unlock_worktree(root, SESSION_LOCK_OWNER)    # 잠든 방만 푼다 — 다른 주인 잠금은 plan 단계에서 이미 걸러졌다
             res = remove_worktree(root, force=False, volumes=volumes)
             root_res = res.get("root") if isinstance(res, dict) else None
@@ -670,6 +675,7 @@ def stray_remove(entries: list[dict[str, Any]], days: int = STRAY_DAYS, now: flo
         path, repo = Path(e["root"]), Path(e["repo"])
         item: dict[str, Any] = {"kind": "stray", "root": str(path), "id": e.get("id"), "removed": False, "freedMb": 0, "backups": []}
         try:
+            du = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True, timeout=300).stdout.split()
             panes = tmux_pane_cwds()
             reason, head, _ = _stray_check(path, panes if panes is not None else {path}, live_agent_cwds(True), days, now) if path.is_dir() else ("폴더 없음", "", 0.0)
             if reason:
@@ -681,7 +687,6 @@ def stray_remove(entries: list[dict[str, Any]], days: int = STRAY_DAYS, now: flo
             if backup.get("error"):
                 item["reason"] = f"백업 실패: {backup['error']}"
             else:
-                du = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True, timeout=300).stdout.split()
                 code, err = _git(repo, "worktree", "remove", str(path), timeout=300)
                 item["removed"] = code == 0
                 if code == 0:
