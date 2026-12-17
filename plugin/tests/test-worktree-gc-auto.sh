@@ -355,4 +355,86 @@ wg.auto_tick(3900, now=NOW + 20 * 86400, primary=True, plan_fn=lambda *a, **k: m
 assert picked == [40, 7], picked
 print("ok artifacts")
 PY
+
+# ── 마리나 밖 작업 폴더(stray) — 등록 프로젝트 레포의 `git worktree list` 에 있지만 .claude/worktrees/ 밖(형 2026-12-17) ──
+# 진짜 git 저장소: 14일 넘게 쉬고 깨끗·잠금 없음·tmux 안 씀이면 원본에 backup/stray-* 를 달고 지운다. 메인 체크아웃은 절대 아니다.
+SX="$(mktemp -d)"; trap 'rm -rf "${SX:?}"' EXIT
+SXP="$SX/proj"; SXW="$SX/proj-wt"; mkdir -p "$SXW"
+d_ago() { date -v-"$1"d '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || date -d "$1 days ago" '+%Y-%m-%dT%H:%M:%S'; }
+mkdir -p "$SXP"; git -C "$SXP" init -q -b main; git -C "$SXP" config user.email t@t.invalid; git -C "$SXP" config user.name T
+export GIT_AUTHOR_DATE="$(d_ago 30)" GIT_COMMITTER_DATE="$(d_ago 30)"
+echo ok > "$SXP/r"; printf 'node_modules/\n' > "$SXP/.gitignore"; git -C "$SXP" add r .gitignore; git -C "$SXP" commit -qm init
+for n in old-clean dirty recent locked tmuxed; do git -C "$SXP" worktree add -q -b "br-$n" "$SXW/$n" main; done
+mkdir -p "$SXW/old-clean/node_modules"; echo x > "$SXW/old-clean/node_modules/f.js"      # 다시 만들 수 있는 ignored — 막지 않는다
+echo mine > "$SXW/dirty/notes.txt"                                                        # untracked
+export GIT_AUTHOR_DATE="$(d_ago 10)" GIT_COMMITTER_DATE="$(d_ago 10)"                     # recent: 마지막 커밋 10일 전
+echo r > "$SXW/recent/x.txt"; git -C "$SXW/recent" add x.txt; git -C "$SXW/recent" commit -qm recent
+unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
+git -C "$SXP" worktree lock --reason "someone is here" "$SXW/locked"
+mkdir -p "$SXP/.claude/worktrees"; export GIT_AUTHOR_DATE="$(d_ago 30)" GIT_COMMITTER_DATE="$(d_ago 30)"
+git -C "$SXP" worktree add -q -b br-inside "$SXP/.claude/worktrees/inside" main            # 기존 후보 — stray 로 또 세지 않는다
+git -C "$SXP" worktree add -q -b br-gone "$SXW/gone" main; rm -rf "${SXW:?}/gone"          # 폴더 없음(prunable)
+unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
+cat > "$MARINA_HOME/projects.json" <<JSON
+{"projects":[{"id":"sx","root":"$SXP","subrepos":[],"worktreeGlobs":[".claude/worktrees/*"],"kind":"compose"}]}
+JSON
+HAVE_TMUX=0
+if command -v tmux >/dev/null 2>&1; then
+  export MARINA_TMUX_SOCKET="stray-$$"; HAVE_TMUX=1
+  tmux -L "$MARINA_TMUX_SOCKET" new-session -d -s s1 -c "$SXW/tmuxed" 'sleep 300'
+  trap 'tmux -L "stray-$$" kill-server 2>/dev/null || true; rm -rf "${SX:?}"' EXIT
+else
+  echo "SKIP tmux pane 시험(tmux 없음)"; git -C "$SXP" worktree remove "$SXW/tmuxed"
+fi
+
+PYTHONPATH="$HERE/../scripts" python3 - "$SXP" "$SXW" "$HAVE_TMUX" <<'PY'
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+import marina_docker_gc as dgc
+import marina_worktree_gc as wg
+
+proj, wts, have_tmux = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3] == "1"
+wg.prune_idle_artifacts = lambda *a, **k: []      # 안전핀
+NOW = 1_789_700_000.0
+def gitout(*a): return subprocess.run(["git", "-C", str(proj), *a], capture_output=True, text=True).stdout.strip()
+def plist(): return sorted(Path(p[9:]).name for p in gitout("worktree", "list", "--porcelain").splitlines() if p.startswith("worktree "))
+
+assert wg.STRAY_DAYS == 14
+plan = wg.stray_plan()
+ids = sorted(e["id"] for e in plan)
+want = ["old-clean"]
+wg.AUTO_STATE_FILE.unlink(missing_ok=True)      # 앞 블록이 남긴 상태(예고 끝남)를 비운다
+assert ids == want, ("후보는 14일 넘게 쉰 깨끗한 밖 폴더뿐(미커밋·10일·잠금·tmux·메인·기존 후보·prunable 제외)", ids)
+e = plan[0]
+assert e["kind"] == "stray" and Path(e["root"]) == wts / "old-clean" and Path(e["repo"]) == proj and e["gcIdleDays"] > 14, e
+
+# 첫 실행은 예고만 — 아무것도 안 지우고 wouldRemove 에 kind 를 싣는다
+dgc.set_policy("worktree_auto_days", 7)
+r = wg.auto_tick(3900, now=NOW - 25 * 3600, primary=True, plan_fn=lambda *a, **k: [], remove_fn=lambda *a, **k: [])
+assert r == "armed:1", r
+armed = json.loads(wg.AUTO_STATE_FILE.read_text())
+assert [(w["id"], w.get("kind")) for w in armed["wouldRemove"]] == [("old-clean", "stray")], armed
+assert (wts / "old-clean").is_dir() and "old-clean" in plist()
+
+# 다음 주기: 지운다 — 원본에 backup/stray-* 가 그 HEAD 를 가리키고, 작업 폴더·git 등록이 사라지고, 브랜치는 그대로
+head = subprocess.run(["git", "-C", str(wts / "old-clean"), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+r = wg.auto_tick(3900, now=NOW, primary=True, plan_fn=lambda *a, **k: [], remove_fn=lambda *a, **k: [])
+assert r == "ran:1", r
+assert not (wts / "old-clean").exists() and "old-clean" not in plist()
+backs = gitout("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/backup/").splitlines()
+assert len(backs) == 1 and backs[0].startswith("backup/stray-old-clean-") and backs[0].endswith(" " + head), backs
+assert gitout("rev-parse", "--verify", "-q", "refs/heads/br-old-clean") == head, "브랜치는 지우지 않는다"
+st = json.loads(wg.AUTO_STATE_FILE.read_text())
+assert [(i["id"], i["kind"], i["removed"]) for i in st["items"]] == [("old-clean", "stray", True)], st
+assert not wg.ARCHIVE_FILE.exists(), "마리나 방이 아니라 보관 표식을 안 쓴다"
+# 남긴 것들은 그대로
+left = plist()
+for n in ["dirty", "recent", "locked", "inside", "proj"] + (["tmuxed"] if have_tmux else []):
+    assert n in left, (n, left)
+assert (wts / "dirty" / "notes.txt").exists()
+print("ok stray")
+PY
 echo "PASS test-worktree-gc-auto"

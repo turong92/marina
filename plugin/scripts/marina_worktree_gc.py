@@ -44,6 +44,7 @@ from marina_paths import read_meta, session_id
 
 GC_DAYS_DEFAULT = int(_env("GC_DAYS", "7"))      # 2026-09-17 형: "7일 사용 안 한 거 자동 gc" (배지·CLI·자동 정리가 같은 기준)
 SLEEPING_ROOM_DAYS = 14      # 형(2026-12-17): 잠든 방(Discord 방 잠금만 남고 꺼진 것)은 최소 14일은 둔다 — 일반 기본 7일은 그대로
+STRAY_DAYS = 14              # 형(2026-12-17): 마리나 밖 작업 폴더(프로젝트 레포의 git worktree 인데 .claude/worktrees/ 밖)는 마지막 커밋 14일 초과여야 지운다
 SESSION_LOCK_OWNER = "marina-session"
 ARCHIVE_FILE = MARINA_HOME / "worktree-archive.json"   # 자동 삭제가 남기는 보관 표식 — 데몬(Discord)이 읽고 채널을 지우지 않고 보관한다
 LIVE_AGENT_STATUSES = ("working", "blocked", "waiting")
@@ -285,9 +286,9 @@ def idle_verdict(root: Path, info: dict[str, Any], agents: list[dict[str, Any]] 
 
 # ── 안전 가드 ────────────────────────────────────────────────────────────────
 
-def backup_branch_name(name: str, date: str | None = None) -> str:
+def backup_branch_name(name: str, date: str | None = None, kind: str = "worktree") -> str:
     slug = re.sub(r"[^0-9A-Za-z._-]+", "-", str(name or "")).strip("-.") or "worktree"
-    return f"backup/worktree-{slug}-{date or time.strftime('%Y%m%d')}"
+    return f"backup/{kind}-{slug}-{date or time.strftime('%Y%m%d')}"
 
 
 def _unique_branch(repo: Path, name: str, sha: str) -> tuple[str, bool]:
@@ -555,6 +556,104 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
     return results
 
 
+# ── 마리나 밖 작업 폴더(stray) ────────────────────────────────────────────────
+# 등록 프로젝트 레포의 `git worktree list` 에 있지만 .claude/worktrees/ 밖(crabs/zero/*, *-wt/* 등)인 폴더. 마리나 방이 아니라
+# remove_worktree(프로젝트 경로로 main 을 판정한다)를 쓰지 않고 원본 레포에서 `git worktree remove` 를 직접 한다.
+# 가드는 일부러 가장 단순하게 — 미커밋·untracked 는 생성물이어도 하나라도 있으면 남기고(재생성 완화 안 씀), 다시 못 만드는
+# ignored·중첩 레포·잠금(주인 무관)·tmux 창·살아 있는 에이전트가 있으면 남긴다. 판정 시각은 마지막 커밋(파일 mtime 은 안 본다).
+
+def _stray_listed(repo: Path) -> list[dict[str, Any]]:
+    """`git worktree list --porcelain` 의 메인 뒤 항목들 — {path, head, locked, bare, prunable}."""
+    code, text = _git(repo, "worktree", "list", "--porcelain")
+    if code != 0:
+        return []
+    blocks = [b for b in re.split(r"\n\s*\n", text.strip()) if b.strip()]
+    out: list[dict[str, Any]] = []
+    for block in blocks[1:]:                       # 첫 항목 = 메인 체크아웃 — 절대 대상 아님
+        item: dict[str, Any] = {"locked": False, "bare": False, "prunable": False}
+        for line in block.splitlines():
+            key, _, val = line.partition(" ")
+            if key == "worktree":
+                item["path"] = val
+            elif key == "HEAD":
+                item["head"] = val
+            elif key in ("locked", "bare", "prunable"):
+                item[key] = True
+        if item.get("path"):
+            out.append(item)
+    return out
+
+
+def stray_plan(days: int = STRAY_DAYS, now: float | None = None) -> list[dict[str, Any]]:
+    """지울 수 있는 마리나 밖 작업 폴더 목록(적격한 것만, 쓰기 0). tmux 를 못 읽으면(모름) 아무것도 안 낸다."""
+    from marina_liveness import live_agent_cwds, root_has_live_agent, tmux_pane_cwds
+    from marina_registry import load_projects
+    now = time.time() if now is None else now
+    panes = tmux_pane_cwds()
+    if panes is None:
+        return []
+    try:
+        known = {p.resolve() for p in discover_all_roots(True)}
+    except Exception:
+        return []
+    live = live_agent_cwds(True)
+    out: list[dict[str, Any]] = []
+    for project in load_projects():
+        repo = project["root"]
+        try:
+            main = repo.resolve()
+            listed = _stray_listed(repo)
+        except Exception:
+            continue
+        for item in listed:
+            try:
+                path = Path(item["path"])
+                if item["locked"] or item["bare"] or item["prunable"] or not path.is_dir():
+                    continue
+                path = path.resolve()
+                if path == main or path in known or is_source_checkout(path):
+                    continue
+                if root_has_live_agent(path, panes) or root_has_live_agent(path, live):
+                    continue
+                if any(_own_changes(path)) or nested_repos(path) or unrecoverable_ignored(path):
+                    continue
+                head = _git_ok(path, "rev-parse", "--verify", "-q", "HEAD")
+                ts = _git_ok(path, "log", "-1", "--format=%ct")
+                if not head or not ts.isdigit() or (now - int(ts)) / 86400 <= days:
+                    continue
+                out.append({"kind": "stray", "root": str(path), "id": path.name, "repo": str(main), "head": head,
+                            "projectId": project["id"], "gcIdleDays": round((now - int(ts)) / 86400, 1), "eligible": True})
+            except Exception:
+                continue
+    return out
+
+
+def stray_remove(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """원본 레포에 backup/stray-<폴더>-<날짜> 를 HEAD 에 달고(무조건) `git worktree remove`(--force 없음)로 지운다.
+    브랜치는 지우지 않는다. 하나가 실패해도 나머지는 계속."""
+    results: list[dict[str, Any]] = []
+    for e in entries:
+        path, repo = Path(e["root"]), Path(e["repo"])
+        item: dict[str, Any] = {"kind": "stray", "root": str(path), "id": e.get("id"), "removed": False, "freedMb": 0, "backups": []}
+        try:
+            backup = _preserve_into(repo, path, e["head"], backup_branch_name(path.name, kind="stray"), True)
+            item["backups"] = [backup]
+            if backup.get("error"):
+                item["reason"] = f"백업 실패: {backup['error']}"
+            else:
+                du = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True, timeout=300).stdout.split()
+                code, err = _git(repo, "worktree", "remove", str(path), timeout=300)
+                item["removed"] = code == 0
+                if code == 0:
+                    item["freedMb"] = int(du[0]) // 1024 if du and du[0].isdigit() else 0
+                else:
+                    item["reason"] = f"git worktree remove 실패: {err[-200:]}"
+        except Exception as exc:
+            item["reason"] = str(exc)[-300:]
+        results.append(item)
+    return results
+
+
 # ── 자동 정리(데몬) ─────────────────────────────────────────────────────────────
 # 형(2026-09-17): "워크트리 남은 건 까먹을 것 같다 — 7일 사용 안 한 거 자동 gc". 판정·가드는 대시보드 일괄 정리와 같다
 # (세션·프로세스 0 + 커밋·파일 7일↑, 미push 커밋은 backup/ 브랜치로 보존, 진짜 미커밋 파일 있으면 제외).
@@ -696,13 +795,17 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
             except Exception as exc:
                 dgc._append_log(f"{stamp} worktree  artifacts FAILED {exc}")
         eligible = [e for e in plan_fn(days, apply=False, refresh=True, strict=True, agent_days=agent_days) if e.get("eligible")]
+        try:
+            eligible += stray_plan()                    # 마리나 밖 작업 폴더도 같은 예고·상한·기록에 묶는다
+        except Exception as exc:
+            dgc._append_log(f"{datetime.now().astimezone().isoformat(timespec='seconds')} worktree  stray plan FAILED {exc}")
         eligible.sort(key=lambda e: -(e.get("gcIdleDays") or 0))       # 오래 쉰 것부터
         picked = eligible[:AUTO_MAX_PER_RUN] if AUTO_MAX_PER_RUN > 0 else eligible
         when = datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec="seconds")
         if not prev.get("armedAt"):
             # 첫 실행은 **예고만**(코드리뷰): 켜자마자(배포 60초 뒤) 지우지 않고, 다음 주기에 지울 목록을 기록해 보여준다.
             armed = {"armedAt": now, "finishedAt": now, "days": days, "removed": 0, "freedMb": 0, "eligible": len(eligible), "artifacts": artifacts,
-                     "wouldRemove": [{"id": e.get("id"), "root": e.get("root"), "idleDays": e.get("gcIdleDays")} for e in picked]}
+                     "wouldRemove": [{"id": e.get("id"), "root": e.get("root"), "idleDays": e.get("gcIdleDays"), "kind": e.get("kind")} for e in picked]}
             try:
                 dgc._atomic_write_json(AUTO_STATE_FILE, armed)
             except OSError:
@@ -710,14 +813,16 @@ def auto_tick(port: int, now: float | None = None, primary: bool | None = None,
             dgc._append_log(f"{when} worktree  armed — 다음 주기부터 자동 삭제, 지금 기준 대상 {len(picked)}개 "
                             f"[{', '.join(str(e.get('id')) for e in picked) or '-'}]")
             return f"armed:{len(picked)}"
-        results = remove_fn([Path(e["root"]) for e in picked], days, volumes="cache", strict=True,
-                            agent_days=agent_days, auto=True) if picked else []
+        regular = [e for e in picked if e.get("kind") != "stray"]
+        results = remove_fn([Path(e["root"]) for e in regular], days, volumes="cache", strict=True,
+                            agent_days=agent_days, auto=True) if regular else []
+        results = list(results) + stray_remove([e for e in picked if e.get("kind") == "stray"])
         removed = [r for r in results if r.get("removed")]
         freed = sum(int(r.get("freedMb") or 0) for r in removed)
         backups = [b for r in removed for b in (r.get("backups") or [])]
         state = {"armedAt": prev.get("armedAt"), "finishedAt": now, "days": days, "eligible": len(eligible), "removed": len(removed), "artifacts": artifacts,
                  "deferred": max(0, len(eligible) - len(picked)), "freedMb": freed,
-                 "items": [{"id": r.get("id"), "root": r.get("root"), "removed": bool(r.get("removed")),
+                 "items": [{"id": r.get("id"), "root": r.get("root"), "kind": r.get("kind"), "removed": bool(r.get("removed")),
                             "freedMb": int(r.get("freedMb") or 0), "reason": r.get("reason"),
                             "backups": [f"{b.get('repo')}:{b.get('branch')}" for b in (r.get("backups") or [])],
                             "keptVolumes": ((r.get("result") or {}).get("reclaim") or {}).get("keptVolumes", [])}
