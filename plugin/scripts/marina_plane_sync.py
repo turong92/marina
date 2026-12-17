@@ -267,7 +267,7 @@ def _create(client, st, cfg, rec, state, memo, res):
     sid = pr["states"][state]
     iss = client.create_issue(pr["id"], issue_title(rec), _body(rec), sid, external_id(rec))
     link = {"ref": "%s/%s" % (rec.get("project"), rec.get("task")), "projectId": pr["id"], "issueId": iss["id"],
-            "seq": iss.get("sequence_id"), "pushed": state}
+            "seq": iss.get("sequence_id"), "pushed": state, "lastStop": _stop_at(rec)}
     if not iss.get("duplicate"):
         res["created"] += 1
     elif iss.get("state") != sid:        # state.json 을 잃고 다시 찾은 일감 — Plane 쪽 상태가 다르면 아래에서 맞춘다
@@ -275,9 +275,25 @@ def _create(client, st, cfg, rec, state, memo, res):
     return link
 
 
+def _stop_at(rec: dict) -> float:
+    raw = rec.get("stateDir")
+    return _num(Path(str(raw)), "stopped-at") if raw else 0.0
+
+
 def _state_of(rec: dict, now: Optional[float] = None):
     """방 하나의 계산 상태. 보관 방은 None(그대로 둔다 — 취소도 아니다)."""
     return None if rec.get("archived") else room_state(rec, now)
+
+
+def _turn_end(client, rec, link, res) -> None:
+    """턴 끝 댓글 — 상태 전이와 따로, stopped-at 이 지난번(lastStop)보다 늦고 turn-at 이상일 때(턴이 끝난 상태) 한 번.
+    옛 state 의 link 는 lastStop 이 없어 현재 값으로 채우고 댓글은 안 단다. 댓글이 실패하면 lastStop 을 안 옮겨 다음 판에 다시."""
+    stop = _stop_at(rec)
+    if "lastStop" not in link:
+        link["lastStop"] = stop
+    elif stop > link["lastStop"] and stop >= _num(Path(str(rec.get("stateDir"))), "turn-at"):
+        _comment(client, link, "<p>%s</p>" % html.escape(TURN_END), res)
+        link["lastStop"] = stop
 
 
 def _pass(client, cfg, recs, st, now, res) -> None:
@@ -298,10 +314,10 @@ def _pass(client, cfg, recs, st, now, res) -> None:
                     continue
                 st["links"][ext] = link
             if state != link["pushed"]:
-                was = link["pushed"]
                 pr = next((p for p in st["projects"].values() if p["id"] == link["projectId"]), None)
-                if pr and _push(client, link, pr, state, res) and was == "working" and state == "review":
-                    _comment(client, link, "<p>%s</p>" % html.escape(TURN_END), res)
+                if pr:
+                    _push(client, link, pr, state, res)
+            _turn_end(client, rec, link, res)
         except mp.PlaneError as e:
             res["skipped"] += 1
             _log("%s 건너뜀: %s" % (ext, e))
