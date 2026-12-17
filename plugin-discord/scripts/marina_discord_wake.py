@@ -611,6 +611,15 @@ def room_alias(ref: str) -> str:
     return _room_alias(ref)[0]
 
 
+def append_room_event(home: Path, event: "dict[str, Any]") -> None:
+    """방 기록(home/room-events.jsonl)에 한 줄 덧붙인다 — 마리나 소유 기록. 실패는 삼킨다(기록이 전달을 막으면 안 된다)."""
+    try:
+        with open(Path(home) / "room-events.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def room_send(ref: str, message: str, sender_ref: "str | None" = None, notice: bool = False, wake: bool = False) -> str:
     """`marina session room-send` — 개발 방(클로드·코덱스)이 다른 개발 방에 말을 건다. 입력창에 '[마리나 · <보낸 방> 방에서] 글 (답은: …)' 한 줄.
     stored(잠든 방 — 깨우지 않고 보관, 다음에 뜰 때 같이 전달. 기본) | started(wake=True 일 때 잠든 방을 이 글을 첫 지시로 깨움) | delivered(입력창에 넣었고 확인) | queued(바빠서 대기열 — 코덱스는 대기 목록, 클로드는 쉬는 순간에 칠 것) |
@@ -641,6 +650,7 @@ def room_send(ref: str, message: str, sender_ref: "str | None" = None, notice: b
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     how = _deliver(rec, name, text, before=lambda: _rate_check(sd, sender, record=False), wake=wake)
     _rate_check(sd, sender, record=True)
+    append_room_event(ms.marina_home(), {"ts": time.time(), "type": "room-send", "from": sender, "to": name, "body": body, "how": how})
     _announce(rec, sender, body, how)
     return how
 

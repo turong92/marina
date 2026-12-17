@@ -323,6 +323,44 @@ mw.room_send("proj/feat/b", "터미널은 제한 없음", sender_ref="터미널"
 finish()
 PY
 
+# ── room-events.jsonl: 전달이 끝나면 한 줄 기록(from·to·body·how), 거절은 기록 안 함, 쓰기가 막혀도 전달은 ✓ ──
+msess stop proj/feat/cx >/dev/null 2>&1 || fail "stop cx (room-events)"
+run <<'PY'
+import os; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
+EV = ms.marina_home() / "room-events.jsonl"
+def lines(): return [json.loads(l) for l in EV.read_text().splitlines()] if EV.is_file() else []
+mb.run_slash = lambda *a, **k: True
+n0 = len(lines())
+how = mw.room_send("proj/feat/a", "기록될 글", sender_ref="proj/feat/b")
+new = lines()[n0:]
+check(len(new) == 1, f"E1 전달 한 번에 한 줄: {new}")
+e = new[0] if new else {}
+check(e.get("type") == "room-send" and e.get("from") == "proj/feat/b" and e.get("to") == "proj/feat/a"
+      and e.get("body") == "기록될 글" and e.get("how") == how and isinstance(e.get("ts"), (int, float)), f"E1 필드: {e} how={how}")
+n1 = len(lines())
+how = mw.room_send("proj/feat/cx", "잠든 방 글", sender_ref="proj/feat/a")      # cx 는 블록 앞에서 stop — 보관
+new = lines()[n1:]
+check(how == "stored" and len(new) == 1 and new[0].get("how") == "stored" and new[0].get("to") == "proj/feat/cx", f"E2 stored 도 기록: {how} {new}")
+n2 = len(lines())
+for who in ("proj/feat/a", "chat/shopping"):
+    try: mw.room_send(who, "거절", sender_ref="proj/feat/a")
+    except ms.SessionError: pass
+check(len(lines()) == n2, "E3 자기 자신·개발 방 아님 거절은 기록 안 함")
+for i in range(mw.ROOM_SEND_LIMIT + 1):
+    try: mw.room_send("proj/feat/cx", f"쌍 {i}", sender_ref="proj/feat/b")
+    except ms.SessionError: break
+sent = [x for x in lines()[n2:] if x["from"] == "proj/feat/b"]
+check(len(sent) == mw.ROOM_SEND_LIMIT and not any(x["body"] == f"쌍 {mw.ROOM_SEND_LIMIT}" for x in sent), f"E3 속도 제한 거절은 기록 안 함: {len(sent)}")
+EV.unlink(); EV.mkdir()                                         # 파일 자리에 디렉터리 — 쓰기가 막힌다
+try:
+    how = mw.room_send("proj/feat/a", "쓰기 막힌 뒤", sender_ref="proj/feat/b")
+    check(how in ("delivered", "started", "queued", "typed"), f"E4 전달 방식: {how}")
+except Exception as exc:
+    check(False, f"E4 기록 실패가 전달을 막음: {exc!r}")
+check(any("쓰기 막힌 뒤" in p for p in posts(thread_of(rec("proj/feat/a")["channelId"]) or "x")), "E4 채널 한 줄은 남음")
+finish()
+PY
+
 # ── run_slash(return_after_type): 친 뒤 상대 턴이 끝나길 기다리지 않는다(기본은 기다림) ──
 run <<'PY'
 import os; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
