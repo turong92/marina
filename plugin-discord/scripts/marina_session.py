@@ -5985,15 +5985,82 @@ def unlock_root(s: dict[str, Any]) -> None:
         pass
 
 
+ARCHIVE_MARKS_STALE_S = 7 * 86400     # 방 기록과 안 맞는 표식(채팅 방·방 없는 워크트리)은 이만큼 지나면 청소
+TOPIC_ARCHIVED = "📦 보관됨 · "
+_TOPIC_ARCHIVED = re.compile(r"^📦 보관됨 ·(?: |$)")
+TOPIC_ACCOUNT = re.compile(r"^🔑 \S+ ·(?: |$)")     # Discord 가 끝 공백을 잘라 "🔑 B ·" 로 저장한다 — 그것도 잡는다
+
+
+def compose_topic(topic: str, archived: "bool | None" = None, account: "str | None" = None) -> str:
+    """채널 주제의 접두를 한 순서로 맞춘다: `📦 보관됨 · ` → `🔑 <계정> · ` → 본문. None = 지금 것 그대로,
+    archived True/False = 붙임/뗌, account "" = 뗌·글자 = 그 계정으로. 보관 쪽·계정 쪽 어느 쪽이 다시 써도 같은 결과."""
+    m = _TOPIC_ARCHIVED.match(topic)
+    was_archived, rest = bool(m), topic[m.end():] if m else topic
+    m = TOPIC_ACCOUNT.match(rest)
+    prev_account, rest = (m.group(0) if m else ""), (rest[m.end():] if m else rest)
+    arch = was_archived if archived is None else archived
+    acc = prev_account if account is None else (f"🔑 {account} · " if account else "")
+    return ((TOPIC_ARCHIVED if arch else "") + acc + rest)[:1024]
+
+
+def set_archived_topic(dc: "Discord", channel_id: str, on: bool) -> bool:
+    """채널 주제 앞의 📦 를 붙이거나(on) 뗀다(되살릴 때). 이름은 안 바꾼다(레이트리밋). 실패는 경고만 — 성공 여부를 돌려준다."""
+    try:
+        cur = str((dc._req("GET", f"/channels/{channel_id}") or {}).get("topic") or "")
+        new = compose_topic(cur, archived=on)
+        if new != cur:
+            dc._req("PATCH", f"/channels/{channel_id}", {"topic": new})
+        return True
+    except Exception as exc:
+        print(f"marina session: 보관 표시(주제) 실패 {channel_id}: {exc}", file=sys.stderr)
+        return False
+
+
+def archive_marks_path() -> Path:
+    """자동 GC 가 폴더를 지우기 직전에 남기는 표식 — {"roots": {realpath(root): {branch, head, backup, at, reason}}}."""
+    return marina_home() / "worktree-archive.json"
+
+
+def load_archive_marks() -> dict[str, dict[str, Any]]:
+    try:
+        roots = json.loads(archive_marks_path().read_text(encoding="utf-8")).get("roots")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {k: v for k, v in roots.items() if isinstance(v, dict)} if isinstance(roots, dict) else {}
+
+
+def _drop_archive_marks(keys: "list[str]") -> None:
+    """표식에서 이 항목들만 뺀다 — 쓰기 직전에 다시 읽어, 그 사이 GC 가 더한 항목은 보존(원자적 교체)."""
+    if not keys:
+        return
+    p = archive_marks_path()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        roots = data.get("roots")
+        if not isinstance(roots, dict) or not any(k in roots for k in keys):
+            return
+        data["roots"] = {k: v for k, v in roots.items() if k not in keys}
+        tmp = p.with_name(f".{p.name}.{os.getpid()}")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, p)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def reconcile_gone(now: float | None = None) -> list[str]:
     """밖에서(대시보드 force·git) 지워진 워크트리의 세션을 정리한다 — runtime 은 Discord 를 모르므로(스펙 R1)
-    discord 가 스스로 본다. 두 번 관찰(≥ GONE_GRACE_S 간격)해야 정리. 절대 예외를 올리지 않는다."""
+    discord 가 스스로 본다. 두 번 관찰(≥ GONE_GRACE_S 간격)해야 정리. 절대 예외를 올리지 않는다.
+    자동 GC 가 표식을 남기고 지운 폴더(worktree-archive.json)의 방, 그리고 이미 보관된 방(archived)은 채널을 지우지 않는다 —
+    보관 처리(채널·상태 폴더·기록·sessionId 는 남김, tmux 만 내림). 돌려주는 것은 teardown 한 방뿐."""
     now = time.time() if now is None else now
     done: list[str] = []
     try:
         items = load_sessions()
     except Exception:
         return done
+    marks = load_archive_marks()
+    used: list[str] = []
+    archived_now: list[dict[str, Any]] = []
     changed = False
     for s in items:
         if not _dev(s):
@@ -6002,6 +6069,19 @@ def reconcile_gone(now: float | None = None) -> list[str]:
             if s.pop("goneSince", None) is not None:
                 changed = True
             lock_root(s)      # 배포 전부터 돌던 세션도 알아서 잠근다(멱등, 리뷰 I5)
+            continue
+        key = os.path.realpath(str(s["root"]))
+        if s.get("archived") or key in marks:      # 보관 방은 폴더가 없어도 지우지 않는다(이게 빠지면 2분 뒤 채널이 지워진다)
+            if not s.get("archived"):
+                mark = marks[key]
+                tmux_stop(str(s.get("tmux") or ""))      # 폴더가 없으니 잠금은 풀 것도 없다
+                s["archived"] = {"at": int(mark.get("at") or now), "branch": mark.get("branch"),
+                                 "head": mark.get("head"), "backup": mark.get("backup")}
+                archived_now.append(s)
+            s.pop("goneSince", None)
+            if key in marks:
+                used.append(key)
+            changed = True
             continue
         since = s.get("goneSince")
         if since is None:
@@ -6014,12 +6094,29 @@ def reconcile_gone(now: float | None = None) -> list[str]:
             save_sessions(items)
         except Exception:
             return []
+    if archived_now:
+        try:
+            dc = Discord(read_token(load_config()))
+            for s in archived_now:
+                if s.get("channelId"):
+                    set_archived_topic(dc, str(s["channelId"]), True)
+        except Exception as exc:
+            print(f"marina session: 보관 표시(주제) 실패: {exc}", file=sys.stderr)
+    stale = [k for k, v in marks.items() if k not in used and now - _mark_at(v, now) >= ARCHIVE_MARKS_STALE_S]
+    _drop_archive_marks(used + stale)
     for ref in done:
         try:
             teardown(find_session(ref))
         except Exception:
             pass
     return done
+
+
+def _mark_at(mark: dict[str, Any], default: float) -> float:
+    try:
+        return float(mark.get("at"))
+    except (TypeError, ValueError):
+        return default
 
 
 def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id: str = "",

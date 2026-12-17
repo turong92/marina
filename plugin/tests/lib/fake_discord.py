@@ -239,7 +239,7 @@ class H(BaseHTTPRequestHandler):
                     and ("applied_tags" in body or "name" in body):       # 실제 Discord: 닫힌 스레드는 archived 없이 고칠 수 없다
                 self._send(400, {"message": "Thread is archived", "code": 50083}); return
             if ch is not None and len(self._parts()) == 2:      # 포럼 글의 태그·보관·이름 변경을 기억한다
-                for k in ("applied_tags", "name"):
+                for k in ("applied_tags", "name", "topic"):
                     if k in body:
                         ch[k] = body[k]
                 if "archived" in body:

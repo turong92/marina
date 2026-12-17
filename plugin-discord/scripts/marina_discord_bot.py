@@ -107,7 +107,7 @@ def _row_account(rec: dict[str, Any], alive: bool) -> str:
     return n if ms.account_token_file(n) is not None else ms.ACCOUNT_DEFAULT
 
 
-_TOPIC_ACCOUNT = re.compile(r"^🔑 \S+ ·(?: |$)")     # Discord 가 끝 공백을 잘라 "🔑 B ·" 로 저장한다 — 그것도 잡는다
+_TOPIC_ACCOUNT = ms.TOPIC_ACCOUNT     # 정규식은 marina_session 에 하나(📦 보관 접두와 순서를 같이 맞추려고)
 
 
 def account_tick() -> None:
@@ -139,8 +139,7 @@ def account_tick() -> None:
         try:
             dc = dc or _dc(ms.load_config())
             topic = str((dc._req("GET", f"/channels/{ch}") or {}).get("topic") or "")
-            rest = _TOPIC_ACCOUNT.sub("", topic)
-            dc._req("PATCH", f"/channels/{ch}", {"topic": ((f"🔑 {label} · " if shown else "") + rest)[:1024]})
+            dc._req("PATCH", f"/channels/{ch}", {"topic": ms.compose_topic(topic, account=label if shown else "")})     # 📦 보관 접두는 그대로 두고 🔑 만 갈아 끼운다
             if cur != prev and not _recent_failover(sd):     # 한도로 바꾼 직후면 failover 알림이 이미 같은 말을 했다(형 2026-11-17 '상황에 안 맞는 메시지 남발')
                 dc._req("POST", f"/channels/{ch}/messages", {"content": f"🔑 이 방은 이제 **{label} 계정**으로 떠 있어",
                                                               "allowed_mentions": {"parse": []}})

@@ -6,6 +6,7 @@
 #  I3 Discord 응답 대기 중 타임아웃도 SessionError, 정리는 끝까지 간다
 #  I4 첫 실행(카테고리 없음)에도 토큰을 워크트리 만들기 전에 확인한다
 #  I5 SSH_AUTH_SOCK 은 넘긴다(채널 세션에서 git push)
+#  끝 블록: 자동 GC 로 폴더만 지워진 방은 채널을 남기고 보관(표식 worktree-archive.json) — reconcile_gone 의 보관 분기
 set -euo pipefail
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/harness.sh"
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/session_fixture.sh"
@@ -77,6 +78,101 @@ check(any("채널 삭제 실패" in w for w in warnings), f"채널 삭제 실패
 check(not sd.exists(), "Discord 가 죽어도 상태 폴더는 지움")
 check(ms.load_sessions() == [], "Discord 가 죽어도 기록은 지움")
 srv.close()
+
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+PY
+# ── 자동 GC 로 폴더만 지워진 방은 보관(스펙 ②) — 표식($MARINA_HOME/worktree-archive.json)이 있으면 teardown 대신 보관:
+#    채널·상태 폴더·기록 유지, 레코드 archived, 토픽 📦. 보관 방은 시간이 지나도 안 지움. 표식 없으면 지금처럼 2분 뒤 삭제.
+msess new proj feat/c --no-start >/dev/null 2>&1 || fail "new c"
+msess new proj feat/d --no-start >/dev/null 2>&1 || fail "new d"
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$SRC" "$FD" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+src, fd = Path(sys.argv[1]), Path(sys.argv[2])
+import marina_session as ms
+import marina_lifecycle
+fails = []
+def check(cond, msg):
+    if not cond: fails.append(msg)
+marina_lifecycle.stop_all = lambda root: {"stoppedAll": True}
+marina_lifecycle.cleanup_session = lambda root: {"removed": ""}
+marina_lifecycle.bootout_session_dashboard = lambda sid: None
+
+marks_file = ms.marina_home() / "worktree-archive.json"
+def write_marks(roots):
+    marks_file.write_text(json.dumps({"roots": roots}))
+def marks():
+    return json.loads(marks_file.read_text()).get("roots", {}) if marks_file.exists() else {}
+def log():
+    return (fd / "log.jsonl").read_text()
+def topic_of(cid):
+    return ms.Discord(ms.read_token(ms.load_config()))._req("GET", f"/channels/{cid}").get("topic") or ""
+
+a = ms.find_session("proj/feat/c"); b = ms.find_session("proj/feat/d")
+ra, rb = Path(a["root"]), Path(b["root"])
+t = time.time()
+
+# 1) 표식 있는 root 가 사라지면 — 채널은 남기고 보관
+write_marks({
+    os.path.realpath(str(ra)): {"branch": "claude/feat-a", "head": "abc123", "backup": "backup/feat-a", "at": int(t) - 5, "reason": "auto-gc"},
+    "/nowhere/chat-room": {"branch": None, "head": "d", "backup": None, "at": int(t) - 8 * 86400, "reason": "auto-gc"},      # 8일 묵은 남의 것
+    "/nowhere/fresh": {"branch": None, "head": "e", "backup": None, "at": int(t) - 86400, "reason": "auto-gc"},             # 하루 된 남의 것
+})
+marina_lifecycle.remove_worktree(ra, force=True, keep_images=True)
+check(not ra.exists(), "force 삭제")
+sd_a = Path(a["stateDir"]); sd_a.mkdir(parents=True, exist_ok=True)
+check(ms.reconcile_gone(t) == [], "보관은 teardown 목록(done)에 안 든다")
+rec = next((s for s in ms.load_sessions() if s.get("task") == "feat/c"), None)
+check(rec is not None, "기록이 남는다")
+arch = (rec or {}).get("archived") or {}
+check(arch.get("branch") == "claude/feat-a" and arch.get("head") == "abc123" and arch.get("backup") == "backup/feat-a" and arch.get("at"),
+      f"archived 에 branch·head·backup·at: {arch}")
+check(rec and "goneSince" not in rec, "goneSince 는 지운다")
+check(f'"DELETE", "p": "/channels/{a["channelId"]}"' not in log(), "채널 삭제 없음")
+check(topic_of(a["channelId"]).startswith("📦 보관됨 · "), f"토픽에 📦: {topic_of(a['channelId'])!r}")
+check(sd_a.is_dir(), "상태 폴더 남음")
+check(os.path.realpath(str(ra)) not in marks(), "표식 항목 제거")
+check("/nowhere/chat-room" not in marks(), "7일 넘은 맞는 방 없는 표식은 청소")
+check("/nowhere/fresh" in marks(), "하루 된 표식은 둔다")
+
+# 2) 시간이 한참 지나 여러 번 돌려도 보관 방은 안 지운다(가장 중요한 회귀)
+for dt in (60, 121, 400, 86400, 10 * 86400):
+    ms.reconcile_gone(t + dt)
+check(f'"DELETE", "p": "/channels/{a["channelId"]}"' not in log(), "시간이 지나도 채널 삭제 없음")
+rec = next((s for s in ms.load_sessions() if s.get("task") == "feat/c"), None)
+check(rec is not None and rec.get("archived"), "시간이 지나도 보관 방 기록 유지")
+check(sd_a.is_dir(), "시간이 지나도 상태 폴더 유지")
+n_patch = log().count('"m": "PATCH"')
+ms.reconcile_gone(t + 11 * 86400)
+check(log().count('"m": "PATCH"') == n_patch, "이미 보관된 방의 토픽을 다시 쓰지 않는다")
+
+# 3) 표식 없는 소멸은 지금처럼 2분 유예 뒤 채널까지
+marina_lifecycle.remove_worktree(rb, force=True, keep_images=True)
+t2 = time.time()
+check(ms.reconcile_gone(t2) == [], "b 처음 본 순간엔 정리 안 함")
+check(ms.reconcile_gone(t2 + 121) == ["proj/feat/d"], "표식 없으면 2분 뒤 정리")
+check(f'"DELETE", "p": "/channels/{b["channelId"]}"' in log(), "b 채널 삭제")
+check(all(s.get("task") != "feat/d" for s in ms.load_sessions()), "b 기록 삭제")
+
+# 4) rm 은 보관 방도 채널까지 지운다(사람이 명시 삭제)
+check(ms.main(["rm", "proj/feat/c"]) == 0, "rm")
+check(f'"DELETE", "p": "/channels/{a["channelId"]}"' in log(), "rm → 보관 방 채널 삭제")
+
+# 5) 토픽 접두 — 📦 와 🔑 가 같이 있어도 어느 쪽이 써도 같은 순서
+c = ms.compose_topic
+check(c("방 설명", archived=True) == "📦 보관됨 · 방 설명", "보관 접두")
+check(c("📦 보관됨 · 방 설명", archived=False) == "방 설명", "보관 접두 뗌")
+check(c("📦 보관됨 ·", archived=False) == "", "끝 공백 잘린 보관 접두도 뗌")
+check(c("🔑 B · 방 설명", archived=True) == "📦 보관됨 · 🔑 B · 방 설명", "🔑 앞에 📦")
+check(c("📦 보관됨 · 방 설명", account="B") == "📦 보관됨 · 🔑 B · 방 설명", "account_tick 이 써도 📦 가 앞")
+check(c("📦 보관됨 · 🔑 B · 방 설명", account="C") == "📦 보관됨 · 🔑 C · 방 설명", "계정 글자만 바뀜")
+check(c("📦 보관됨 · 🔑 B · 방 설명", account="") == "📦 보관됨 · 방 설명", "계정 표시 뗌")
+check(c("📦 보관됨 · 🔑 B · 방 설명", archived=False) == "🔑 B · 방 설명", "보관만 뗌")
+check(c(c("방", archived=True), archived=True) == "📦 보관됨 · 방", "두 번 붙여도 한 번")
+check(len(c("x" * 2000, archived=True)) <= 1024, "1024 자 한도")
+import marina_discord_bot as mb
+check(mb._TOPIC_ACCOUNT.pattern == ms.TOPIC_ACCOUNT.pattern, "계정 접두 정규식은 하나")
 
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
