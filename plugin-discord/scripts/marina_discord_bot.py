@@ -612,7 +612,7 @@ def snapshot(full: bool = True) -> dict[str, Any]:
         act = ms._activity_state(sdir)
         rows.append({"ref": f"{rec.get('project')}/{rec.get('task')}", "channelId": str(rec["channelId"]),
                      "alive": alive, "busy": busy, "bg": bg, "emoji": str(act.get("emoji") or "") if busy else "",
-                     "wakeable": (not alive) and wake_on and Path(str(rec.get("root") or "/nonexistent")).is_dir(),   # 글을 쓰면 깨어나는 방
+                     "wakeable": (not alive) and wake_on and (Path(str(rec.get("root") or "/nonexistent")).is_dir() or bool(rec.get("archived"))),   # 글을 쓰면 깨어나는 방
                      "ctx": _ctx_percent(rec) if alive and full else None,
                      "tasks": live_tasks(rec) if alive and full else [],
                      "asking": alive and full and (Path(str(rec.get("stateDir") or "/nonexistent")) / "question.json").exists(),

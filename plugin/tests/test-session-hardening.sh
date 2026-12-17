@@ -6,7 +6,7 @@
 #  I3 Discord 응답 대기 중 타임아웃도 SessionError, 정리는 끝까지 간다
 #  I4 첫 실행(카테고리 없음)에도 토큰을 워크트리 만들기 전에 확인한다
 #  I5 SSH_AUTH_SOCK 은 넘긴다(채널 세션에서 git push)
-#  끝 블록: 자동 GC 로 폴더만 지워진 방은 채널을 남기고 보관(표식 worktree-archive.json) — reconcile_gone 의 보관 분기
+#  끝 블록: 자동 GC 로 폴더만 지워진 방은 채널을 남기고 보관(표식 worktree-archive/<sha1>.json) — reconcile_gone 의 보관 분기
 set -euo pipefail
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/harness.sh"
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/session_fixture.sh"
@@ -82,7 +82,7 @@ srv.close()
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
-# ── 자동 GC 로 폴더만 지워진 방은 보관(스펙 ②) — 표식($MARINA_HOME/worktree-archive.json)이 있으면 teardown 대신 보관:
+# ── 자동 GC 로 폴더만 지워진 방은 보관(스펙 ②) — 표식($MARINA_HOME/worktree-archive/)이 있으면 teardown 대신 보관:
 #    채널·상태 폴더·기록 유지, 레코드 archived, 토픽 📦. 보관 방은 시간이 지나도 안 지움. 표식 없으면 지금처럼 2분 뒤 삭제.
 msess new proj feat/c --no-start >/dev/null 2>&1 || fail "new c"
 msess new proj feat/d --no-start >/dev/null 2>&1 || fail "new d"
@@ -99,11 +99,16 @@ marina_lifecycle.stop_all = lambda root: {"stoppedAll": True}
 marina_lifecycle.cleanup_session = lambda root: {"removed": ""}
 marina_lifecycle.bootout_session_dashboard = lambda sid: None
 
-marks_file = ms.marina_home() / "worktree-archive.json"
+import hashlib
+marks_dir = ms.marina_home() / "worktree-archive"
+def mark_file(root):
+    return marks_dir / (hashlib.sha1(os.path.realpath(str(root)).encode()).hexdigest() + ".json")
 def write_marks(roots):
-    marks_file.write_text(json.dumps({"roots": roots}))
+    marks_dir.mkdir(parents=True, exist_ok=True)
+    for r, v in roots.items():
+        mark_file(r).write_text(json.dumps(dict(v, root=os.path.realpath(r))))
 def marks():
-    return json.loads(marks_file.read_text()).get("roots", {}) if marks_file.exists() else {}
+    return {json.loads(f.read_text())["root"] for f in marks_dir.glob("*.json")} if marks_dir.exists() else set()
 def log():
     return (fd / "log.jsonl").read_text()
 def topic_of(cid):
@@ -132,7 +137,7 @@ check(rec and "goneSince" not in rec, "goneSince 는 지운다")
 check(f'"DELETE", "p": "/channels/{a["channelId"]}"' not in log(), "채널 삭제 없음")
 check(topic_of(a["channelId"]).startswith("📦 보관됨 · "), f"토픽에 📦: {topic_of(a['channelId'])!r}")
 check(sd_a.is_dir(), "상태 폴더 남음")
-check(os.path.realpath(str(ra)) not in marks(), "표식 항목 제거")
+check(os.path.realpath(str(ra)) not in marks(), "표식 파일 제거")
 check("/nowhere/chat-room" not in marks(), "7일 넘은 맞는 방 없는 표식은 청소")
 check("/nowhere/fresh" in marks(), "하루 된 표식은 둔다")
 
@@ -143,14 +148,26 @@ check(f'"DELETE", "p": "/channels/{a["channelId"]}"' not in log(), "시간이 �
 rec = next((s for s in ms.load_sessions() if s.get("task") == "feat/c"), None)
 check(rec is not None and rec.get("archived"), "시간이 지나도 보관 방 기록 유지")
 check(sd_a.is_dir(), "시간이 지나도 상태 폴더 유지")
+_saves = []; _orig_save = ms.save_sessions
+ms.save_sessions = lambda items: (_saves.append(1), _orig_save(items))
+ms.reconcile_gone(t + 12 * 86400)
+ms.save_sessions = _orig_save
+check(not _saves, "보관 방만 있으면 reconcile 이 sessions.json 을 다시 쓰지 않는다(I2)")
 n_patch = log().count('"m": "PATCH"')
 ms.reconcile_gone(t + 11 * 86400)
 check(log().count('"m": "PATCH"') == n_patch, "이미 보관된 방의 토픽을 다시 쓰지 않는다")
 
+# 깨진 표식 파일은 건너뛰고 지우지 않는다
+broken = mark_file(rb); broken.write_text("{nope")
+marina_lifecycle.remove_worktree(rb, force=True, keep_images=True)
+ms.reconcile_gone(time.time())
+check(broken.exists() and ms.find_session("proj/feat/d").get("goneSince"), "깨진 표식은 무시(표식 없는 소멸로 취급), 파일은 남김")
+broken.unlink()
 # 3) 표식 없는 소멸은 지금처럼 2분 유예 뒤 채널까지
 marina_lifecycle.remove_worktree(rb, force=True, keep_images=True)
 t2 = time.time()
-check(ms.reconcile_gone(t2) == [], "b 처음 본 순간엔 정리 안 함")
+ms.reconcile_gone(t2)
+check(ms.reconcile_gone(t2 + 1) == [], "b 처음 본 순간엔 정리 안 함")
 check(ms.reconcile_gone(t2 + 121) == ["proj/feat/d"], "표식 없으면 2분 뒤 정리")
 check(f'"DELETE", "p": "/channels/{b["channelId"]}"' in log(), "b 채널 삭제")
 check(all(s.get("task") != "feat/d" for s in ms.load_sessions()), "b 기록 삭제")
@@ -181,6 +198,7 @@ PY
 msess new proj feat/e --no-start >/dev/null 2>&1 || fail "new e"
 msess new proj feat/f --no-start >/dev/null 2>&1 || fail "new f"
 msess new proj feat/g --no-start >/dev/null 2>&1 || fail "new g"
+msess new proj feat/h --no-start >/dev/null 2>&1 || fail "new h"
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$SRC" "$FD" "$FAKE_OUT" <<'PY'
 import subprocess, sys, time, uuid
 from pathlib import Path
@@ -241,6 +259,29 @@ started, failed = ms.cmd_start("proj/feat/f")
 check(started == ["proj/feat/f"] and root.is_dir() and git("rev-parse", "HEAD", cwd=root) == h, f"head 로 복원: {started} {failed}")
 check("archived" not in ms.find_session("proj/feat/f"), "복원 뒤 archived 제거")
 ms.tmux_stop(ms.find_session("proj/feat/f")["tmux"])
+
+# 4) start --all 은 보관된 방을 되살리지 않는다(I3), 서브레포 프로젝트는 안내 한 줄(I5), #상태 는 보관 방을 깨어날 방으로(I6)
+s, root, h, br = archive("feat/h")
+_n = []; _orig_restore = ms.restore_archived_worktree
+ms.restore_archived_worktree = lambda r: (_n.append(1), _orig_restore(r))
+ms.cmd_start("", all_=True)
+check(not _n and not root.exists(), f"start --all 은 보관 방을 건너뜀: {_n}")
+import marina_discord_bot as mb, marina_discord_wake as mw
+mw.enabled = lambda cfg: True
+row = next(r for r in mb.snapshot(full=False)["sessions"] if r["ref"] == "proj/feat/h")
+check(row["wakeable"], f"보관 방은 깨어날 수 있는 방: {row}")
+pj = ms.marina_home() / "projects.json"; _pj = pj.read_text()
+d = _j.loads(_pj)
+for e in d["projects"]: e["subrepos"] = ["svc"]
+pj.write_text(_j.dumps(d))
+ms.restore_archived_worktree = _orig_restore
+started, failed = ms.cmd_start("proj/feat/h", first="go")
+pj.write_text(_pj)
+time.sleep(1)
+argvs = [p.read_bytes().replace(b"\0", b" ").decode() for p in fake_out.glob("*/argv")]
+check(started and any("루트만 되살렸다" in a and "go" in a for a in argvs), "서브레포 프로젝트는 첫 지시 앞에 안내")
+check(any("루트만 되살렸다" in str((_j.loads(l).get("b") or {}).get("content")) for l in log().splitlines()), "채널 글에도 안내")
+ms.tmux_stop(ms.find_session("proj/feat/h")["tmux"])
 
 # 3) 복원이 안 되면(브랜치·head 모두 없음) archived 그대로 — 실패로 알리고 방은 안 지운다
 s, root, h, br = archive("feat/g", drop_branch=True, head="0" * 40)

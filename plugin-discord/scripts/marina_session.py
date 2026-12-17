@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import hashlib
 import io
 import ipaddress
 import itertools
@@ -6016,35 +6017,38 @@ def set_archived_topic(dc: "Discord", channel_id: str, on: bool) -> bool:
         return False
 
 
-def archive_marks_path() -> Path:
-    """자동 GC 가 폴더를 지우기 직전에 남기는 표식 — {"roots": {realpath(root): {branch, head, backup, at, reason}}}."""
-    return marina_home() / "worktree-archive.json"
+def archive_marks_dir() -> Path:
+    """자동 GC 가 폴더를 지우기 직전에 root 마다 파일 하나로 남기는 표식 — <sha1(realpath(root))>.json =
+    {root, branch, head, backup, at, reason}. 파일 하나씩이라 GC 와 데몬이 서로 덮어쓸 일이 없다."""
+    return marina_home() / "worktree-archive"
 
 
-def load_archive_marks() -> dict[str, dict[str, Any]]:
+def archive_mark_file(root: "str | Path") -> Path:
+    return archive_marks_dir() / (hashlib.sha1(os.path.realpath(str(root)).encode()).hexdigest() + ".json")
+
+
+def _read_mark(f: Path) -> "dict[str, Any] | None":
     try:
-        roots = json.loads(archive_marks_path().read_text(encoding="utf-8")).get("roots")
-    except (OSError, ValueError, AttributeError):
-        return {}
-    return {k: v for k, v in roots.items() if isinstance(v, dict)} if isinstance(roots, dict) else {}
+        d = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None          # 깨진 파일은 무시 — 지우지 않는다
+    return d if isinstance(d, dict) else None
 
 
-def _drop_archive_marks(keys: "list[str]") -> None:
-    """표식에서 이 항목들만 뺀다 — 쓰기 직전에 다시 읽어, 그 사이 GC 가 더한 항목은 보존(원자적 교체)."""
-    if not keys:
+def _purge_stale_marks(keep: "set[Path]", now: float) -> None:
+    """방 기록과 안 맞는 낡은 표식(채팅 방·방 없는 워크트리) 파일을 지운다 — 파일 단위."""
+    try:
+        files = list(archive_marks_dir().glob("*.json"))
+    except OSError:
         return
-    p = archive_marks_path()
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        roots = data.get("roots")
-        if not isinstance(roots, dict) or not any(k in roots for k in keys):
-            return
-        data["roots"] = {k: v for k, v in roots.items() if k not in keys}
-        tmp = p.with_name(f".{p.name}.{os.getpid()}")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, p)
-    except (OSError, ValueError, AttributeError):
-        pass
+    for f in files:
+        d = _read_mark(f)
+        if f in keep or d is None or now - _mark_at(d, now) < ARCHIVE_MARKS_STALE_S:
+            continue
+        try:
+            f.unlink()
+        except OSError:
+            pass
 
 
 def reconcile_gone(now: float | None = None) -> list[str]:
@@ -6058,8 +6062,7 @@ def reconcile_gone(now: float | None = None) -> list[str]:
         items = load_sessions()
     except Exception:
         return done
-    marks = load_archive_marks()
-    used: list[str] = []
+    used: set[Path] = set()
     archived_now: list[dict[str, Any]] = []
     changed = False
     for s in items:
@@ -6070,18 +6073,18 @@ def reconcile_gone(now: float | None = None) -> list[str]:
                 changed = True
             lock_root(s)      # 배포 전부터 돌던 세션도 알아서 잠근다(멱등, 리뷰 I5)
             continue
-        key = os.path.realpath(str(s["root"]))
-        if s.get("archived") or key in marks:      # 보관 방은 폴더가 없어도 지우지 않는다(이게 빠지면 2분 뒤 채널이 지워진다)
-            if not s.get("archived"):
-                mark = marks[key]
+        mf = archive_mark_file(s["root"])
+        mark = None if s.get("archived") else _read_mark(mf)
+        if s.get("archived") or mark is not None:      # 보관 방은 폴더가 없어도 지우지 않는다(이게 빠지면 2분 뒤 채널이 지워진다)
+            if mark is not None:
                 tmux_stop(str(s.get("tmux") or ""))      # 폴더가 없으니 잠금은 풀 것도 없다
                 s["archived"] = {"at": int(mark.get("at") or now), "branch": mark.get("branch"),
                                  "head": mark.get("head"), "backup": mark.get("backup")}
                 archived_now.append(s)
-            s.pop("goneSince", None)
-            if key in marks:
-                used.append(key)
-            changed = True
+                used.add(mf)
+                changed = True
+            if s.pop("goneSince", None) is not None:
+                changed = True
             continue
         since = s.get("goneSince")
         if since is None:
@@ -6102,8 +6105,12 @@ def reconcile_gone(now: float | None = None) -> list[str]:
                     set_archived_topic(dc, str(s["channelId"]), True)
         except Exception as exc:
             print(f"marina session: 보관 표시(주제) 실패: {exc}", file=sys.stderr)
-    stale = [k for k, v in marks.items() if k not in used and now - _mark_at(v, now) >= ARCHIVE_MARKS_STALE_S]
-    _drop_archive_marks(used + stale)
+    for f in used:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    _purge_stale_marks(used, now)
     for ref in done:
         try:
             teardown(find_session(ref))
@@ -6527,6 +6534,17 @@ def _git_ok(repo: Path, *args: str) -> bool:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=30).returncode == 0
 
 
+def _project_subrepos(project: str) -> list[str]:
+    try:
+        data = json.loads((marina_home() / "projects.json").read_text(encoding="utf-8"))
+        for item in data.get("projects", []):
+            if str(item.get("id")) == project:
+                return [str(x) for x in item.get("subrepos") or []]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return []
+
+
 def restore_archived_worktree(s: dict[str, Any]) -> None:
     """보관된 방(자동 GC 가 폴더만 지움)의 작업 폴더를 **같은 경로**에 되살린다 — 대화 기록 폴더 키가 같아야 이어진다.
     브랜치 → backup 브랜치 → head sha(방 이름으로 새 브랜치) 순. 설치(pnpm install 등)는 안 한다(에이전트가 필요할 때).
@@ -6549,11 +6567,14 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
     r = subprocess.run(["git", "-C", str(repo), *cmd], capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
         raise SessionError(f"git worktree add 실패: {(r.stderr or r.stdout).strip()}")
+    subs = _project_subrepos(str(s.get("project") or ""))
+    s["_restoreNote"] = (f"루트만 되살렸다 — 서브레포({', '.join(subs)})는 안 붙었어. 대시보드의 서브레포 붙이기(attach)나 "
+                         f"attach-detached-subrepos.sh 로 붙여야 해") if subs else ""
     if s.get("channelId"):
         try:
             dc = Discord(read_token(load_config()))
             try:
-                dc.send_message(str(s["channelId"]), "📦 작업 폴더 되살리는 중 — 설치가 필요하면 시간이 걸릴 수 있어")
+                dc.send_message(str(s["channelId"]), "📦 작업 폴더 되살리는 중 — 설치가 필요하면 시간이 걸릴 수 있어" + (f"\n{s['_restoreNote']}" if subs else ""))
             except Exception:
                 pass
             set_archived_topic(dc, str(s["channelId"]), False)
@@ -6568,7 +6589,7 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
 
 
 def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[str], list[str]]:
-    targets = load_sessions() if all_ else [find_session(ref)]
+    targets = [x for x in load_sessions() if not x.get("archived")] if all_ else [find_session(ref)]      # 보관 방은 --all 이 되살리지 않는다(말을 걸 때만)
     started: list[str] = []
     failed: list[str] = []
     for s in targets:
@@ -6586,6 +6607,9 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
         if s.get("archived") and s.get("root") and not root.is_dir():
             try:
                 restore_archived_worktree(s)
+                note = s.pop("_restoreNote", "")
+                if note:
+                    first = f"[마리나] {note}\n\n{first}" if first else f"[마리나] {note}"
             except (SessionError, OSError, subprocess.SubprocessError) as exc:
                 failed.append(f"{label}: 보관된 방 — {exc}")
                 continue
@@ -7082,7 +7106,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if a.force and a.all:
                 raise SessionError("--force 는 세션 이름을 줘야 한다(--all 과 같이 못 씀)")
-            refs = [f"{x['project']}/{x['task']}" for x in load_sessions()] if a.all else \
+            refs = [f"{x['project']}/{x['task']}" for x in load_sessions() if not x.get("archived")] if a.all else \
                 [f"{find_session(r)['project']}/{find_session(r)['task']}" for r in a.refs]
             refs = list(dict.fromkeys(refs))          # 별칭+정식 이름이 같은 세션이면 한 번만
             me = _session_from_env()                  # 세션 안에서 부르면 자기 자신은 빼고(자기를 기다리며 멈춘다, 리뷰 I8)
