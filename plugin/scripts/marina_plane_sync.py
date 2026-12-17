@@ -549,3 +549,111 @@ def tick(home, now) -> str:
         _log("Plane 되살아남")
     t.update(fails=0, next=0.0, down=False)
     return "ok"
+
+
+class _DryClient(mp.Client):
+    """읽기는 그대로, 쓰기(POST·PATCH)는 보내지 않고 센다 — sync --dry-run."""
+    def __init__(self, real):
+        super().__init__(real.base, real.ws, real._key, real.timeout)
+        self.unsent = 0
+
+    def _request(self, method, path, body=None, query=None):
+        if method == "GET":
+            return super()._request(method, path, body, query)
+        self.unsent += 1
+        return {"id": "dry-%d" % self.unsent, "sequence_id": 0}
+
+
+def sync_dry(home, client, now) -> dict:
+    """실제 홈은 건드리지 않고 사본 위에서 한 판을 돌려 무엇을 보낼지 센다(state.json 도 사본)."""
+    import tempfile
+    dry = _DryClient(client)
+    with tempfile.TemporaryDirectory(prefix="plane-dry-") as tmp:
+        for name in ("plane.json", "sessions.json", "room-events.jsonl", "plane/state.json"):
+            src = Path(home) / name
+            if src.is_file():
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(src), str(Path(tmp) / name))
+        res = sync_once(tmp, dry, now, retire=lambda root: {})
+    res["unsent"] = dry.unsent
+    return res
+
+
+def status(home, client) -> "tuple[list, int]":
+    """방마다 (ref, 계산 상태, Plane 상태 이름|None) 와 불일치 수. 읽기만 한다."""
+    cfg = mp.load_config(home) or {}
+    recs = _read_sessions(home) or []
+    try:
+        st = json.loads((mp.plane_dir(home) / "state.json").read_text(encoding="utf-8"))
+        links, projects = st.get("links") or {}, st.get("projects") or {}
+    except (OSError, ValueError):
+        links, projects = {}, {}
+    plane = {}                                   # issueId → 상태 이름
+    for pr in projects.values():
+        names = {s["id"]: s["name"] for s in client.states(pr["id"])}
+        for i in client.list_issues(pr["id"]):
+            plane[i["id"]] = names.get(i.get("state"))
+    rows, bad = [], 0
+    for rec in recs:
+        link = links.get(external_id(rec))
+        if link is None and not eligible(rec, cfg):
+            continue
+        state = _state_of(rec)
+        if state is None:
+            continue
+        shown = plane.get(link["issueId"]) if link else None
+        ok = bool(link) and (bool(link.get("ownerDone")) or shown == STATE_NAMES[state])
+        bad += 0 if ok else 1
+        rows.append(("%s/%s" % (rec.get("project"), rec.get("task")), state, shown, ok))
+    return rows, bad
+
+
+def _home() -> Path:
+    return Path(os.environ.get("MARINA_HOME") or str(Path.home() / ".marina"))
+
+
+def _client(home):
+    cfg = mp.load_config(home)
+    if not cfg:
+        raise SystemExit("plane.json 이 없거나 enabled 가 아님")
+    key = mp.read_key(home)
+    if not key:
+        raise SystemExit("API 키 없음 — PLANE_API_KEY 를 환경에 넣고 marina plane key-save")
+    return mp.Client(str(cfg.get("baseUrl") or ""), str(cfg.get("workspace") or ""), key)
+
+
+def main(argv) -> int:
+    home, cmd = _home(), (argv[0] if argv else "")
+    if cmd == "key-save":
+        key = os.environ.get("PLANE_API_KEY", "").strip()
+        if not key:
+            print("PLANE_API_KEY 환경 변수가 비었다", file=sys.stderr)
+            return 2
+        mp.save_key(home, key)
+        print("저장함: %s (키는 출력하지 않는다)" % (mp.plane_dir(home) / "api-key"))
+        return 0
+    if cmd not in ("setup", "sync", "status"):
+        print("usage: marina plane setup | sync [--dry-run] | status | key-save", file=sys.stderr)
+        return 2
+    try:
+        client = _client(home)
+        if cmd == "setup":
+            print(json.dumps(setup(home, client), ensure_ascii=False))
+        elif cmd == "sync":
+            dry = "--dry-run" in argv[1:]
+            res = sync_dry(home, client, time.time()) if dry else sync_once(home, client, time.time())
+            print(("dry-run " if dry else "") + json.dumps(res, ensure_ascii=False))
+            return 1 if res["down"] else 0
+        else:
+            rows, bad = status(home, client)
+            for ref, state, shown, ok in rows:
+                print("%s  계산=%s(%s)  Plane=%s  %s" % (ref, state, STATE_NAMES[state], shown or "-", "일치" if ok else "불일치"))
+            print("불일치 %d / 방 %d" % (bad, len(rows)))
+    except (mp.PlaneDown, mp.PlaneError) as e:
+        print("Plane 오류: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

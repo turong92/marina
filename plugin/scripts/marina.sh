@@ -55,6 +55,10 @@ case "${1:-}" in
       *) project_usage >&2; exit 2 ;;
     esac
     ;;
+  plane)
+    # Plane 일감 연동(위치 무관) — setup | sync [--dry-run] | status | key-save. 설계: docs/handoff/2026-12-18-plane-integration-spec.md
+    shift
+    MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_plane_sync.py" "$@" ;;
 esac
 
 ROOT="$(resolve_root)"
@@ -103,6 +107,8 @@ usage (marina.sh = 내부 launcher; 평소엔 `marina <명령>` 래퍼로 — �
     marina.sh worktree create <branch> [base] [--project <id>]  # git worktree(-b) + 서브레포 같은 브랜치 미러. --project=아무데서나(cwd 무관)
     marina.sh session new <project> <task> [--base B] [--no-start] | ls | attach | start | stop | rm   # Discord 채널 = 워크트리 세션(tmux + claude --channels)
     marina.sh worktree gc [--dry-run] [--days K] [--json]      # 유휴(세션·프로세스 0 + 커밋·파일 K일↑) 워크트리 판정 + 삭제 전 백업 가드. 삭제는 대시보드에서
+  plane (Plane 일감 연동, 위치 무관 — ~/.marina/plane.json):
+    marina.sh plane setup | sync [--dry-run] | status | key-save   # key-save 는 환경 변수 PLANE_API_KEY 를 ~/.marina/plane/api-key(600)로 옮긴다
   project (~/.marina/projects.json, 위치 무관):
     marina.sh project add <path> --compose <file> [--env-var NAME --env-default VAL]   # compose 등록(파일을 marina 로 복사. 또는 대시보드 위저드)
     marina.sh project add <path> --external name=path # 외부 git 레포를 서비스로(워크트리마다 격리 attach)
