@@ -31,7 +31,9 @@ marina_prebuild
 marina_pretooluse
 marina_protected_write
 marina_worktree_hooks
+marina_plane
 marina_runtimed
+marina_plane_sync
 marina-compose.py
 marina-gateway.py
 marina-lib-compose.sh
