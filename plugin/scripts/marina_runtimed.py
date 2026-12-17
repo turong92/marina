@@ -26,6 +26,7 @@ from marina_state import CLAUDE_CONFIG_DIR, MARINA_HOME, PLUGIN_ID, _GATEWAY_ON,
 
 GC_BOOT_DELAY_S = 60.0
 GC_EVERY_S = 600.0
+PLANE_SYNC_EVERY_S = 60.0     # Plane 동기화 주기 — 실패가 이어지면 tick 이 스스로 간격을 늘린다(최대 10분)
 STACK_IDLE_EVERY_S = 600.0     # 유휴 스택 판정 주기 — 기준이 분 단위(30분·2시간)라 10분이면 충분
 
 
@@ -197,6 +198,39 @@ def _stack_idle(primary: bool) -> None:
         raise
 
 
+_plane_syncing = threading.Lock()
+
+
+def _plane_sync(primary: bool) -> None:
+    """Plane 일감 동기화는 따로 스레드에서 — Plane 이 느리면 5초씩 걸릴 수 있어 게이트웨이 루프를 막으면 안 된다(_stack_idle 과 같은 방식).
+    primary 이고 plane.json 이 enabled 일 때만. 앞선 실행이 아직 돌면 건너뛴다. 로그는 tick 이 꺼짐·되살아남 때만 남긴다."""
+    if not primary:
+        return
+    try:
+        from marina_plane import load_config
+        if not load_config(MARINA_HOME):
+            return
+    except Exception as exc:
+        _log(f"Plane 설정 읽기 실패(무시): {exc!r}")
+        return
+    if not _plane_syncing.acquire(blocking=False):
+        return
+
+    def work() -> None:
+        try:
+            from marina_plane_sync import tick
+            tick(MARINA_HOME, time.time())
+        except Exception as exc:
+            _log(f"Plane 동기화 실패(무시): {exc!r}")
+        finally:
+            _plane_syncing.release()
+    try:
+        threading.Thread(target=work, daemon=True, name="marina-plane-sync").start()
+    except Exception:
+        _plane_syncing.release()
+        raise
+
+
 _updating = threading.Lock()
 
 
@@ -258,9 +292,12 @@ class Loop:
                  worklog: Callable[[bool], None] = _worklog,
                  primary: Optional[bool] = None, gateway_on: Optional[bool] = None,
                  update: Callable[[bool], None] = _update,
-                 stack_idle: Callable[[bool], None] = _stack_idle) -> None:
+                 stack_idle: Callable[[bool], None] = _stack_idle,
+                 plane_sync: Callable[[bool], None] = _plane_sync) -> None:
         self.gateway, self.docker_gc, self.worktree_gc, self.update = gateway, docker_gc, worktree_gc, update
         self.stack_idle = stack_idle
+        self.plane_sync = plane_sync
+        self.last_plane = float("-inf")
         self.transcript_gc = transcript_gc
         self.worklog = worklog
         self.last_stack = float("-inf")
@@ -307,6 +344,9 @@ class Loop:
         if now - self.started >= GC_BOOT_DELAY_S and now - self.last_stack >= STACK_IDLE_EVERY_S:
             self.last_stack = now
             self._safe("stack-idle", lambda: self.stack_idle(self.primary))
+        if now - self.started >= GC_BOOT_DELAY_S and now - self.last_plane >= PLANE_SYNC_EVERY_S:
+            self.last_plane = now
+            self._safe("plane-sync", lambda: self.plane_sync(self.primary))
         return True
 
     @staticmethod

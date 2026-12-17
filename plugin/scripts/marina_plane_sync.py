@@ -333,6 +333,15 @@ def _create(client, st, cfg, rec, state, now, memo, res):
     return link
 
 
+def _state_of(rec: dict):
+    """방 하나의 계산 상태. 보관 방은 합쳤을 때만 done — 아니면 None(그대로 둔다)."""
+    repo = _repo_of(rec)
+    merged = bool(repo) and is_merged(rec, repo)
+    if rec.get("archived"):
+        return "done" if merged else None
+    return room_state(rec, merged)
+
+
 def _pass(client, cfg, recs, st, now, res, retire) -> None:
     _poll_owner_close(client, st, now)
     memo = {}
@@ -342,14 +351,9 @@ def _pass(client, cfg, recs, st, now, res, retire) -> None:
         link = st["links"].get(ext)
         if link is None and not eligible(rec, cfg):
             continue
-        repo = _repo_of(rec)
-        merged = bool(repo) and is_merged(rec, repo)
-        if rec.get("archived"):                       # 보관 방은 합쳤을 때만 끝으로 — 아니면 그대로 둔다
-            if not merged:
-                continue
-            state = "done"
-        else:
-            state = room_state(rec, merged)
+        state = _state_of(rec)
+        if state is None:
+            continue
         try:
             if link is None:
                 link = _create(client, st, cfg, rec, state, now, memo, res)
@@ -508,5 +512,40 @@ def sync_once(home, client, now, retire=None) -> dict:
             pass
         except mp.PlaneDown as e:
             res["down"] = True
-            _log("Plane 응답 없음: %s" % e)
+            res["downWhy"] = str(e)         # 로그는 tick 이 꺼짐·되살아남 때만 남긴다
     return res
+
+
+# --- 주기 실행(runtimed 60초 스레드가 부른다)·CLI(스펙 6.1·6.5·6.7) ---
+BACKOFF_MAX = 600.0       # 연속 실패 시 판 사이 간격 상한(초). 60·2^n 으로 늘다가 여기서 멈춘다
+_TICK = {}                # str(home) → {fails, next, down, nokey} — 프로세스 안에서만 산다(데몬 수명)
+
+
+def tick(home, now) -> str:
+    """한 번의 주기 실행 → off(설정 없음·꺼짐·키 없음) · skipped(실패 뒤 간격 안) · down(Plane 불통) · ok.
+    로그는 키 없음·꺼짐·되살아남 전이 때만 한 줄."""
+    t = _TICK.setdefault(str(home), {"fails": 0, "next": 0.0, "down": False, "nokey": False})
+    cfg = mp.load_config(home)
+    if not cfg:
+        return "off"
+    key = mp.read_key(home)
+    if not key:
+        if not t["nokey"]:
+            t["nokey"] = True
+            _log("API 키 없음 — marina plane key-save 필요")
+        return "off"
+    t["nokey"] = False
+    if now < t["next"]:
+        return "skipped"
+    res = sync_once(home, mp.Client(str(cfg.get("baseUrl") or ""), str(cfg.get("workspace") or ""), key), now)
+    if res["down"]:
+        t["fails"] += 1
+        t["next"] = now + min(BACKOFF_MAX, 60.0 * (2 ** t["fails"]))
+        if not t["down"]:
+            t["down"] = True
+            _log("Plane 응답 없음: %s" % res.get("downWhy", ""))
+        return "down"
+    if t["down"]:
+        _log("Plane 되살아남")
+    t.update(fails=0, next=0.0, down=False)
+    return "ok"
