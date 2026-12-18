@@ -345,6 +345,7 @@ class Idler:
                         or now - self.keep_spawned.get(ref, -1e18) < KEEP_SPAWN_WAIT):
                     continue
                 self.keep_checked[ref] = now
+                renews = not chat and ms.session_per_task_on(rec)   # 하던 중이면 그대로 데운다 — 끝난 에이전트·셸 알림을 그 세션이 받는다
                 flush_on = not chat and cfg.get("memoryFlush") is not False     # 채팅·로비·비서 방은 --restricted 라 메모리를 무시한다 — 저장시킬 곳이 없다
                 turn = _read(Path(str(rec["stateDir"])) / "turn-at").strip()    # 사람이 마지막으로 말한 시각 = 대화 구간 키(마지막 활동은 flush 턴이 늦춘다)
                 fat = st.get("flushAt")
@@ -360,6 +361,8 @@ class Idler:
                 if mb._pane_busy(name)[1]:
                     continue                                   # 턴을 도는 중 — 캐시를 스스로 쓰고, 띄워도 쉬는 순간이 안 와 헛시도만 한다(형 2026-11-06)
                 extra: dict[str, Any] = {}
+                if renews and piece_done(rec, now):
+                    continue                                   # 지시당 세션 방: 끝난 세션은 다음 지시가 새 세션으로 가니 압축·메모리 저장·데우기가 헛돈이다(형 2026-12-18)
                 if pending and _selecting(name):
                     continue
                 if pending:

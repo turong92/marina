@@ -124,6 +124,14 @@ check(ks(H0 + 8 * H + 2 * MIN) == [] and ks(H0 + 9 * H) == [], "그 뒤엔 더 �
 K = mi.Idler(started=0.0)
 blockers[0] = []
 check(ks(H0 + 90 * MIN) == [] and ks(H0 + 106 * MIN) == [ms.COMPACT_KEEP_TEXT], f"유지 글로 데운 캐시가 식기 전에 컴팩트: {typed}")
+# ── 지시당 세션 방(형 2026-12-18): 끝난 세션은 다음 지시가 새 세션으로 간다 — 압축·데우기 안 함, 하던 중이면 그대로 데운다 ──
+spt = ms.marina_home() / "session-per-task.json"
+spt.write_text(json.dumps({"rooms": ["proj/feat/a"]}))
+(sd / "keep.json").unlink(missing_ok=True); K = mi.Idler(started=0.0); blockers[0] = []
+check(ks(H0 + 55 * MIN) == [] and ksf(H0 + 8 * H + MIN) == [], f"지시당 세션 방: 끝난 세션은 컴팩트하지 않는다: {typed}")
+(sd / "keep.json").unlink(missing_ok=True); K = mi.Idler(started=0.0); blockers[0] = ["백그라운드 셸 1"]
+check(ks(H0 + 55 * MIN) == [ms.KEEPALIVE_TEXT], f"지시당 세션 방: 하던 중이면 캐시 유지 글: {typed}")
+spt.unlink(); blockers[0] = []
 # ── 진행 문서(.superpowers/sdd/*/progress*.md 맨 위 상태: 진행 중|막힘) ──
 (sd / "keep.json").unlink(missing_ok=True); K = mi.Idler(started=0.0)
 doc = Path(rec["root"]) / ".superpowers" / "sdd" / "x" / "progress.md"; doc.parent.mkdir(parents=True)
