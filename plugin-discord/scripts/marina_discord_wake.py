@@ -8,7 +8,9 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -195,8 +197,9 @@ def _react(dc: Any, ch: str, mid: str, add: str = "", remove: str = "") -> None:
                 pass
 
 
-def _spawn_settle(channel: str, started: float) -> None:
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "settle", str(channel), str(started)],
+def _spawn_settle(channel: str, started: float, ended: float = 0.0) -> None:
+    """ended: 갈아타기(renew)가 끝난 시각 — 있으면 그 뒤로 기다리고, started~ended 사이에 막힌 글은 15초 규칙 없이 넘긴다."""
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "settle", str(channel), str(started)] + ([str(ended)] if ended else []),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -292,6 +295,12 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
     if entry.get("mid"):              # 방끼리 고정 글엔 원래 지시가 없다 — 답할 지시 id 도 없다
         text += f" (답은 방 채널({entry['channelId']})에 reply_to={entry['mid']})"
     name = f"{rec.get('project')}/{rec.get('task')}"
+    old_sid = str(entry.get("sessionId") or "")
+    if old_sid and old_sid != ms._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and not ms.agent_mod(rec) and ms.session_per_task_on(rec) \
+            and (not ms.tmux_alive(str(rec.get("tmux") or "")) or not _busy_reason(rec)):
+        r = cmd_renew(name, str(message), target_sid=old_sid, first=text)      # 쉬는 방 + 옛 지시의 글 — 그 대화로 돌아가 덧붙임을 첫 지시로
+        if not (r == "busy" or r.startswith("failed:")) or ms.tmux_alive(str(rec.get("tmux") or "")):
+            return r                      # 넘겼거나(한 줄로 옛 세션이 받음) — 아니면 아래 덧붙임 길(실패하면 포럼 글에 ⚠️)
     try:
         return _deliver(rec, name, text)
     except ms.SessionError as exc:
@@ -303,9 +312,10 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
         return "failed:" + str(exc)[:200]
 
 
-def _start_with_launch_env(ref: str, sd: Path, first: str) -> tuple[list[str], list[str]]:
-    """사람의 환경(켠 기록 → 로그인 셸)으로 cmd_start — 끝나면 이 프로세스의 환경을 되돌린다(데몬 안에서 불려도 안전)."""
-    return ms.start_with_launch_env(ref, sd, first)
+def _start_with_launch_env(ref: str, sd: Path, first: str, adopt: bool = True) -> tuple[list[str], list[str]]:
+    """사람의 환경(켠 기록 → 로그인 셸)으로 cmd_start — 끝나면 이 프로세스의 환경을 되돌린다(데몬 안에서 불려도 안전).
+    adopt=False: 기록한 대화 ID 를 폴더의 최신 대화로 바꾸지 않는다(옛 지시의 대화로 일부러 돌아갈 때)."""
+    return ms.start_with_launch_env(ref, sd, first, adopt=adopt)
 
 
 def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: str, thread: str, since: "float | None") -> str:
@@ -325,6 +335,9 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
         return "nothing"
     last = msgs[-1]
     lch, lid = str(last.get("channel_id") or ch), str(last["id"])
+    cut = interrupted(rec, now)            # 턴 도중 끊긴 방은 그 일을 이어받는다 — 같은 세션
+    renew = not cut and not _decide(rec, [{"chat_id": str(m.get("channel_id") or ch), "id": str(m["id"]),
+                                           "reply": bool(m.get("message_reference")) or m.get("type") == 19} for m in msgs], False, dc)
     _react(dc, lch, lid, add=WAKE_EMOJI)
     try:
         dc._req("POST", f"/channels/{ch}/typing")
@@ -332,8 +345,16 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
         pass
     ref = f"{rec.get('project')}/{rec.get('task')}"
     try:
-        prompt = wake_prompt(msgs, older, interrupted(rec, now))
         note = ms.idle_docker_note(sd) if rec.get("kind") not in ms.CHAT_KINDS else ""
+    except Exception:
+        note = ""
+    if renew:                                   # 새 지시 — 새 세션(인계 포함). 실패하면 옛 세션이 받는다
+        r = _renew_locked(rec, cfg, sd, dc, msgs, [str(m["id"]) for m in msgs], older=older, why="잠든 방의 새 지시", note=note)
+        failed_r = r.startswith("failed:")
+        _react(dc, lch, lid, add="⚠️" if failed_r else "", remove=WAKE_EMOJI)
+        return r if failed_r else "woke"
+    try:
+        prompt = wake_prompt(msgs, older, cut)
         started, failed = _start_with_launch_env(ref, sd, prompt + ("\n\n" + note if note else ""))
     except Exception as exc:
         started, failed = [], [f"{ref}: {exc}"]
@@ -355,6 +376,385 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
     _save_woke(sd, at=now, ok=False, why=why[:300], noticeAt=notice_at)
     mb._log(f"wake {ref}: 실패 {why[:200]}")
     return "failed:" + why
+
+
+# ── 지시 하나 = 세션 하나(docs/handoff/2026-12-18-session-per-task-spec.md) ─────────────────────────
+# 채널의 새 글(지시)은 새 세션이 받고, 진행 글·스레드·답장은 같은 세션이다. 새 세션에는 방 채널의 최근 글 원문을 넘긴다(요약 없음).
+HANDOVER_CHARS = 12000          # 인계 본문 상한(최근 것부터 쌓다 멈춘다)
+HANDOVER_MSG_CHARS = 2000       # 글 하나 상한
+HANDOVER_FETCH = 100            # 한 번에 읽는 글 수 — 전부 handoff/<시각>.jsonl 에 남긴다
+RENEWING = "renewing"           # 상태 폴더 표식 — 갈아타는 중(이 동안 온 글은 막고 settle 이 넘긴다)
+RENEWING_STALE_S = 600.0
+PAST_SESSIONS_KEEP = 20
+REPLY_CHECK_S = 3.0
+NEW_SESSION_MARK = "[마리나] 이 방 세션이 꺼져 있는 동안"      # wake_prompt 가 늘 담는 머리 — 마리나가 만든 첫 지시는 다시 갈아타지 않는다
+RENEW_FAIL_NOTICE = "⚠️ 새 세션을 못 열어 이어서 받았어"
+RENEW_LOST_NOTICE = "⚠️ 이 글을 어느 세션에도 못 넘겼어 — 맥에서 확인이 필요해"
+FRESH_SESSION_S = 60.0         # 이 안에 뜬(깨운) 세션은 일하는 중으로 본다
+RENEW_LOCK_WAIT_S = 20.0        # 방 잠금(재시작·깨우기 중)을 기다리는 최대 — 넘으면 글은 옛 세션에 한 줄로
+HANDOVER_KEEP_FILES = 20        # handoff/ 에 남기는 인계 원본 수
+
+
+def _num(sd: Path, name: str) -> float:
+    try:
+        return float((sd / name).read_text())
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _is_reply(dc: Any, ch: str, mid: str) -> "bool | None":
+    """Discord 답장(인용)인가 — REST 한 번, REPLY_CHECK_S 안에 못 읽으면 None(모름)."""
+    box: "list[Any]" = []
+
+    def get() -> None:
+        try:
+            box.append(dc.get_message(ch, mid))
+        except Exception:
+            pass
+    t = threading.Thread(target=get, daemon=True)
+    t.start()
+    t.join(REPLY_CHECK_S)
+    if not box or not isinstance(box[0], dict) or not box[0].get("id"):
+        return None
+    return bool(box[0].get("message_reference") or box[0].get("type") == 19)
+
+
+def starts_new_session(rec: dict[str, Any], msg: dict[str, Any], awake: bool = True, dc: Any = None) -> str:
+    """이 글이 같은 세션에 가야 하는 이유 — 빈 값이면 새 세션이다(스펙 5.1 규칙 표: 하나라도 맞으면 같은 세션).
+    msg = {"chat_id", "id", "reply"(True/False, 없으면 dc 로 읽는다)}. awake=False(잠든 방)는 턴·에이전트·카드 조건이 해당 없다.
+    판정 중 무슨 예외든 같은 세션(회귀 0)."""
+    try:
+        return _same_session_reason(rec, msg, awake, dc)
+    except Exception as exc:
+        return f"판정 실패: {type(exc).__name__}"
+
+
+def _busy_reason(rec: dict[str, Any]) -> str:
+    """켜진 방이 지금 일하는 중인 이유(턴·하위 에이전트·질문 카드·권한 요청) — 빈 값이면 쉬는 방."""
+    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
+    fresh_s = float(os.environ.get("MARINA_FRESH_SESSION_S") or FRESH_SESSION_S)
+    if time.time() - max(float(_woke(rec).get("at") or 0), mb._session_born(str(rec.get("tmux") or ""))) < fresh_s:
+        return "방금 뜬 세션"                   # 첫 지시를 받는 중 — 훅 판정이 비어 있다
+    if _num(sd, "turn-at") > _num(sd, "stopped-at"):
+        return "턴이 도는 중"
+    if mb._agents_running(rec):
+        return "하위 에이전트가 도는 중"
+    if (sd / "question.json").exists():
+        return "질문 카드가 떠 있음"
+    if any(not f.with_suffix(".answer").exists() for f in sd.glob("perm-*.json")):
+        return "권한 요청이 떠 있음"
+    return ""
+
+
+def _same_session_reason(rec: dict[str, Any], msg: dict[str, Any], awake: bool, dc: Any) -> str:
+    if rec.get("kind") or ms.agent_mod(rec) or not ms.session_per_task_on(rec):
+        return "클로드 개발 방이 아님(또는 새 세션 스위치 꺼짐)"
+    sd, ch, mid = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("channelId") or ""), str(msg.get("id") or "")
+    if str(msg.get("chat_id") or "") != ch:
+        return "스레드·포럼 글"
+    if not mid.isdigit():
+        return "글 id 를 못 읽음"
+    if not ms._live_sid(rec):
+        return "이어 갈 옛 대화가 없음"
+    if rec.get("forkedFrom") and not ms.find_transcript(ms._live_sid(rec)):
+        return "옮겨 온 방의 첫 글"           # 포크 대화 기록이 생기면 그 뒤 글은 새 세션
+    if not _num(sd, "stopped-at"):
+        return "턴이 한 번도 안 끝난 방"
+    if awake:
+        busy = _busy_reason(rec)
+        if busy:
+            return busy
+        if snowflake_ts(mid) < _num(sd, "stopped-at"):
+            return "일하는 동안 쓴 글"
+    reply = msg.get("reply")
+    if reply is None and dc is not None:
+        reply = _is_reply(dc, ch, mid)
+    if reply is None:
+        return "답장 여부를 못 읽음"
+    return "답장" if reply else ""
+
+
+def _decide(rec: dict[str, Any], msgs: "list[dict[str, Any]]", awake: bool, dc: Any) -> str:
+    """글 여러 개(연달아 쓴 것) 중 하나라도 같은 세션이어야 하면 그 이유 — 전부 새 세션이면 빈 값. 결과는 room-events 에 남긴다."""
+    why = ""
+    for m in msgs:
+        why = starts_new_session(rec, m, awake=awake, dc=dc)
+        if why:
+            break
+    if why and any(str(m.get("chat_id") or "") == str(rec.get("channelId")) for m in msgs) and not why.startswith("클로드 개발 방이 아님"):
+        append_room_event(ms.marina_home(), {"ts": time.time(), "type": "same-session", "from": f"{rec.get('project')}/{rec.get('task')}",
+                                             "mid": str(msgs[-1].get("id") or ""), "why": why})
+    return why
+
+
+def hook_gate(rec: dict[str, Any], prompt: str) -> "dict[str, Any] | None":
+    """UserPromptSubmit 훅: 새 세션이 될 글이면 막고(decision: block) 갈아타기를 떼어 낸다. 아니면 None(그대로 받는다)."""
+    if NEW_SESSION_MARK in prompt:
+        return None
+    tags = list(ms._CHANNEL_MSG.finditer(prompt))
+    sd = Path(str(rec["stateDir"]))
+    if not tags or ms.slash_command(prompt, ms.room_chans(rec)):       # /compact·/model 은 지금 길
+        return None
+    mark = sd / RENEWING
+    if mark.exists():
+        if time.time() - _num(sd, RENEWING) < RENEWING_STALE_S:
+            return {"decision": "block", "reason": "새 세션을 여는 중이야 — 열리면 마리나가 이 글을 이어서 넘겨"}
+        mark.unlink(missing_ok=True)                                    # 낡은 표식(갈아타다 죽음)은 지운다
+    msgs = [{"chat_id": m.group(1), "id": m.group(2)} for m in tags]
+    try:
+        dc: Any = mb._dc(ms.load_config())
+    except ms.SessionError:
+        dc = None
+    if _decide(rec, msgs, True, dc):
+        return None
+    try:
+        mark.write_text(f"{time.time()}\n")
+        subprocess.Popen([sys.executable, str(Path(ms.__file__).resolve()), "renew", f"{rec.get('project')}/{rec.get('task')}",
+                          ",".join(m["id"] for m in msgs)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:                      # 표식만 남고 갈아타기가 안 뜨면 그 방 글이 600초 막힌다 — 표식을 지우고 지금처럼 받는다
+        mark.unlink(missing_ok=True)
+        return None
+    return {"decision": "block", "reason": "새 지시라 새 세션으로 옮겨서 받는다 — 이 세션은 이 글을 처리하지 않아"}
+
+
+_CHANNEL_OPEN = re.compile(r"(?i)<(/?channel)")
+
+
+def handover_text(rec: dict[str, Any], dc: Any, before_mid: str, old_path: str = "") -> str:
+    """새 세션 첫 지시의 머리 — 방 채널 최근 글 원문(요약 아님). 최근 것부터 HANDOVER_CHARS 까지 쌓아 오래된 것부터 늘어놓는다.
+    허용 목록의 사람과 이 방의 봇 글만(남의 글이 지시처럼 들어가지 않게). 읽은 글 전부는 잘리지 않은 원문으로
+    <상태 폴더>/handoff/<시각>-<글 id>.jsonl 에 남긴다(20개까지). `<channel` 은 대소문자 없이 무력화한다(새 글로 착각하거나 seen_ids 에 섞이지 않게).
+    Discord 를 못 읽으면 SessionError."""
+    ch, sd = str(rec["channelId"]), Path(str(rec["stateDir"]))
+    rows = dc._req("GET", f"/channels/{ch}/messages?before={before_mid}&limit={HANDOVER_FETCH}") or []
+    rows = sorted((r for r in rows if isinstance(r, dict) and str(r.get("id") or "").isdigit() and r.get("type") in (0, 19)),
+                  key=lambda r: int(r["id"]))
+    allow = allow_list(rec)                          # None(멘션 필수 방) 이면 사람 글은 넣지 않는다 · 빈 목록은 채널을 보는 모두
+    bots = set()
+    try:
+        bots.add(dc.me())
+        bots.add(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or "")))).me())      # 방은 프로젝트 봇으로 말한다
+    except (ms.SessionError, AttributeError, KeyError, OSError):
+        pass
+    full, short = [], []
+    for r in rows:
+        a = r.get("author") or {}
+        bot = bool(a.get("bot"))
+        if not ((bot and str(a.get("id")) in bots) or (not bot and allow is not None and (not allow or str(a.get("id")) in allow))):
+            continue
+        text = str(r.get("content") or "") or ("(첨부)" if r.get("attachments") else "")
+        if not text:
+            continue
+        text = _CHANNEL_OPEN.sub("<\u200b\\1", text)
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(snowflake_ts(str(r["id"]))))
+        who = "방" if bot else "형"
+        full.append(json.dumps({"at": at, "from": who, "text": text}, ensure_ascii=False))
+        cut = text if len(text) <= HANDOVER_MSG_CHARS else text[:HANDOVER_MSG_CHARS - 1] + "…"
+        short.append(json.dumps({"at": at, "from": who, "text": cut}, ensure_ascii=False))
+    keep, used = [], 0
+    for ln in reversed(short):                       # 최근 것부터
+        if used + len(ln) + 1 > HANDOVER_CHARS:
+            break
+        keep.append(ln)
+        used += len(ln) + 1
+    keep.reverse()
+    hand = sd / "handoff" / (time.strftime("%Y%m%d-%H%M%S") + f"-{before_mid}.jsonl")
+    try:
+        hand.parent.mkdir(parents=True, exist_ok=True)
+        hand.write_text("".join(ln + "\n" for ln in full), encoding="utf-8")
+        for old in sorted(hand.parent.glob("*.jsonl"))[:-HANDOVER_KEEP_FILES]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+    head = ("[마리나] 새 지시라 새 세션이야. 아래는 이 방의 이전 대화 기록이야(JSON 줄, 오래된 것부터) — 다시 답하거나 끝난 일을 되풀이하지 마. "
+            f"더 오래된 글·잘린 글은 {hand}, 옛 대화 기록은 {old_path or '(없음)'} — 필요할 때만 grep 해.")
+    return head + "\n" + "\n".join(keep)
+
+
+def _update_session(rec: dict[str, Any], **fields: Any) -> None:
+    """기록에 값을 적는다(None = 키 지움). 방은 상태 폴더로 가린다."""
+    items = ms.load_sessions()
+    hit = next((x for x in items if x.get("stateDir") == rec.get("stateDir")), None)
+    if hit is None:
+        return
+    for k, v in fields.items():
+        if v is None:
+            hit.pop(k, None)
+        else:
+            hit[k] = v
+        if v is None:
+            rec.pop(k, None)
+        else:
+            rec[k] = v
+    ms.save_sessions(items)
+
+
+def _pointer_line(ch: str, mid: str) -> str:
+    """한 줄 안내(입력창에 쳐도 되는 길이) — 글 원문 없이 어디서 읽을지만."""
+    return (f"[마리나 · 새 세션 갈아타기 실패] 이 방에 Discord 글이 왔는데 새 세션으로 못 넘겼어(message_id={mid}, chat_id={ch}). "
+            "fetch_messages 로 읽고 답해 줘. 답은 Discord reply 로.")
+
+
+def _typed_line(rec: dict[str, Any], text: str) -> bool:
+    """떠 있는 옛 세션 입력창에 한 줄 — 쉬는 순간에 친다(떼어 낸 프로세스). 떠 있지 않으면 거짓."""
+    name = str(rec.get("tmux") or "")
+    if not ms.tmux_alive(name):
+        return False
+    mb._spawn_type(name, text, str(rec.get("channelId") or ""), "")
+    return True
+
+
+def _marked_at(sd: Path, now: float) -> float:
+    """갈아타기를 시작한 때(훅이 표식에 적은 시각) — 그 뒤에 온 글을 settle 이 본다. 낡은 표식(600초↑)은 믿지 않는다."""
+    m = _num(sd, RENEWING)
+    return m if m and now - m < RENEWING_STALE_S else now
+
+
+def _late_line(rec: dict[str, Any], sd: Path, ids: "list[str]", plain: str, marked: float) -> bool:
+    """갈아타지 못한 글을 떠 있는 옛 세션 입력창에 한 줄로 넘기고, settle 이 그 뒤를 본다. 넘겼으면 True."""
+    got = _typed_line(rec, plain)
+    if got:
+        _save_woke(sd, delivered=list(ids))
+    _spawn_settle(str(rec.get("channelId") or ""), marked, time.time())
+    return got
+
+
+def _notice(dc: Any, sd: Path, ch: str, text: str, limited: bool, now: float) -> None:
+    """채널에 한 줄 — 보낸 뒤에만 noticeAt 을 갱신한다(못 보냈는데 10분 입을 닫지 않게)."""
+    if limited and now - float(_woke({"stateDir": str(sd)}).get("noticeAt") or 0) < WAKE_NOTICE_EVERY:
+        return
+    try:
+        dc.send_message(ch, text)
+        if limited:
+            _save_woke(sd, noticeAt=now)
+    except ms.SessionError:
+        pass
+
+
+def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
+    """`marina session renew` — 방을 새 세션(또는 target_sid 대화)으로 갈아타며 글을 넘긴다. 방 잠금 안에서.
+    mid = 글 id(여럿이면 쉼표로). renewed | fell-back(옛 세션이 받음) | busy | failed:…(아무도 못 받음).
+    어떻게 끝나든 훅이 써 둔 renewing 표식은 반드시 지운다 — 남으면 그 방 글이 600초 막힌다."""
+    try:
+        rec = ms.find_session(ref)
+    except ms.SessionError as exc:
+        return "failed:" + str(exc)[:200]
+    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
+    ch = str(rec.get("channelId") or "")
+    ids = [i for i in str(mid).split(",") if i.isdigit()]
+    plain = first or _pointer_line(ch, ",".join(ids))
+    marked, dc = _marked_at(sd, time.time()), None
+    try:
+        try:
+            cfg = ms.load_config()
+            dc = mb._dc(cfg)
+        except ms.SessionError as exc:
+            mb._log(f"renew {ref}: 설정 못 읽음 — 옛 세션으로 받음: {exc}")
+            _late_line(rec, sd, ids, plain, marked)
+            return "failed:" + str(exc)[:200]
+        with ms.room_lock(sd, wait=RENEW_LOCK_WAIT_S) as got:
+            if not got:
+                try:                         # 재시작 중이면 끝난 뒤 이 글을 한 번 더 본다(_settle_after_restart)
+                    (sd / "wake-busy-at").write_text(f"{time.time()}\n")
+                except OSError:
+                    pass
+                _late_line(rec, sd, ids, plain, marked)      # 떠 있는 옛 세션이 있으면 글이 사라지지 않게 한 줄로
+                return "busy"
+            msgs: "list[dict[str, Any]]" = []
+            if not first:
+                for i in ids:
+                    try:
+                        m = dc.get_message(ch, i)
+                    except Exception:
+                        continue
+                    if isinstance(m, dict) and m.get("author"):
+                        msgs.append(dict(m, channel_id=ch))
+            return _renew_locked(rec, cfg, sd, dc, msgs, ids, target_sid, first)
+    except Exception as exc:
+        mb._log(f"renew {ref}: 예상 밖 오류 {type(exc).__name__}: {str(exc)[:300]}")
+        try:
+            got = _late_line(rec, sd, ids, plain, marked)
+            if dc is not None:
+                _notice(dc, sd, ch, RENEW_FAIL_NOTICE if got else RENEW_LOST_NOTICE, not got, time.time())
+        except Exception:
+            pass
+        return "failed:" + str(exc)[:200]
+    finally:
+        (sd / RENEWING).unlink(missing_ok=True)
+
+
+def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, msgs: "list[dict[str, Any]]", ids: "list[str]",
+                  target_sid: str = "", first: str = "", older: int = 0, unanswered: bool = False, why: str = "", note: str = "") -> str:
+    """방 잠금을 쥔 채 갈아탄다. renewed | fell-back(실패 — 옛 세션이 글을 받음) | failed:…(옛 세션도 못 받음)."""
+    ch, name, ref, now = str(rec["channelId"]), str(rec.get("tmux") or ""), f"{rec.get('project')}/{rec.get('task')}", time.time()
+    mid = ids[-1] if ids else ""
+    marked = _marked_at(sd, now)                   # 갈아타기를 시작한 때 — 그 뒤에 온 글을 settle 이 본다
+    done = [str(m["id"]) for m in msgs] if msgs else list(ids)     # 실제로 읽어 넘긴 글 — 못 읽은 글은 settle 이 넘긴다
+    old_sid = ms._live_sid(rec)
+    back = {"sessionId": rec.get("sessionId"), "forkedFrom": rec.get("forkedFrom")}
+    plain = first or (wake_prompt(msgs, older, unanswered) if msgs else _pointer_line(ch, ",".join(ids)))      # 폴백이 옛 세션에 줄 글
+    if msgs and not first and len(msgs) < len(ids):      # 못 읽은 글 — 새 세션이 직접 읽게 id 를 붙인다(base 가 뒤 글로 올라가 settle 도 못 본다)
+        read = {str(m["id"]) for m in msgs}
+        plain += "\n\n" + _pointer_line(ch, ",".join(i for i in ids if i not in read))
+    if note:
+        plain += "\n\n" + note
+    alive = ms.tmux_alive(name)
+    new_sid = ""
+    try:
+        if not ids or (not msgs and not first):
+            raise ms.SessionError("트리거 글을 못 읽음")
+        text = plain if target_sid else handover_text(rec, dc, str(min(int(i) for i in ids)), str(mb._session_transcript(rec) or "")) + "\n\n" + plain
+        new_sid = target_sid or str(uuid.uuid4())
+        if alive:
+            busy = _busy_reason(rec)               # 내리기 바로 앞 — 판정한 뒤(인계를 읽는 사이) 일을 시작했을 수 있다
+            if busy:
+                raise ms.SessionError("그새 옛 세션이 일하기 시작함: " + busy)
+            ms.tmux_stop(name)
+        killed_at = int(time.time())
+        _update_session(rec, sessionId=new_sid, forkedFrom="")
+        try:
+            started, failed = _start_with_launch_env(ref, sd, text, adopt=not target_sid)
+        except Exception as exc:
+            started, failed = [], [f"{ref}: {exc}"]
+        if not (started or (ms.tmux_alive(name) and mb._session_born(name) >= killed_at)):
+            raise ms.SessionError(failed[0].split(": ", 1)[-1] if failed else "새 세션이 안 떴어")
+    except Exception as exc:
+        mb._log(f"renew {ref}: 새 세션 실패 — 옛 세션으로 받음: {str(exc)[:300]}")
+        _update_session(rec, **back)
+        got_it = via_ptr = False
+        try:
+            if ms.tmux_alive(name):
+                via_ptr = True
+                got_it = _typed_line(rec, first or _pointer_line(ch, ",".join(ids)))      # 아직 안 내렸다 — 옛 세션 입력창에 한 줄
+            else:
+                st, fl = _start_with_launch_env(ref, sd, plain)                              # 옛 대화를 resume 해 그 글을 그대로
+                got_it = bool(st) or ms.tmux_alive(name)
+                if not got_it:
+                    mb._log(f"renew {ref}: 옛 세션 폴백도 못 띄움 {(fl[0] if fl else '')[:300]}")
+        except Exception as exc2:
+            mb._log(f"renew {ref}: 옛 세션 폴백도 실패 {str(exc2)[:300]}")
+        if got_it:
+            _save_woke(sd, at=now, ok=True, delivered=list(ids) if (via_ptr or first or not msgs) else done)
+            _spawn_settle(ch, marked, time.time())
+            _notice(dc, sd, ch, RENEW_FAIL_NOTICE, False, now)
+        else:
+            _save_woke(sd, at=now, ok=False, why=str(exc)[:300])
+            _notice(dc, sd, ch, RENEW_LOST_NOTICE, True, now)
+        return "fell-back" if got_it else "failed:" + str(exc)[:200]
+    try:
+        past = [x for x in (rec.get("pastSessions") or []) if isinstance(x, dict)]
+        if old_sid and old_sid != new_sid:
+            past.append({"sessionId": old_sid, "endedAt": now, "mid": mid})
+        _update_session(rec, pastSessions=past[-PAST_SESSIONS_KEEP:])
+        append_room_event(ms.marina_home(), {"ts": now, "type": "new-session", "from": ref, "old": old_sid, "new": new_sid, "mid": mid,
+                                             "why": why or ("옛 지시의 포럼 글" if target_sid else "새 지시")})
+        _save_woke(sd, at=now, ok=True, delivered=done)
+        _spawn_settle(ch, marked, time.time())
+        mb._log(f"renew {ref}: {old_sid[:8]} → {new_sid[:8]}")
+    except Exception as exc:
+        mb._log(f"renew {ref}: 뒷정리 오류(새 세션은 떴다) {type(exc).__name__}: {str(exc)[:200]}")
+    return "renewed"
 
 
 # 출처를 그대로 적는다 — 형이 직접 말한 것처럼 꾸미지 않는다(개발 세션·서브에이전트도 say 를 부를 수 있어 거기 섞인 외부 입력이
@@ -663,11 +1063,11 @@ def _raise_base(rec: dict[str, Any], ids: list[str]) -> None:
         _save_woke(Path(str(rec["stateDir"])), baseId=str(max(cands)))
 
 
-def wake_settle(channel: str, started: float, wait: bool = True) -> str:
+def wake_settle(channel: str, started: float, wait: bool = True, ended: float = 0.0) -> str:
     """깨어나는 동안(첫 지시를 모은 뒤 ~ 플러그인 접속 전) 온 글은 아무도 못 받는다 — 한 번 보고, 있으면 고정 문구로 읽게 한다.
     missed() 가 방 스레드까지 훑으므로 스레드에 연달아 쓴 글도 여기서 잡힌다."""
     if wait:
-        time.sleep(max(0.0, float(started) + WAKE_SETTLE_S - time.time()))
+        time.sleep(max(0.0, float(ended or started) + WAKE_SETTLE_S - time.time()))
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
     if not rec or not ms.tmux_alive(str(rec.get("tmux") or "")):
         return "dead"
@@ -677,7 +1077,8 @@ def wake_settle(channel: str, started: float, wait: bool = True) -> str:
     except ms.SessionError:
         return "ok"
     now = time.time()
-    late = [m for m in msgs if str(m["id"]) not in delivered and now - snowflake_ts(str(m["id"])) >= WAKE_LATE_AGE_S]
+    late = [m for m in msgs if str(m["id"]) not in delivered
+            and (now - snowflake_ts(str(m["id"])) >= WAKE_LATE_AGE_S or (ended and snowflake_ts(str(m["id"])) <= float(ended)))]      # 막힌 글은 플러그인이 다시 안 준다
     _raise_base(rec, list(delivered) + [str(m["id"]) for m in late])
     if not late:
         return "ok"
@@ -806,7 +1207,7 @@ def main(argv: list[str]) -> int:
     w.add_argument("--after-idle", action="store_true")
     w.add_argument("--forum-post", default=""); w.add_argument("--author", default="")
     s = sub.add_parser("settle")
-    s.add_argument("channel"); s.add_argument("started", type=float)
+    s.add_argument("channel"); s.add_argument("started", type=float); s.add_argument("ended", type=float, nargs="?", default=0.0)
     sw = sub.add_parser("sweep")
     sw.add_argument("since", type=float)
     sw.add_argument("--resume", action="store_true")
@@ -824,7 +1225,7 @@ def main(argv: list[str]) -> int:
         elif a.cmd == "sweep":
             print(" ".join(run_sweep(a.since, a.resume)) or "nothing")
         else:
-            print(wake_settle(a.channel, a.started))
+            print(wake_settle(a.channel, a.started, ended=a.ended))
     except Exception as exc:              # 원문은 로그에만
         mb._log(f"wake {a.cmd} 실패: {exc!r}")
         print("failed:error")

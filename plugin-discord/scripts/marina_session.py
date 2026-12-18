@@ -1389,10 +1389,10 @@ def launch_env_scope(sd: "Path | None") -> Any:
                 os.environ[k] = v
 
 
-def start_with_launch_env(ref: str, sd: Path, first: str = "") -> tuple[list[str], list[str]]:
-    """데몬이 세션을 띄운다 — 사람의 환경을 입혀 cmd_start."""
+def start_with_launch_env(ref: str, sd: Path, first: str = "", adopt: bool = True) -> tuple[list[str], list[str]]:
+    """데몬이 세션을 띄운다 — 사람의 환경을 입혀 cmd_start. adopt=False 면 기록한 대화 ID 를 폴더의 최신 대화로 바꾸지 않는다."""
     with launch_env_scope(sd):
-        return cmd_start(ref, first=first)
+        return cmd_start(ref, first=first, adopt=adopt)
 
 
 ROOM_LOCK_WAIT = 120.0           # restart 가 방 잠금을 기다리는 최대(깨우는 중이면 몇 초~수십 초)
@@ -1640,6 +1640,18 @@ def recent_room_people(dc: "Discord", channel: str, limit: int = 50) -> list[str
         if not a.get("bot") and uid.isdigit() and uid not in out:
             out.append(uid)
     return out[:ROOM_PEOPLE_MAX]
+
+
+def _live_sid(rec: dict[str, Any]) -> str:
+    """이 방의 지금 대화 ID — 기록에 있으면 그것, 없으면(--continue 로 이어 온 개발 방) 폴더의 가장 최근 기록. 없으면 ""."""
+    sid = str(rec.get("sessionId") or "")
+    if sid:
+        return sid
+    try:
+        hits = list(transcript_path(Path(str(rec.get("root") or "/nonexistent")), "x").parent.glob("*.jsonl"))
+        return max(hits, key=lambda f: f.stat().st_mtime).stem if hits else ""
+    except OSError:
+        return ""
 
 
 def room_chans(rec: dict[str, Any]) -> set[str]:
@@ -2263,7 +2275,7 @@ def take_git_sync_note(sd: Path) -> str:
 
 def hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
     """사람의 입력이면 쉬는 동안 한 일(git 맞춤)을 추가 컨텍스트 한 줄로 알린다. 나머지는 _hook_prompt."""
-    blocked = _mention_gate(payload)
+    blocked = _mention_gate(payload) or _renew_gate(payload)
     if blocked:
         return blocked
     out = _hook_prompt(payload)
@@ -2287,6 +2299,32 @@ def _mention_gate(payload: dict[str, Any]) -> "dict[str, Any] | None":
     import marina_mention
     why = marina_mention.gate(str(payload.get("prompt") or ""))
     return {"decision": "block", "reason": why} if why else None
+
+
+def session_per_task_on(rec: dict[str, Any]) -> bool:
+    """지시 하나 = 세션 하나 스위치 — ~/.marina/session-per-task.json 의 {"rooms": ["프로젝트/작업", …]}(또는 "*")에 든 방만 켜진다.
+    파일이 없거나 못 읽으면 꺼짐(= 지금처럼 같은 세션)."""
+    try:
+        rooms = json.loads((marina_home() / "session-per-task.json").read_text(encoding="utf-8")).get("rooms")
+        return isinstance(rooms, list) and ("*" in rooms or f"{rec.get('project')}/{rec.get('task')}" in rooms)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _renew_gate(payload: dict[str, Any]) -> "dict[str, Any] | None":
+    """채널의 새 글(지시)이면 이 세션은 글을 받지 않고(block) 마리나가 새 세션을 띄워 넘긴다(지시 하나 = 세션 하나).
+    판정·갈아타기는 marina_discord_wake 가 맡는다 — 판정 정보를 못 읽거나 예외면 지금처럼 이 세션이 받는다(회귀 0)."""
+    prompt = str(payload.get("prompt") or "")
+    s = _session_from_env()
+    if not s or not s.get("stateDir") or s.get("kind") or agent_mod(s) or "<channel " not in prompt or is_keep_prompt(prompt):
+        return None
+    if not session_per_task_on(s) or not any(m.group(1) == str(s.get("channelId")) for m in _CHANNEL_TAG.finditer(prompt)) or slash_command(prompt, str(s["channelId"])):
+        return None                       # 방 채널 글이 없거나 슬래시 — 판정 모듈을 불러오지 않는다(훅마다 import 비용)
+    try:
+        import marina_discord_wake as mw
+        return mw.hook_gate(s, prompt)
+    except Exception:
+        return None
 
 
 def _hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
@@ -5021,7 +5059,8 @@ def _create_forum_post(dc: "Discord", cfg: dict[str, Any], rec: dict[str, Any], 
         tid = str(made["id"])
     except (SessionError, KeyError, TypeError, OSError):      # 진행이 사라지는 것보다 옛 스레드가 낫다 — 쓰기 실패도 같이
         return ""
-    remember_forum_post(tid, {"ref": f"{rec.get('project')}/{rec.get('task')}", "mid": mid, "channelId": room})
+    remember_forum_post(tid, {"ref": f"{rec.get('project')}/{rec.get('task')}", "mid": mid, "channelId": room,
+                              "sessionId": _live_sid(rec)})         # 이 지시를 받은 대화 — 나중에 이 글에 덧붙이면 그 대화로 돌아간다
     try:
         dc._req("POST", f"/channels/{room}/messages", {
             "content": f"📋 진행 → <#{tid}>", "flags": 4096,
@@ -6678,7 +6717,7 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
     save_sessions(items)
 
 
-def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[str], list[str]]:
+def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = True) -> tuple[list[str], list[str]]:
     targets = [x for x in load_sessions() if not x.get("archived")] if all_ else [find_session(ref)]      # 보관 방은 --all 이 되살리지 않는다(말을 걸 때만)
     started: list[str] = []
     failed: list[str] = []
@@ -6732,7 +6771,7 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "") -> tuple[list[
                     pass
             if chat:
                 ensure_trusted(root)
-            elif not mod:
+            elif not mod and adopt:
                 adopt_live_session_id(s)      # /clear 로 갈아탄 대화면 지금 것으로 — 지운 대화를 되살리지 않게
             inbox, taken = room_inbox_take(sdir) if s.get("stateDir") and sdir.is_dir() else ("", None)     # 잠든 동안 온 room-send 글 — 뜰 때 첫 지시에 같이
             try:
@@ -6983,6 +7022,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wake", action="store_true", help="잠든 방이면 이 글을 첫 지시로 줘 깨운다(정말 일을 시킬 때만 — 깨우면 토큰이 든다)")
     p.add_argument("ref")
     p.add_argument("text", nargs="+")
+    p = sub.add_parser("renew", help="(훅이 부른다) 지시 하나 = 세션 하나 — 이 방을 새 세션으로 갈아타며 그 글을 넘긴다. 실패하면 옛 세션이 받는다")
+    p.add_argument("ref")
+    p.add_argument("mid")
+    p.add_argument("--target-sid", default="", help="새로 열지 않고 이 대화로 돌아간다(옛 지시의 포럼 글)")
     sub.add_parser("brief-install", help="~/.marina/brief.json 의 시각에 방에 글을 넣는 LaunchAgent(marina.brief) 설치 — 시각을 바꾸면 다시 실행")
     sub.add_parser("brief-uninstall", help="예약 브리핑 LaunchAgent 해제")
     sub.add_parser("brief-status", help="예약 브리핑 설정·등록 상태")
@@ -7262,6 +7305,10 @@ def main(argv: list[str] | None = None) -> int:
             set_main_room(a.ref, on=not a.off)
             s = find_session(a.ref)
             print(f"✓ {s['project']} 메인 방: " + (f"{s['project']}/{s['task']}" if not a.off else "없음"))
+        elif a.cmd == "renew":
+            import marina_discord_wake as mw
+            os.environ["PATH"] = daemon_path() + ":" + os.environ.get("PATH", "")      # 띄우는 claude·tmux 를 찾게(room-send 와 같다)
+            print(mw.cmd_renew(a.ref, a.mid, a.target_sid))
         elif a.cmd == "room-send":
             import marina_discord_wake as mw
             os.environ["PATH"] = daemon_path() + ":" + os.environ.get("PATH", "")      # 띄우는 claude·codex·tmux·git 을 찾게(say 와 같다)
