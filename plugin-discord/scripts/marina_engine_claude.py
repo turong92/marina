@@ -3,17 +3,22 @@ marina_session 이 이 모듈을 import 할 수도 있어 순환을 피하려고
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 NAME = "claude"
 PROGRAM = "claude"
 PROC_NAMES = ("claude",)        # liveness 가 ps comm 으로 찾을 이름
 
 
-def argv(rec: Dict[str, Any], first: str = "", resume: Any = False, new_sid: str = "") -> List[str]:
-    """new_sid 는 아직 안 쓴다 — 클로드는 rec["sessionId"] 로 새 대화·이어하기를 가른다(session_launch)."""
+def launch(rec: Dict[str, Any], resume: Any = False, first: str = "") -> Tuple[Path, List[str]]:
+    """(띄울 폴더, 인자) — 옮겨 온 대화는 기록이 있는 폴더에서 띄워야 해서 폴더가 방 root 와 다를 수 있다."""
     import marina_session as ms
-    return ms.session_launch(rec, bool(resume), first)[1]
+    return ms._claude_launch(rec, bool(resume), first)
+
+
+def argv(rec: Dict[str, Any], first: str = "", resume: Any = False, new_sid: str = "") -> List[str]:
+    """new_sid 는 아직 안 쓴다 — 클로드는 rec["sessionId"] 로 새 대화·이어하기를 가른다."""
+    return launch(rec, resume, first)[1]
 
 
 def env(rec: Dict[str, Any]) -> Dict[str, str]:

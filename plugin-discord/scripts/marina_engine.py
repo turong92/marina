@@ -9,7 +9,7 @@ from typing import Any, Optional
 ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}
 
 # 엔진 모듈이 반드시 가져야 하는 이름 — 계약 시험(plugin/tests/test-engine-contract.sh)이 세 모듈을 이걸로 검사한다
-REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "env", "install", "boot_check")
+REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check")
 
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:

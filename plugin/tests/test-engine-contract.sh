@@ -143,7 +143,7 @@ check(ms.agent_mod(crec) is mc and ms.agent_mod(grec) is mg, "agent_mod 코덱�
 import importlib
 import marina_engine as me
 
-check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "env", "install", "boot_check"), f"REQUIRED: {me.REQUIRED}")
+check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check"), f"REQUIRED: {me.REQUIRED}")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)
@@ -151,7 +151,7 @@ for ename, modname in me.ENGINES.items():
         check(hasattr(m, req), f"{modname} 에 {req} 없음")
     check(getattr(m, "NAME", None) == ename, f"{modname}.NAME {getattr(m, 'NAME', None)!r} != {ename!r}")
     check(isinstance(getattr(m, "PROC_NAMES", None), tuple) and m.PROC_NAMES, f"{modname}.PROC_NAMES 가 비어 있음")
-    for fn in ("argv", "env", "install", "boot_check"):
+    for fn in ("argv", "launch", "env", "install", "boot_check"):
         check(callable(getattr(m, fn, None)), f"{modname}.{fn} 호출 불가")
 
 # engine_name: rec.engine → kind(codex·gemini) → "claude". engine_of 는 None 을 돌려주지 않는다
@@ -177,19 +177,23 @@ chat_rec = dict(dev_rec, kind="chat", sessionId=SID)
 check(ec.argv(chat_rec, first="hi") == ms.session_launch(chat_rec, False, "hi")[1], "클로드 argv 채팅")
 lob_rec = dict(dev_rec, kind="dev-lobby", sessionId=SID)
 check(ec.argv(lob_rec, resume=True) == ms.session_launch(lob_rec, True)[1], "클로드 argv 로비")
+# launch = (띄울 폴더, argv) — session_launch 가 어댑터로 가는 길. 코덱스·제미나이 폴더는 방 root
 for resume in (False, True):
+    check(ms.session_launch(crec, resume, "hi") == (root, mc.codex_argv(crec, resume, "hi")), f"session_launch 코덱스 resume={resume}")
+    check(ms.session_launch(grec, resume, "hi") == (root, mg.gemini_argv(grec, resume, "hi")), f"session_launch 제미나이 resume={resume}")
+    check(ms.session_launch(rec_sid, resume, "hi") == ms._claude_launch(rec_sid, resume, "hi"), f"session_launch 클로드 resume={resume}")
     check(mc.argv(crec, first="hi", resume=resume) == mc.codex_argv(crec, resume, "hi"), f"코덱스 argv resume={resume}")
     check(mg.argv(grec, first="hi", resume=resume) == mg.gemini_argv(grec, resume, "hi"), f"제미나이 argv resume={resume}")
 
-# env — 갈아타기 전 호출부(_agent_env·session_env·chat_env)와 같은 값
+# env — 갈아타기 전 호출부(codex_env·gemini_env·session_env·chat_env)와 같은 값
 sdir_dev.mkdir()
 for rec in (dict(dev_rec, stateDir=str(sdir_dev)),):
     check(ec.env(rec) == ms.session_env(sdir_dev), "클로드 env 개발")
 check(ec.env(dict(chat_rec, stateDir=str(sdir_dev))) == ms.chat_env(sdir_dev), "클로드 env 채팅")
 check(ec.env(dict(lob_rec, stateDir=str(sdir_dev))) == ms.chat_env(sdir_dev), "클로드 env 로비")
-check(mc.env(crec) == ms._agent_env(crec, mc, sd) == mc.codex_env(sd, mc.DEFAULT_ACCOUNT), "코덱스 env")
-check(mc.env(dict(crec, codexAccount="c")) == ms._agent_env(dict(crec, codexAccount="c"), mc, sd), "코덱스 env 계정")
-check(mg.env(grec) == ms._agent_env(grec, mg, sd) == mg.gemini_env(sd), "제미나이 env")
+check(mc.env(crec) == mc.codex_env(sd, mc.DEFAULT_ACCOUNT), "코덱스 env")
+check(mc.env(dict(crec, codexAccount="c")) == mc.codex_env(sd, "c"), "코덱스 env 계정")
+check(mg.env(grec) == mg.gemini_env(sd), "제미나이 env")
 
 # install — 클로드는 write_settings 와 같은 파일, 코덱스·제미나이는 방 폴더에 아무것도 안 쓴다
 for kind, rec in (("dev", dev_rec), ("chat", dict(dev_rec, kind="chat")), ("dev-lobby", dict(dev_rec, kind="dev-lobby")),

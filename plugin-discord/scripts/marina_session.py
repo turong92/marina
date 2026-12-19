@@ -198,15 +198,8 @@ def agent_mod(rec: "dict[str, Any] | None") -> Any:
     return None
 
 
-def _agent_argv(rec: dict[str, Any], mod: Any, resume: bool = False, first: str = "") -> list[str]:
-    return getattr(mod, f"{mod.KIND}_argv")(rec, resume, first)
 
 
-def _agent_env(rec: dict[str, Any], mod: Any, sdir: Path) -> dict[str, str]:
-    """엔진별 tmux 환경 — 코덱스는 계정(CODEX_HOME), 제미나이는 상태 폴더·방 종류 표식."""
-    if is_codex(rec):
-        return mod.codex_env(sdir, str(rec.get("codexAccount") or mod.DEFAULT_ACCOUNT))
-    return mod.gemini_env(sdir)
 DEV_LOBBY_CHANNEL = "새-작업"
 DEV_LOBBY_TOPIC = "새 작업(워크트리+채널)을 여는 곳 — \"○○ 작업 열어줘\" 라고 말하면 돼"
 DEV_LOBBY_GUIDE = (
@@ -1062,13 +1055,16 @@ def session_argv_simple(s: dict[str, Any], resume: bool = False, first: str = ""
 
 
 def session_launch(s: dict[str, Any], resume: bool = False, first: str = "") -> tuple[Path, list[str]]:
-    """(띄울 폴더, 인자). 옮겨 온 개발 대화는 기록을 전역에서 찾는다 — 세션 안에서 다른 워크트리로 옮겨 가면
+    """(띄울 폴더, 인자) — 엔진 어댑터(marina_engine.engine_of)의 launch 로 간다. 클로드 본문은 _claude_launch."""
+    import marina_engine
+    return marina_engine.engine_of(s).launch(s, resume, first)
+
+
+def _claude_launch(s: dict[str, Any], resume: bool = False, first: str = "") -> tuple[Path, list[str]]:
+    """클로드 방의 (띄울 폴더, 인자) — 어댑터(marina_engine_claude.launch)가 부른다. 옮겨 온 개발 대화는 기록을 전역에서 찾는다 — 세션 안에서 다른 워크트리로 옮겨 가면
     기록도 그 폴더 키로 옮겨 가고 --resume 은 거기서만 찾는다(리뷰 2). 기록이 아직 없을 때만 다시 fork."""
     root = Path(str(s.get("root") or ""))
     sid = str(s.get("sessionId") or "")
-    mod = agent_mod(s)
-    if mod:
-        return root, _agent_argv(s, mod, resume, first)
     if s.get("kind") in CHAT_KINDS or not sid:
         return root, session_argv_simple(s, resume, first)
     tr = find_transcript(sid)
@@ -1153,8 +1149,8 @@ def tmux_start(name: str, cwd: Path, argv: list[str], env_extra: dict[str, str],
             raise SessionError(f"{argv[0]} 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && {argv[0]}")
         raise SessionError(f"claude 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && claude --channels {PLUGIN}")
     if engine:
-        mod = agent_mod({"kind": engine[0]})
-        phrase = mod.boot_check(name)
+        import marina_engine
+        phrase = marina_engine.engine_of({"kind": engine[0]}).boot_check(name)
         if phrase:                 # 업데이트·신뢰 창 같은 막는 화면 — 입력을 조용히 삼키는 방을 만들지 않는다
             tmux_stop(name)
             raise SessionError(f"{engine[1]}가 '{phrase}' 창에서 멈춰 있어")
@@ -6226,7 +6222,8 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
     """제미나이 방 만들기 — _cmd_new_codex 와 같은 순서·같은 되돌리기. 달라지는 곳: 채널은 프로젝트 카테고리(코덱스는 chat-bot),
     tmux 안에서 agy, 첫 안내는 @제미나이 봇 이름으로."""
     import marina_mention
-    mod = agent_mod({"kind": "gemini"})
+    import marina_engine
+    mod = marina_engine.engine_of({"kind": "gemini"})
     if "gemini" not in marina_mention.available():
         raise SessionError("@제미나이 봇 토큰이 없어 — 멘션 봇 설정부터")
     cfg = load_config()
@@ -6251,7 +6248,7 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
                 first = first(channel_id)
             except Exception:
                 first = ""
-        tmux_start(plan["tmux"], wt, _agent_argv(record, mod, first=first), _agent_env(record, mod, sdir),
+        tmux_start(plan["tmux"], wt, mod.argv(record, first=first), mod.env(record),
                    notify_ref=f"{project}/{task}", account=mod.KIND)
     except Exception as exc:
         remove_state_dir(sdir)
@@ -6277,6 +6274,7 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
 def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, first: Any) -> dict[str, Any]:
     """코덱스 방 만들기 — cmd_new 와 같은 순서·같은 되돌리기. 달라지는 곳: 카테고리·자료실(chat-bot 의 것)·claude 설정 파일 없음."""
     import marina_codex
+    import marina_engine
     cfg = load_config()
     dc = Discord(read_token(cfg))
     plan = preflight(cfg, dc, project, task, codex=True)
@@ -6286,6 +6284,7 @@ def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, 
     sdir: Path = plan["stateDir"]
     record = {"project": project, "task": task, "root": str(wt), "kind": marina_codex.KIND, "codexAccount": account,
               "tmux": plan["tmux"], "stateDir": str(sdir), "createdAt": int(time.time())}
+    eng = marina_engine.engine_of(record)
     if title:
         record["title"] = title
     channel_id = ""
@@ -6300,7 +6299,7 @@ def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, 
                 first = first(channel_id)
             except Exception:
                 first = ""
-        tmux_start(plan["tmux"], wt, marina_codex.codex_argv(record, first=first), marina_codex.codex_env(sdir, account),
+        tmux_start(plan["tmux"], wt, eng.argv(record, first=first), eng.env(record),
                    notify_ref=f"{project}/{task}", account=account)
     except Exception as exc:
         remove_state_dir(sdir)
@@ -6719,6 +6718,7 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
 
 def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = True) -> tuple[list[str], list[str]]:
     targets = [x for x in load_sessions() if not x.get("archived")] if all_ else [find_session(ref)]      # 보관 방은 --all 이 되살리지 않는다(말을 걸 때만)
+    import marina_engine
     started: list[str] = []
     failed: list[str] = []
     for s in targets:
@@ -6759,10 +6759,7 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
             mod = agent_mod(s)
             if s.get("stateDir") and sdir.is_dir():
                 # 업데이트로 바뀐 스크립트 경로를 다시 적는다 — 코덱스·제미나이 방은 설정 파일이 없고(훅·MCP 는 띄울 때 인자·전역 플러그인) 건너뛴다
-                guard = sdir / "inbox" if s.get("kind") == "dev-lobby" else root
-                if not mod:
-                    write_settings(sdir, chat_root=guard if chat else None, lobby=s.get("kind") in LOBBY_KINDS,
-                                   room=str(s.get("channelId") or ""))
+                marina_engine.engine_of(s).install(s, sdir)       # 클로드만 settings.json 을 다시 쓴다(코덱스·제미나이는 빈 install)
                 _drop_ack_reaction(sdir / "access.json")
                 try:                              # 설정에서 바꾼 봇이 재시작으로 따라온다 — 실패해도 재시작은 막지 않는다
                     cfg_now, proj = load_config(), str(s.get("project") or "")
@@ -6777,12 +6774,8 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
             try:
                 cwd, argv = session_launch(s, resume=True, first=(first + "\n\n" + inbox) if first and inbox else (first or inbox))
                 t_launch = time.time()
-                if mod:
-                    acct = str(s.get("codexAccount") or mod.DEFAULT_ACCOUNT) if is_codex(s) else mod.KIND
-                    tmux_start(name, cwd, argv, _agent_env(s, mod, sdir), notify_ref=label, account=acct)
-                else:
-                    tmux_start(name, cwd, argv,
-                               chat_env(sdir) if chat else session_env(sdir), notify_ref=label)
+                acct = (str(s.get("codexAccount") or mod.DEFAULT_ACCOUNT) if is_codex(s) else mod.KIND) if mod else ""
+                tmux_start(name, cwd, argv, marina_engine.engine_of(s).env(s), notify_ref=label, account=acct)
             except BaseException:
                 room_inbox_restore(sdir, taken)
                 raise

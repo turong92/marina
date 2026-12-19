@@ -189,6 +189,10 @@ def argv(rec: dict[str, Any], first: str = "", resume: Any = False, new_sid: str
     return codex_argv(rec, bool(resume), first)
 
 
+def launch(rec: dict[str, Any], resume: Any = False, first: str = "") -> "tuple[Path, list[str]]":
+    return Path(str(rec.get("root") or "")), argv(rec, first, resume)
+
+
 def env(rec: dict[str, Any]) -> dict[str, str]:
     return codex_env(Path(str(rec.get("stateDir") or "")), str(rec.get("codexAccount") or DEFAULT_ACCOUNT))
 
