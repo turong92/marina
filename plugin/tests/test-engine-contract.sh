@@ -139,6 +139,78 @@ check(genv == {"DISCORD_STATE_DIR": str(sd), "MARINA_HOME": str(ms.marina_home()
 check(ms.agent_mod(dev_rec) is None and ms.agent_mod({"kind": "chat"}) is None, "agent_mod 클로드 방은 None")
 check(ms.agent_mod(crec) is mc and ms.agent_mod(grec) is mg, "agent_mod 코덱스·제미나이")
 
+# ── 어댑터 뼈대(marina_engine) — 세 모듈이 REQUIRED 를 다 갖고, 기존 함수와 같은 값을 낸다 ──
+import importlib
+import marina_engine as me
+
+check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "env", "install", "boot_check"), f"REQUIRED: {me.REQUIRED}")
+check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
+for ename, modname in me.ENGINES.items():
+    m = importlib.import_module(modname)
+    for req in me.REQUIRED:
+        check(hasattr(m, req), f"{modname} 에 {req} 없음")
+    check(getattr(m, "NAME", None) == ename, f"{modname}.NAME {getattr(m, 'NAME', None)!r} != {ename!r}")
+    check(isinstance(getattr(m, "PROC_NAMES", None), tuple) and m.PROC_NAMES, f"{modname}.PROC_NAMES 가 비어 있음")
+    for fn in ("argv", "env", "install", "boot_check"):
+        check(callable(getattr(m, fn, None)), f"{modname}.{fn} 호출 불가")
+
+# engine_name: rec.engine → kind(codex·gemini) → "claude". engine_of 는 None 을 돌려주지 않는다
+for rec, want in [(None, "claude"), ({}, "claude"), (dev_rec, "claude"), ({"kind": "chat"}, "claude"), ({"kind": "chat-lobby"}, "claude"),
+                  (crec, "codex"), (grec, "gemini"), ({"engine": "gemini"}, "gemini"), ({"engine": "codex", "kind": ""}, "codex"),
+                  ({"engine": "claude", "kind": "codex"}, "claude"), ({"engine": "nope", "kind": "codex"}, "codex"),
+                  ({"engine": "nope"}, "claude")]:
+    check(me.engine_name(rec) == want, f"engine_name({rec}) = {me.engine_name(rec)!r}, want {want!r}")
+    check(me.engine_of(rec) is not None, f"engine_of({rec}) 가 None")
+check(me.engine_of(crec) is mc and me.engine_of(grec) is mg, "engine_of 코덱스·제미나이 모듈")
+ec = me.engine_of(dev_rec)
+check(ec.__name__ == "marina_engine_claude", f"engine_of 클로드: {ec.__name__}")
+check((ec.NAME, ec.PROGRAM) == ("claude", "claude"), "클로드 NAME·PROGRAM")
+check((mc.PROGRAM, mc.PROC_NAMES, mg.PROGRAM, mg.PROC_NAMES) == ("codex", ("codex",), "agy", ("agy",)), "코덱스·제미나이 PROGRAM·PROC_NAMES")
+
+# argv — 어댑터가 기존 함수와 같은 값을 낸다
+sdir_dev = T / "sd-dev"
+rec_sid = dict(dev_rec, sessionId=SID)
+check(ec.argv(dev_rec, first="hi") == ms.session_launch(dev_rec, False, "hi")[1], "클로드 argv 개발(sid 없음)")
+check(ec.argv(rec_sid, first="hi") == ms.session_launch(rec_sid, False, "hi")[1], "클로드 argv 개발(sid)")
+check(ec.argv(rec_sid, resume=True) == ms.session_launch(rec_sid, True)[1], "클로드 argv 개발 resume")
+chat_rec = dict(dev_rec, kind="chat", sessionId=SID)
+check(ec.argv(chat_rec, first="hi") == ms.session_launch(chat_rec, False, "hi")[1], "클로드 argv 채팅")
+lob_rec = dict(dev_rec, kind="dev-lobby", sessionId=SID)
+check(ec.argv(lob_rec, resume=True) == ms.session_launch(lob_rec, True)[1], "클로드 argv 로비")
+for resume in (False, True):
+    check(mc.argv(crec, first="hi", resume=resume) == mc.codex_argv(crec, resume, "hi"), f"코덱스 argv resume={resume}")
+    check(mg.argv(grec, first="hi", resume=resume) == mg.gemini_argv(grec, resume, "hi"), f"제미나이 argv resume={resume}")
+
+# env — 갈아타기 전 호출부(_agent_env·session_env·chat_env)와 같은 값
+sdir_dev.mkdir()
+for rec in (dict(dev_rec, stateDir=str(sdir_dev)),):
+    check(ec.env(rec) == ms.session_env(sdir_dev), "클로드 env 개발")
+check(ec.env(dict(chat_rec, stateDir=str(sdir_dev))) == ms.chat_env(sdir_dev), "클로드 env 채팅")
+check(ec.env(dict(lob_rec, stateDir=str(sdir_dev))) == ms.chat_env(sdir_dev), "클로드 env 로비")
+check(mc.env(crec) == ms._agent_env(crec, mc, sd) == mc.codex_env(sd, mc.DEFAULT_ACCOUNT), "코덱스 env")
+check(mc.env(dict(crec, codexAccount="c")) == ms._agent_env(dict(crec, codexAccount="c"), mc, sd), "코덱스 env 계정")
+check(mg.env(grec) == ms._agent_env(grec, mg, sd) == mg.gemini_env(sd), "제미나이 env")
+
+# install — 클로드는 write_settings 와 같은 파일, 코덱스·제미나이는 방 폴더에 아무것도 안 쓴다
+for kind, rec in (("dev", dev_rec), ("chat", dict(dev_rec, kind="chat")), ("dev-lobby", dict(dev_rec, kind="dev-lobby")),
+                  ("chat-lobby", dict(dev_rec, kind="chat-lobby"))):
+    rec = dict(rec, channelId="123")
+    a, b = T / f"inst-a-{kind}", T / f"inst-b-{kind}"
+    a.mkdir(); b.mkdir()
+    chat = rec.get("kind") in ms.CHAT_KINDS
+    guard = b / "inbox" if rec.get("kind") == "dev-lobby" else root
+    ms.write_settings(b, chat_root=guard if chat else None, lobby=rec.get("kind") in ms.LOBBY_KINDS, room="123")
+    ec.install(rec, a)
+    got = (a / "settings.json").read_text().replace(str(a), "<S>") if (a / "settings.json").is_file() else None   # 상태 폴더 경로만 다르다
+    check(got is not None and got == (b / "settings.json").read_text().replace(str(b), "<S>"), f"클로드 install {kind}")
+before = sorted(p.name for p in root.iterdir())
+check(mc.install(crec, sd) is None and mg.install(grec, sd) is None, "코덱스·제미나이 install 은 None")
+check(sorted(p.name for p in root.iterdir()) == before, "코덱스·제미나이 install 이 방 폴더에 쓰지 않음")
+
+# boot_check — 클로드는 막는 화면 검사가 없다("" = 지금 클로드 흐름과 같음). 코덱스·제미나이는 기존 함수 그대로
+check(ec.boot_check("no-such-tmux") == "", "클로드 boot_check 는 \"\"")
+check(mc.boot_check.__module__ == "marina_codex" and mg.boot_check.__module__ == "marina_gemini", "boot_check 는 기존 함수")
+
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails))
     sys.exit(1)

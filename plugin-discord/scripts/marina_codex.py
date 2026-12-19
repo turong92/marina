@@ -178,6 +178,26 @@ def codex_env(sdir: Path, account: str) -> dict[str, str]:
     return env
 
 
+# ── 엔진 어댑터 계약(marina_engine.REQUIRED) — 기존 함수에 맡기는 이름들. boot_check 는 아래 것이 그대로 계약을 채운다 ──
+NAME = KIND
+PROGRAM = "codex"
+PROC_NAMES = ("codex",)      # liveness 가 ps comm 으로 찾을 이름
+
+
+def argv(rec: dict[str, Any], first: str = "", resume: Any = False, new_sid: str = "") -> list[str]:
+    """new_sid 는 안 쓴다 — codex 는 sid 를 미리 못 정한다."""
+    return codex_argv(rec, bool(resume), first)
+
+
+def env(rec: dict[str, Any]) -> dict[str, str]:
+    return codex_env(Path(str(rec.get("stateDir") or "")), str(rec.get("codexAccount") or DEFAULT_ACCOUNT))
+
+
+def install(rec: dict[str, Any], sdir: Path) -> None:
+    """코덱스는 훅·MCP·규칙이 argv 에 인라인이라 방 폴더에 깔 파일이 없다."""
+    return None
+
+
 _SELECTION = re.compile(r"^› \d+\. ")        # 막는 화면은 번호 선택지(› 1. Yes, continue …)다
 
 

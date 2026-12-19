@@ -3351,7 +3351,7 @@ UPDATE_EVERY_S = 3600.0
 _DISCORD_PLUGIN = "marina-discord@marina-dev"
 _PREFLIGHT_MODULES = ("marina_session", "marina_discord_bot", "marina_discord_ask", "marina_outgoing_guard", "marina_share", "marina_discord_usage",
                        "marina_discord_launchd", "marina_discord_wake", "marina_discord_idle",
-                       "marina_discord_brief", "marina_codex")
+                       "marina_discord_brief", "marina_codex", "marina_engine", "marina_engine_claude")
 
 
 def _claude_home() -> Path:

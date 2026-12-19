@@ -198,6 +198,25 @@ def install_rules(rec: "dict[str, Any]") -> None:
     return None
 
 
+# ── 엔진 어댑터 계약(marina_engine.REQUIRED) — 기존 함수에 맡기는 이름들. boot_check 는 아래 것이 그대로 계약을 채운다 ──
+NAME = KIND
+PROGRAM = "agy"
+PROC_NAMES = ("agy",)        # liveness 가 ps comm 으로 찾을 이름
+
+
+def argv(rec: "Dict[str, Any]", first: str = "", resume: Any = False, new_sid: str = "") -> "List[str]":
+    """new_sid 는 안 쓴다 — agy 는 sid 를 미리 못 정한다."""
+    return gemini_argv(rec, bool(resume), first)
+
+
+def env(rec: "Dict[str, Any]") -> "Dict[str, str]":
+    return gemini_env(Path(str(rec.get("stateDir") or "")))
+
+
+def install(rec: "Dict[str, Any]", sdir: Path) -> None:
+    install_rules(rec)
+
+
 # 바쁠 때 넣은 글은 대기열로 간다(스펙 4.9 실측): `▸ <글> (alt+m to send immediately)` 줄들, 바닥 `Press up to edit queued messages`
 QUEUED_HINT = "Press up to edit queued messages"
 QUEUED_LINE = "alt+m to send immediately"

@@ -13,6 +13,8 @@ marina_discord_idle
 marina_discord_brief
 marina_codex
 marina_gemini
+marina_engine
+marina_engine_claude
 marina_gemini_hook
 marina_mention
 marina_outgoing_guard
