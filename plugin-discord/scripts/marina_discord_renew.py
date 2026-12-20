@@ -418,6 +418,9 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
         if picked:                  # 어느 계정으로 왜 — 실제로 뜬 계정(account-running)을 적는다. why 는 위에서 이미 쓰는 이름이라 routeWhy
             ev.update(engine="claude", account=mac.account_label(mac._read_name(sd / "account-running") or picked[2]), routeWhy=picked[0])
         mrs.append_room_event(mst.marina_home(), ev)
+        if picked and picked[0] == "all-busy":       # 클로드 계정이 다 찼을 수 있다 — 세션은 이미 떴으니 코덱스로 할지 묻기(진짜 다 찼을 때만, 실패는 로그)
+            import marina_discord_ask as mda
+            mda.route_ask(sd, ch, ref)
         mw._save_woke(sd, at=now, ok=True, delivered=done)
         mw._spawn_settle(ch, marked, time.time())
         mb._log(f"renew {ref}: {old_sid[:8]} → {new_sid[:8]}")

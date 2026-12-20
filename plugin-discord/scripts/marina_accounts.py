@@ -211,6 +211,8 @@ def running_account(sdir: "Path | None") -> str:
 
 # ── 구독 고르기(세션 라우팅, 형 2026-12-20) — 판단 한 벌. 계정 파일은 쓰지 않는다(고른 계정을 적는 건 호출하는 쪽) ──
 ROUTE_BUSY_PCT = 90.0       # 5시간·주간이 이 % 이상이면 후보에서 뺀다
+ROUTE_ASK_HOLD = 6 * 3600   # '코덱스로 할까?' 를 다시 묻기까지 — 풀리는 시각을 모르면 이만큼
+ROUTE_ASK_FILE = "route-ask-until"
 ROUTE_MIN_DAYS = 0.5        # 주간 리셋까지 남은 날의 하한 — 리셋 직전 계정이 점수를 부풀리지 않게
 
 
@@ -239,18 +241,63 @@ def _route_score(w: "dict[str, dict]", now: float) -> "float | None":
         return None
 
 
+def _route_state() -> "dict | None":
+    try:
+        return json.loads((accounts_dir() / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def all_busy_until(now: float, state: "dict | None" = None) -> "float | None":
+    """후보 클로드 계정이 '전부' 5시간이나 주간 ≥90% 로 막혔으면 그중 가장 먼저 풀리는 시각(resetsAt, 없으면 6시간 뒤), 아니면 None.
+    데이터가 없어서 후보를 못 고르는 경우(windows 없음·낡음·후보에 창 없음·주간 창 없음)는 막힌 게 아니니 None — '코덱스로 할까?' 를 묻는 판정."""
+    ws = _route_windows(_route_state() if state is None else state, now)
+    cands = failover_order("")
+    if ws is None or not cands:
+        return None
+    frees = []
+    try:
+        for n in cands:
+            w = ws.get(n)
+            if not w or w.get("weekly") is None:
+                return None
+            busy = [x for x in (w.get("fiveHour"), w["weekly"]) if x and float(x.get("usedPercent") or 0) >= ROUTE_BUSY_PCT]
+            if not busy:
+                return None
+            frees.append(max(float(x["resetsAt"]) if x.get("resetsAt") else now + ROUTE_ASK_HOLD for x in busy))
+    except (TypeError, ValueError):
+        return None
+    return min(frees)
+
+
+def route_ask_due(sdir: Path, now: float) -> bool:
+    """'코덱스로 할까?' 를 이 방에 지금 물을 차례인가 — 진짜 all-busy 이고, 방 고정·잠시 옮김이 아니고, 아직 until 전이 아닐 때 True.
+    True 를 돌려주며 route-ask-until(다시 묻기 전까지의 시각)을 적는다."""
+    sdir = Path(sdir)
+    if _read_name(sdir / "account") or (sdir / ACCOUNT_ORIGIN).exists():
+        return False
+    try:
+        if now < float((sdir / ROUTE_ASK_FILE).read_text(encoding="utf-8").strip()):
+            return False
+    except (OSError, ValueError):
+        pass
+    until = all_busy_until(now)
+    if until is None:
+        return False
+    try:
+        (sdir / ROUTE_ASK_FILE).write_text(f"{max(until, now + 60)}\n", encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
 def pick_account(sdir: "Path | None", now: float, state: "dict | None" = None) -> tuple[str, str]:
     """이 방을 띄울 계정과 이유 — (이름, why). 파일을 쓰지 않는다(dry-run 가능). state 를 안 주면 accounts/state.json 을 읽는다.
     pinned: 방 고정 · no-usage: 사용량 모름 → 지금 규칙 · headroom: 점수 최대 · all-busy: 후보 없음 → 지금 규칙."""
     now_rule = lambda: mla.launch_choice(account_of(sdir))
     if sdir and _read_name(Path(sdir) / "account") and not (Path(sdir) / ACCOUNT_ORIGIN).exists():
         return _read_name(Path(sdir) / "account"), "pinned"
-    if state is None:
-        try:
-            state = json.loads((accounts_dir() / "state.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            state = None
-    ws = _route_windows(state, now)
+    ws = _route_windows(_route_state() if state is None else state, now)
     if ws is None:
         return now_rule(), "no-usage"
     best, best_score = "", -1.0

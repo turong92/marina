@@ -472,6 +472,9 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
             undo_route()                                               # 고른 계정으로 못 떴다 — 지금 규칙으로 한 번 더
             ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
                        notify_ref=f"{project}/{task}")
+        if route_why == "all-busy":                                     # 클로드 계정이 다 찼을 수 있다 — 코덱스로 할지 묻기(진짜 다 찼을 때만, 실패는 로그)
+            import marina_discord_ask as mda
+            mda.route_ask(sdir, channel_id, f"{project}/{task}")
     except Exception as exc:
         mst.remove_state_dir(sdir)
         if channel_id:
