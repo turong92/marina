@@ -180,7 +180,8 @@ _PREFLIGHT_MODULES = ("marina_session", "marina_discord_rest", "marina_tmux", "m
                        "marina_discord_launchd", "marina_discord_wake", "marina_discord_idle",
                        "marina_discord_brief", "marina_codex", "marina_gemini", "marina_engine", "marina_engine_claude",
                        "marina_discord_boxes", "marina_discord_tools", "marina_discord_deliver",
-                       "marina_board", "marina_board_agents")
+                       "marina_board", "marina_board_agents",
+                       "marina_discord_roomsend", "marina_discord_renew", "marina_discord_gitsync")
 
 
 def _claude_home() -> Path:
