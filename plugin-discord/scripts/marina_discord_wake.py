@@ -555,6 +555,7 @@ def _resume_interrupted(rec: dict[str, Any], now: float, text: str = mht.RESUME_
         started, _failed = _start_with_launch_env(ref, sd, text)
         if started:
             _save_woke(sd, at=now, ok=True, delivered=[])
+            (sd / "resume-at").write_text(f"{time.time()}\n")      # resume_unanswered 와 같은 표식 — 이어받기 턴이 답 없이 끝나도 nudge 가 60초 비켜 준다
         return bool(started)
 
 

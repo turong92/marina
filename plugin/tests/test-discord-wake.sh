@@ -491,6 +491,7 @@ seed()
 check(mw.wake_after_idle(ch) == "nothing" and not ms.tmux_alive(rec["tmux"]), "끊기지 않았으면 그대로 둔다")
 (sd / "turn-at").write_text(str(time.time() - 100)); (sd / "stopped-at").write_text(str(time.time() - 500))
 check(mw.wake_after_idle(ch) == "woke" and ms.tmux_alive(rec["tmux"]), "내리는 순간 끊긴 턴은 다시 켠다")
+check(time.time() - float((sd / "resume-at").read_text()) < 60, "이어받기를 켰으면 resume-at 을 남긴다(답 없이 끝나도 nudge 가 60초 비켜 준다)")
 finish()
 PY
 # ── 재시작(stop→start) 과 깨우기의 경합: 같은 방 잠금을 쓴다 ──
