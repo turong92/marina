@@ -14,6 +14,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_cli
 import marina_discord_input
 import marina_engine_claude
 fd = Path(sys.argv[1])
@@ -97,7 +98,7 @@ check("[Discord 추천 버튼]" in " ".join(ms.CHANNEL_RULES.splitlines()), "규
 os.environ["MARINA_TYPE_TIMEOUT"] = "0.3"
 marina_engine_claude._pane_busy = lambda name: (True, True)
 n = len(log())
-mb.main(["type", rec["tmux"], "[Discord 추천 버튼] 둘다해", ch, "", "R9"])
+marina_discord_cli.main(["type", rec["tmux"], "[Discord 추천 버튼] 둘다해", ch, "", "R9"])
 pat = [x for x in log()[n:] if x["m"] == "PATCH" and x["p"].endswith("/messages/R9")]
 b = pat and pat[-1]["b"]["components"][0]["components"][0]
 check(b and not b.get("disabled") and "⚠️" in b["label"] and "둘다해" in b["label"] and b["custom_id"] == f"marina-say:{ch}",
@@ -112,7 +113,7 @@ os.environ["MARINA_TYPE_TIMEOUT"] = "5"      # 기다림(3초) 뒤 치고, 그 �
 seq = iter([False] + [True] * 100000)
 marina_engine_claude._pane_busy = lambda name: (True, next(seq))
 n = len(log())
-mb.main(["type", rec["tmux"], "[Discord 추천 버튼] 커밋해", ch, "", "R10"])
+marina_discord_cli.main(["type", rec["tmux"], "[Discord 추천 버튼] 커밋해", ch, "", "R10"])
 check(not any(x["m"] == "PATCH" and x["p"].endswith("/messages/R10") for x in log()[n:]) and not (sd / "suggest.json").exists(),
       "입력된 추천은 되살리지 않는다")
 if fails:

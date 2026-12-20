@@ -27,6 +27,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_wake as mw
 import marina_discord_bot as mb
+import marina_discord_cli
 import marina_discord_slash
 import marina_discord_input
 import marina_engine_claude
@@ -263,12 +264,12 @@ check(not any("꺼질 방" in p for p in posts(chA)), "I1 실패했는데 📨 �
 marina_discord_slash.run_slash = lambda *a, **k: False
 n0 = len(posts(chA))
 text = mw.ROOM_SEND_PREFIX + "proj/feat/b 방에서] 못 친 글"
-mb.main(["type", tmA, text, chA, ""])
+marina_discord_cli.main(["type", tmA, text, chA, ""])
 new = posts(chA)[n0:]
 check(any("⚠️" in p and "못 친 글" in p for p in new), f"I1 type 실패 알림: {new}")
 # 성공하면 알림 없음
 marina_discord_slash.run_slash = lambda *a, **k: True
-n0 = len(posts(chA)); mb.main(["type", tmA, text, chA, ""])
+n0 = len(posts(chA)); marina_discord_cli.main(["type", tmA, text, chA, ""])
 check(not any("⚠️" in p for p in posts(chA)[n0:]), "I1 성공했는데 ⚠️")
 
 # I2: 잠든 방을 깨우면 기동 중 온 글을 놓치지 않게 settle

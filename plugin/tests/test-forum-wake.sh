@@ -18,6 +18,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_wake as mw
 import marina_discord_bot as mb
+import marina_discord_cli
 import marina_discord_slash
 fd = Path(sys.argv[1])
 fails = []
@@ -125,11 +126,11 @@ mw._deliver = real
 import io, contextlib
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
-    mb.main(["interrupt", "--channel", post, "--user", "U1", "--message", ""])
+    marina_discord_cli.main(["interrupt", "--channel", post, "--user", "U1", "--message", ""])
 check("모르는 채널" not in buf.getvalue(), f"글에서 누른 🛑 도 그 방으로: {buf.getvalue()!r}")
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
-    mb.main(["interrupt", "--channel", "424242", "--user", "U1", "--message", ""])
+    marina_discord_cli.main(["interrupt", "--channel", "424242", "--user", "U1", "--message", ""])
 check("모르는 채널" in buf.getvalue(), "장부에 없는 채널은 그대로 모르는 채널")
 
 # ── 장부 보호 ──
