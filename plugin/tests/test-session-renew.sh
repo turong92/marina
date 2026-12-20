@@ -20,6 +20,7 @@ import marina_session as ms
 import marina_discord_bot as mb
 import marina_board_agents
 import marina_discord_wake as mw
+import marina_discord_renew as mr
 fails = []
 def check(c, m):
     if not c: fails.append(m)
@@ -184,20 +185,20 @@ seed(*hist, m1, m2)
 spawned = []
 class P:
     def __init__(self, argv, **kw): spawned.append(argv)
-real_sub = mw.subprocess
-mw.subprocess = types.SimpleNamespace(Popen=P, DEVNULL=subprocess.DEVNULL)
+real_sub = mr.subprocess
+mr.subprocess = types.SimpleNamespace(Popen=P, DEVNULL=subprocess.DEVNULL)
 out = mw.hook_gate(rec, tag(m1) + "\n" + tag(m2))
 check(out and out["decision"] == "block" and spawned and spawned[-1][-1] == f"{m1['id']},{m2['id']}", f"한 프롬프트의 글 id 를 전부 넘긴다: {spawned[-1:] }")
 (sd / RENEW).unlink(missing_ok=True)
 class Boom:
     def __init__(self, argv, **kw): raise OSError("fork 실패")
-mw.subprocess = types.SimpleNamespace(Popen=Boom, DEVNULL=subprocess.DEVNULL)
+mr.subprocess = types.SimpleNamespace(Popen=Boom, DEVNULL=subprocess.DEVNULL)
 try:
     out = mw.hook_gate(rec, tag(m1))
 except Exception as exc:
     out = f"예외 {exc}"
 check(out is None and not (sd / RENEW).exists(), f"renew 를 못 띄우면 막지 않고 표식도 안 남긴다: {out}")
-mw.subprocess = real_sub
+mr.subprocess = real_sub
 
 # ── 여러 글 한 지시: 가장 이른 글 앞까지 인계, 글은 전부 ──
 rec = fresh()
@@ -217,7 +218,7 @@ seed(*big, trig)
 import shutil
 shutil.rmtree(sd / "handoff", ignore_errors=True)
 for i in range(25): (sd / "handoff").mkdir(exist_ok=True); (sd / "handoff" / f"2020010{i % 10}-0000{i:02d}.jsonl").write_text("x")
-text = mw.handover_text(rec, dc, trig["id"], "/old.jsonl")
+text = mr.handover_text(rec, dc, trig["id"], "/old.jsonl")
 lines = text.splitlines()[1:]
 body = [json.loads(l) for l in lines]
 check(sum(len(l) + 1 for l in lines) <= mw.HANDOVER_CHARS, f"본문 12,000자 안: {sum(len(l) + 1 for l in lines)}")
@@ -309,7 +310,7 @@ check(r != "renewed" and cur().get("sessionId") == sid0, f"안 내려졌으면 �
 
 # busy(방 잠금을 남이 쥠) → 잠깐 기다린 뒤 표식을 지우고 한 줄 + 재시작 대기자용 표식
 rec = fresh(alive=True); (sd / RENEW).write_text(f"{time.time()}\n")
-mw.RENEW_LOCK_WAIT_S = 0.3
+mr.RENEW_LOCK_WAIT_S = 0.3
 lk = open(sd / "wake.lock", "w"); fcntl.flock(lk, fcntl.LOCK_EX)
 r = mw.cmd_renew("proj/feat/a", trig["id"])
 lk.close()
@@ -319,21 +320,21 @@ check(settles and settles[0][0] == ch, f"busy 길도 settle: {settles}")
 check(mw._woke(cur()).get("delivered") == [trig["id"]], "한 줄로 넘긴 글은 전달 기록(settle 이 또 보채지 않게)")
 # 잠금을 잠깐 쥐다 놓으면 기다렸다 진행한다
 rec = fresh(); (sd / RENEW).write_text(f"{time.time()}\n")
-mw.RENEW_LOCK_WAIT_S = 5.0
+mr.RENEW_LOCK_WAIT_S = 5.0
 import threading
 lk = open(sd / "wake.lock", "w"); fcntl.flock(lk, fcntl.LOCK_EX)
 threading.Timer(0.6, lk.close).start()
 r = mw.cmd_renew("proj/feat/a", trig["id"])
 check(r == "renewed", f"잠깐 busy 면 기다렸다 갈아탄다: {r}")
-mw.RENEW_LOCK_WAIT_S = 0.3
+mr.RENEW_LOCK_WAIT_S = 0.3
 
 # 예상 밖 예외·설정 못 읽음 → 표식은 반드시 지운다(그 방 글이 600초 막히지 않게)
 rec = fresh(alive=True); (sd / RENEW).write_text(f"{time.time()}\n"); b0 = len(posted())
-real_locked = mw._renew_locked
+real_locked = mr._renew_locked
 def boom(*a, **k): raise RuntimeError("예상 밖")
-mw._renew_locked = boom
+mr._renew_locked = boom
 r = mw.cmd_renew("proj/feat/a", trig["id"])
-mw._renew_locked = real_locked
+mr._renew_locked = real_locked
 check(r.startswith("failed:") and not (sd / RENEW).exists(), f"예외여도 표식 정리: {r}")
 check(typed == [(tmux, mw._pointer_line(ch, trig["id"]), ch, "")], f"예상 밖 예외여도 옛 세션에 한 줄: {typed}")
 check(any(mw.RENEW_LOST_NOTICE in x or mw.RENEW_FAIL_NOTICE in x for x in posted()[b0:]), "예상 밖 예외여도 알린다")
@@ -488,12 +489,12 @@ check(r == "renewed" and "읽히는 글" in first and early in first and "fetch_
 
 # I-E 바쁨 재확인은 tmux_stop 바로 앞 — 인계 읽는 동안 일이 시작돼도 내리지 않는다
 rec = fresh(alive=True); pid0 = pane_pid(); typed.clear()
-real_hand = mw.handover_text
+real_hand = mr.handover_text
 def hand_busy(*a, **k):
     (sd / "turn-at").write_text(f"{time.time()}\n"); return real_hand(*a, **k)
-mw.handover_text = hand_busy
+mr.handover_text = hand_busy
 r = mw.cmd_renew("proj/feat/a", trig["id"])
-mw.handover_text = real_hand
+mr.handover_text = real_hand
 check(r == "fell-back" and pane_pid() == pid0 and cur().get("sessionId") == sid0, f"인계 읽는 사이 일이 시작되면 안 내린다: {r}")
 (sd / "turn-at").unlink(missing_ok=True)
 seed(*hist, trig)
@@ -507,7 +508,7 @@ tokp = sd / "projtok.txt"; tokp.write_text("DISCORD_BOT_TOKEN=projtok\n")
 real_tf, real_me = ms.token_file, ms.Discord.me
 ms.token_file = lambda cfg, project="": tokp
 ms.Discord.me = lambda self: "BOTP" if self.token == "projtok" else "BOT1"
-text = mw.handover_text(rec, dc, trig["id"], "")
+text = mr.handover_text(rec, dc, trig["id"], "")
 ms.token_file, ms.Discord.me = real_tf, real_me
 check("프로젝트 봇이 한 말" in text and "남의 봇" not in text, f"프로젝트 봇 글은 포함, 남의 봇은 제외: {text[-200:]}")
 
@@ -515,7 +516,7 @@ check("프로젝트 봇이 한 말" in text and "남의 봇" not in text, f"프�
 acc = json.loads((sd / "access.json").read_text()); acc["groups"][ch]["allowFrom"] = []; (sd / "access.json").write_text(json.dumps(acc))
 hu = msg(now - 700, "누구든 쓴 글", user="U9")
 seed(hu, trig)
-text = mw.handover_text(rec, dc, trig["id"], "")
+text = mr.handover_text(rec, dc, trig["id"], "")
 check("누구든 쓴 글" in text, "허용 목록이 비면 사람 글 포함")
 acc["groups"][ch]["allowFrom"] = ["U1"]; (sd / "access.json").write_text(json.dumps(acc))
 seed(*hist, trig)
@@ -551,7 +552,7 @@ check(mw.starts_new_session(rec, M(trig), dc=dc) == "", "adopt 방도 포크 대
 fp = msg(now - 2, "이거 이어서 해줘", chan="F1")
 (FD / "messages.json").write_text(json.dumps({ch: [trig], "F1": [fp]}))
 ms.remember_forum_post("F1", {"ref": "proj/feat/a", "mid": trig["id"], "channelId": ch, "sessionId": sid1})
-rec = fresh(); mw.RENEW_LOCK_WAIT_S = 0.3
+rec = fresh(); mr.RENEW_LOCK_WAIT_S = 0.3
 b0 = len(posted()); f0 = len([x for x in log() if x["m"] == "POST" and x["p"] == "/channels/F1/messages"])
 lk = open(sd / "wake.lock", "w"); fcntl.flock(lk, fcntl.LOCK_EX)
 r = mw.wake_forum_post("F1", "U1", fp["id"])
@@ -573,10 +574,10 @@ for label, v, expect_new in (("목록 안 방", {"rooms": ["proj/feat/a"]}, True
     check((mw.starts_new_session(rec, M(trig), dc=dc) == "") == expect_new, f"스위치 {label} → 새 세션={expect_new}")
 switch({"rooms": ["other/x"]})
 spawned = []
-mw.subprocess = types.SimpleNamespace(Popen=P, DEVNULL=subprocess.DEVNULL)
+mr.subprocess = types.SimpleNamespace(Popen=P, DEVNULL=subprocess.DEVNULL)
 os.environ["DISCORD_STATE_DIR"] = str(sd)
 check(ms.hook_prompt({"prompt": tag(trig)}) is None and not spawned and not (sd / RENEW).exists(), "꺼진 방은 훅이 안 막는다(import·표식 없이)")
-mw.subprocess = real_sub
+mr.subprocess = real_sub
 rec = fresh(); n0 = len(argvs()); mw._save_woke(sd, at=0)
 a2 = msg(now - 30, "잠든 사이 지시 2"); seed(*hist, a2)
 r = mw.wake(ch, "U1", a2["id"])
