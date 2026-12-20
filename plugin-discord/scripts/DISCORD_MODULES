@@ -15,6 +15,7 @@ marina_codex
 marina_gemini
 marina_engine
 marina_engine_claude
+marina_engine_claude_transcript
 marina_gemini_hook
 marina_mention
 marina_outgoing_guard

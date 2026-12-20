@@ -157,8 +157,8 @@ check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", 
 # 엔진 모듈의 공개 이름(밑줄 없는 최상위) = 계약(REQUIRED·TUI_REQUIRED) + 모듈별 허용 목록. 새 공개 이름이 필요하면 흐름을 공통 모듈로 두고 입출력만 내는지부터 본다.
 import ast
 _EXTRA = {
-    "marina_engine_claude": "adopt_live_session_id chat_argv claude_argv claude_json_path conversation_home ensure_trusted find_transcript inbound_messages inbound_pairs "
-                            "lobby_argv room_rules session_argv session_argv_simple sync_session_id transcript_path transcript_unanswered_mid unanswered write_settings",
+    "marina_engine_claude": "chat_argv claude_argv claude_json_path ensure_trusted lobby_argv room_rules session_argv session_argv_simple write_settings",
+    "marina_engine_claude_transcript": "adopt_live_session_id conversation_home find_transcript inbound_messages inbound_pairs sync_session_id transcript_path transcript_unanswered_mid unanswered",
     "marina_codex": "BUSY_STALE_S BUSY_TAIL CODEX_RULES DEFAULT_ACCOUNT DEFAULT_CATEGORY INBOUND_TAIL KIND LIVE_TIMEOUT_S LIVE_TTL_S PANE_BLOCKING PANE_BUSY_RE PANE_CONFIRM "
                     "PANE_INPUT_RE PANE_QUEUED PANE_TAIL RATE_TAIL RATE_TTL_S TURN_ERR_TAIL adopt_timing background_terminals codex_argv codex_cfg codex_env codex_home discover_sid "
                     "find_rollout hook_args hook_start inbound_ids inbound_pairs is_codex_payload is_room last_turn_error live_rate_limits mcp_args pane_busy rate_windows "
@@ -196,6 +196,7 @@ for rec, want in [(None, "claude"), ({}, "claude"), (dev_rec, "claude"), ({"kind
     check(me.engine_of(rec) is not None, f"engine_of({rec}) 가 None")
 check(me.engine_of(crec) is mc and me.engine_of(grec) is mg, "engine_of 코덱스·제미나이 모듈")
 ec = me.engine_of(dev_rec)
+import marina_engine_claude_transcript as mect
 check(ec.__name__ == "marina_engine_claude", f"engine_of 클로드: {ec.__name__}")
 check((ec.NAME, ec.PROGRAM) == ("claude", "claude"), "클로드 NAME·PROGRAM")
 check((mc.PROGRAM, mc.PROC_NAMES, mg.PROGRAM, mg.PROC_NAMES) == ("codex", ("codex",), "agy", ("agy",)), "코덱스·제미나이 PROGRAM·PROC_NAMES")
@@ -392,26 +393,26 @@ mc.after_start(dict(crec, sessionId=""), 5.0); mc.after_start(crec, 6.0); ec.aft
 dd.adopt_after_start = _aas
 check(_seen == [("feat/x", 5.0)], f"after_start: {_seen}")
 _adopted = []
-_ala = ec.adopt_live_session_id
-ec.adopt_live_session_id = lambda rec: _adopted.append(rec.get("task"))
+_ala = mect.adopt_live_session_id
+mect.adopt_live_session_id = lambda rec: _adopted.append(rec.get("task"))
 ec.adopt_live_session(dev_rec); mc.adopt_live_session(crec); mg.adopt_live_session(grec)
-ec.adopt_live_session_id = _ala
+mect.adopt_live_session_id = _ala
 check(_adopted == ["feat/x"], f"adopt_live_session 은 클로드만: {_adopted}")
-# 못 답한 지시 — 코덱스는 클로드용 판정(ec.unanswered)을 그대로 쓴다(코덱스 전용 판정 필요 여부는 미정), 제미나이는 unanswered_mid
-_ms_un, _mg_un = ec.unanswered, mg.unanswered_mid
-ec.unanswered = lambda tr: str(tr) == "yes"
+# 못 답한 지시 — 코덱스는 클로드용 판정(mect.unanswered)을 그대로 쓴다(코덱스 전용 판정 필요 여부는 미정), 제미나이는 unanswered_mid
+_ms_un, _mg_un = mect.unanswered, mg.unanswered_mid
+mect.unanswered = lambda tr: str(tr) == "yes"
 mg.unanswered_mid = lambda rec, tr: "7" if str(tr) == "yes" else ""
 check([ec.has_unanswered(dev_rec, Path(x)) for x in ("yes", "no")] == [True, False] and not ec.has_unanswered(dev_rec, None), "클로드 has_unanswered")
 check([mc.has_unanswered(crec, Path(x)) for x in ("yes", "no")] == [True, False] and not mc.has_unanswered(crec, None), "코덱스 has_unanswered 는 클로드 판정")
 check([mg.has_unanswered(grec, Path(x)) for x in ("yes", "no")] == [True, False] and not mg.has_unanswered(grec, None), "제미나이 has_unanswered 는 unanswered_mid")
 # 다시 띄운 뒤 이어받을 글 — 클로드는 sid 기록, 코덱스·제미나이는 rollout
-_ft, _ro, _mcu = ec.find_transcript, mc.rollout_of, mc.unanswered_mid
-ec.find_transcript = lambda sid: Path("yes") if sid == "abc" else None
+_ft, _ro, _mcu = mect.find_transcript, mc.rollout_of, mc.unanswered_mid
+mect.find_transcript = lambda sid: Path("yes") if sid == "abc" else None
 mc.rollout_of = lambda rec: Path("yes"); mc.unanswered_mid = lambda rec, tr: "9"
 check(ec.unanswered_on_resume(dict(dev_rec, sessionId="abc")) is True and ec.unanswered_on_resume(dict(dev_rec, sessionId="")) is False
       and ec.unanswered_on_resume(dict(dev_rec, sessionId="zzz")) is False, "클로드 unanswered_on_resume")
 check(mc.unanswered_on_resume(crec) is True, "코덱스 unanswered_on_resume")
-ec.find_transcript, mc.rollout_of, mc.unanswered_mid, ec.unanswered, mg.unanswered_mid = _ft, _ro, _mcu, _ms_un, _mg_un
+mect.find_transcript, mc.rollout_of, mc.unanswered_mid, mect.unanswered, mg.unanswered_mid = _ft, _ro, _mcu, _ms_un, _mg_un
 # 옛 헤드리스 기록 승격 — 제미나이만 하고, tmux·상태 폴더가 이미 있으면 아무것도 안 한다
 _before = dict(grec, tmux="t", stateDir=str(sd))
 check(mg.promote_headless(_before) is None and ec.promote_headless(dev_rec) is None and mc.promote_headless(crec) is None, "promote_headless")
