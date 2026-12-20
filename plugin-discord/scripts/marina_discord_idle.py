@@ -18,6 +18,7 @@ import marina_session as ms
 import marina_engine_claude
 import marina_board_agents
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_engine
 
 # 재내보내기(marina_discord_gitsync) — move_defs.py
@@ -171,7 +172,7 @@ def _verdict(rec: dict[str, Any], after: float, now: float, full: bool = True) -
         out.append("선택·계획 승인 창이 떠 있음")
     if out and not full:
         return out
-    blockers = mb.restart_blockers(rec)
+    blockers = marina_discord_restart.restart_blockers(rec)
     if blockers and _work_stale(rec, now, max(after, BACKGROUND_STALE)):
         blockers = [b for b in blockers if not _BACKGROUND.match(b)]
     if eng.HAS_CHANNEL_PLUGIN and _holding(rec, now, idle):
@@ -280,7 +281,7 @@ class Idler:
             self.keep_tick(now, cfg)          # 내리기와 별개 — 실패해도 내리기 판정은 계속
         except Exception as exc:
             mb._log(f"cache-keep 실패: {exc!r}")
-        if not after or not bot_up or mb.restart_status() or mw.seen_at() <= self.started:
+        if not after or not bot_up or marina_discord_restart.restart_status() or mw.seen_at() <= self.started:
             self._reset()                    # 깨울 수 있는지 모르면(봇 없음·글 이벤트 수신 미확인) 내리지 않는다
             return None
         recs = ms.load_sessions()
@@ -297,7 +298,7 @@ class Idler:
             if ref not in self.clear_since or prev is None or now - prev > 2.5 * IDLE_TICK_EVERY:
                 self.clear_since[ref] = now              # 처음이거나 표본이 끊겼다 — 이어진 시간으로 치지 않는다
             self.last_sample[ref] = now
-            if now - self.clear_since[ref] >= mb.RESTART_QUIET:
+            if now - self.clear_since[ref] >= marina_discord_restart.RESTART_QUIET:
                 ready.append((self.clear_since[ref], rec))
         for ref in [r for r in self.clear_since if r not in live_refs]:
             self.clear_since.pop(ref, None)
@@ -315,7 +316,7 @@ class Idler:
         사람이 마지막으로 말한 시각(last_activity)이 바뀌면 계획이 처음부터 다시 시작된다. 반환: [(방, 한 일)].
         기준 시각(compactedFor·lastKeep)은 여기서 안 적는다 — 입력 프로세스가 치는 데 성공한 뒤 keep_done 이 적는다."""
         k = keep_config(cfg)
-        if not k or mb.restart_status():
+        if not k or marina_discord_restart.restart_status():
             return []
         every, keep_max = k
         done: list[tuple[str, str]] = []
@@ -669,7 +670,7 @@ def piece_done(rec: dict[str, Any], now: float) -> bool:
     try:
         if progress_open(rec):
             return False
-        blockers = [b for b in mb.restart_blockers(rec) if b not in ("방금 메시지·작업 기록이 움직임",)]
+        blockers = [b for b in marina_discord_restart.restart_blockers(rec) if b not in ("방금 메시지·작업 기록이 움직임",)]
         if blockers and _work_stale(rec, now, BACKGROUND_STALE):
             blockers = [b for b in blockers if not _BACKGROUND.match(b)]
         return not blockers and not _selecting(str(rec.get("tmux") or ""))

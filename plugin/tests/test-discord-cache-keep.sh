@@ -15,6 +15,7 @@ import datetime, json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_engine_claude
 import marina_discord_idle as mi
 import marina_discord_wake as mw
@@ -37,8 +38,8 @@ H0 = T0 + 5
 typed = []
 mb._spawn_type = lambda tmux, text, channel, mid, button="": typed.append(text)
 blockers = [[]]
-mb.restart_blockers = lambda r: list(blockers[0])
-mb.restart_status = lambda: None
+marina_discord_restart.restart_blockers = lambda r: list(blockers[0])
+marina_discord_restart.restart_status = lambda: None
 mi._work_stale = lambda *a: False
 attached = [False]
 mi._attached = lambda name: attached[0]
@@ -220,9 +221,9 @@ check(ks(H0 + 55 * MIN) == [] and "want" not in json.loads((sd / "keep.json").re
 marina_engine_claude._pane_busy = real_busy
 check(ks(H0 + 56.5 * MIN) == [ms.COMPACT_KEEP_TEXT], f"쉬면 다시 대상: {typed}")
 # 안전 재시작 대기 중엔 건너뛴다
-fresh(); mb.restart_status = lambda: {"pid": 1, "remaining": ["x"]}
+fresh(); marina_discord_restart.restart_status = lambda: {"pid": 1, "remaining": ["x"]}
 check(ks(H0 + 55 * MIN) == [], "재시작 대기 중이면 건너뛴다")
-mb.restart_status = lambda: None
+marina_discord_restart.restart_status = lambda: None
 # 입력 직전 확인: 정한 뒤 사람이 말했거나 터미널로 보면 치지 않는다
 fresh(); ks(H0 + 55 * MIN, success=False)
 rec_now = ms.find_session("proj/feat/a")

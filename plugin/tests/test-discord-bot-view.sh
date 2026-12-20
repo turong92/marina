@@ -15,6 +15,7 @@ import json, os, re, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_board
 import marina_board_agents
 import marina_discord_usage as mu
@@ -95,7 +96,7 @@ check(len(heads) == 2 and len(set(heads)) == 2 and "#anon" in heads[0] and "#ano
 pane(HEAD + f"  ◯ anon  Awaiting other-module test results{pad}\\n  ◯ helper-9  Exporting time helpers{pad}\\n")
 lt = marina_board_agents.live_tasks(rec)
 check(len(lt) == 4, f"live_tasks 개수 불변(기록 2 + 화면 2): {[(t['id'], t['desc']) for t in lt]}")
-rb = mb.restart_blockers(rec) if hasattr(mb, "restart_blockers") else None
+rb = marina_discord_restart.restart_blockers(rec) if hasattr(mb, "restart_blockers") else None
 check(rb is None or any("백그라운드 4" in x for x in rb), f"막는 판정 불변: {rb}")
 # (실사용) 이름 없는 에이전트 — 화면 줄의 이름이 역할(developer·code-reviewer). 기록 항목에 합친다
 for f in sub.glob("agent-*"): f.unlink()

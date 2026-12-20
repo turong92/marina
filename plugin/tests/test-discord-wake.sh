@@ -13,6 +13,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_discord_wake as mw
 fails = []
 def check(c, m):
@@ -501,7 +502,7 @@ mw._spawn_settle = lambda channel, started: (settles.append(channel), settle_at.
 real_start = ms.cmd_start
 a = msg(now - 60, "이거 해줘"); seed(a)
 old = now - 3600; os.utime(tr, (old, old))
-mb.restart_blockers = lambda r: []
+marina_discord_restart.restart_blockers = lambda r: []
 # 1) stop 과 start 사이에 글이 오면 깨우기는 busy 로 물러난다 — 재시작이 정상으로 끝나고, 그 글은 재시작 뒤 한 번 더 본다
 seen = []
 def start_mid(ref="", all_=False, first=""):
@@ -509,47 +510,47 @@ def start_mid(ref="", all_=False, first=""):
     seen.append(ms.tmux_alive(rec["tmux"]))
     return real_start(ref, all_, first)
 ms.cmd_start = start_mid
-done, failed = mb.force_restart(["proj/feat/a"])
+done, failed = marina_discord_restart.force_restart(["proj/feat/a"])
 check(seen == ["busy", False], f"재시작 중인 방은 깨우기가 안 띄운다: {seen}")
 check(done == ["proj/feat/a"] and failed == [] and ms.tmux_alive(rec["tmux"]), f"재시작은 정상 성공: {done} {failed}")
 check(settles == [ch] and not (sd / "wake-busy-at").exists(), f"밀려난 글은 재시작 뒤 한 번 더 확인: {settles}")
 # 글이 안 왔으면 확인을 걸지 않는다
 settles.clear(); ms.cmd_start = real_start
-done, failed = mb.force_restart(["proj/feat/a"])
+done, failed = marina_discord_restart.force_restart(["proj/feat/a"])
 check(done == ["proj/feat/a"] and settles == [ch], f"재시작한 방은 글이 안 왔어도 항상 확인을 건다(깨우기가 busy 표식을 못 남기는 경합도 덮는다): {settles}")
 # safe_restart 도 같다(살아 있는 방·꺼진 방 둘 다)
 seen.clear(); settles.clear(); ms.cmd_start = start_mid
-done, failed = mb.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
+done, failed = marina_discord_restart.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
 check(seen == ["busy", False] and done == ["proj/feat/a"] and not failed and settles == [ch], f"safe_restart: {seen} {done} {failed} {settles}")
 ms.tmux_stop(rec["tmux"]); seen.clear(); settles.clear()
-done, failed = mb.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
+done, failed = marina_discord_restart.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
 check(seen == ["busy", False] and done == ["proj/feat/a"] and not failed, f"꺼져 있던 방의 safe_restart: {seen} {done} {failed}")
 # 2) 잠금을 기다리는 사이 깨우기가 먼저 띄웠다 → cmd_start 는 '이미 떠 있음'(빈 결과) — 실패가 아니다
 def already(ref="", all_=False, first=""):
     real_start(ref, all_, first)                      # 먼저 띄운 쪽
     return real_start(ref, all_, first)               # 재시작의 cmd_start: ([], [])
 ms.cmd_start = already
-done, failed = mb.force_restart(["proj/feat/a"])
+done, failed = marina_discord_restart.force_restart(["proj/feat/a"])
 check(done == ["proj/feat/a"] and failed == [], f"force_restart: 이미 떠 있음은 실패가 아니다: {done} {failed}")
-done, failed = mb.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
+done, failed = marina_discord_restart.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
 check(done == ["proj/feat/a"] and failed == [], f"safe_restart: 이미 떠 있음은 실패가 아니다: {done} {failed}")
 ms.tmux_stop(rec["tmux"])
-done, failed = mb.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
+done, failed = marina_discord_restart.safe_restart(["proj/feat/a"], wait=5, poll=0.1, quiet=0)
 check(done == ["proj/feat/a"] and failed == [], f"꺼져 있던 방을 먼저 띄운 경우: {done} {failed}")
 # 죽이기가 실패해 옛 세션이 그대로면 '이미 떠 있음' 이 아니다 — started 가 있거나 새로 뜬 세션이어야 성공
 ms.cmd_start = real_start
 ms.tmux_stop(rec["tmux"]); real_start("proj/feat/a"); time.sleep(2.2)
 real_stop = ms.tmux_stop
 ms.tmux_stop = lambda name: None
-done, failed = mb.force_restart(["proj/feat/a"])
+done, failed = marina_discord_restart.force_restart(["proj/feat/a"])
 check(done == [] and len(failed) == 1, f"kill 이 안 먹어 옛 세션이 그대로면 실패: {done} {failed}")
-done, failed = mb.safe_restart(["proj/feat/a"], wait=1, poll=0.1, quiet=0)
+done, failed = marina_discord_restart.safe_restart(["proj/feat/a"], wait=1, poll=0.1, quiet=0)
 check(done == [] and failed == ["proj/feat/a"], f"safe_restart 도 같다: {done} {failed}")
 ms.tmux_stop = real_stop
 # 진짜 못 켠 건 여전히 실패
 ms.cmd_start = lambda ref="", all_=False, first="": ([], ["proj/feat/a: 워크트리가 없어 건너뜀"])
 ms.tmux_stop(rec["tmux"])
-done, failed = mb.force_restart(["proj/feat/a"])
+done, failed = marina_discord_restart.force_restart(["proj/feat/a"])
 check(done == [] and len(failed) == 1 and "워크트리" in failed[0], f"못 켠 것은 실패로: {done} {failed}")
 ms.cmd_start = real_start
 # 3) 방 잠금: 깨우는 중이면 잠깐 기다렸다 진행, 끝내 못 잡아도 멈추지 않는다
@@ -559,13 +560,13 @@ def hold(sec):
     f = open(sd / "wake.lock", "w"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(sec); f.close()
 ms.ROOM_LOCK_WAIT = 5.0
 th = threading.Thread(target=hold, args=(0.8,)); th.start(); time.sleep(0.2)
-t0 = time.time(); done, failed = mb.force_restart(["proj/feat/a"]); took = time.time() - t0
+t0 = time.time(); done, failed = marina_discord_restart.force_restart(["proj/feat/a"]); took = time.time() - t0
 th.join()
 check(done == ["proj/feat/a"] and took >= 0.5, f"깨우는 중이면 끝나길 기다린다: {took:.2f}초")
 check(settle_at and settle_at[-1] >= t0 + 0.5, f"확인 기준은 잠금을 기다린 시각이 아니라 실제 기동 시각: {settle_at[-1] - t0:.2f}")
 ms.tmux_stop(rec["tmux"]); ms.ROOM_LOCK_WAIT = 0.3
 th = threading.Thread(target=hold, args=(2.0,)); th.start(); time.sleep(0.2)
-t0 = time.time(); done, failed = mb.force_restart(["proj/feat/a"]); took = time.time() - t0
+t0 = time.time(); done, failed = marina_discord_restart.force_restart(["proj/feat/a"]); took = time.time() - t0
 th.join()
 check(done == ["proj/feat/a"] and took < 1.5, f"끝내 못 잡으면 기다림을 접고 진행: {took:.2f}초")
 finish()

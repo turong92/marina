@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_board
 import marina_discord_idle as mi
 import marina_discord_wake as mw
@@ -83,9 +84,9 @@ check(row["ctx"] == want, f"ctx = rollout 계산값: {row['ctx']} != {want}")
 append(ro, ev("task_complete", turn_id="t1"))
 row = next(r for r in marina_board.snapshot()["sessions"] if r["channelId"] == str(ch))
 check(row["busy"] is False, f"complete 뒤엔 쉼: {row}")
-check(mb._turn_in_progress(rec, ro) is False, "_turn_in_progress: complete 뒤엔 아님")
+check(marina_discord_restart._turn_in_progress(rec, ro) is False, "_turn_in_progress: complete 뒤엔 아님")
 append(ro, ev("task_started", turn_id="t2"))
-check(mb._turn_in_progress(rec, ro) is True, "_turn_in_progress: started 뒤엔 진행 중")
+check(marina_discord_restart._turn_in_progress(rec, ro) is True, "_turn_in_progress: started 뒤엔 진행 중")
 append(ro, ev("turn_aborted", turn_id="t2", reason="interrupted"))
 
 # 2) 정지 — 일하는 화면(Working … esc to interrupt)이면 Esc 가 가고 ⏹️ 가 달린다
@@ -136,7 +137,7 @@ born = mb._session_born(tmux)
 append(ro, json.dumps({"timestamp": iso(born - 100), "type": "event_msg", "payload": {"type": "task_started", "turn_id": "old"}}))
 check(mc.turn_busy(ro) is True, "(전제) 뜬 시각을 안 주면 열린 턴은 바쁨")
 check(mb._room_busy(rec_of("st")) == (True, False), f"뜨기 전 시작한 턴은 바쁨 아님: {mb._room_busy(rec_of('st'))}")
-check(not any("진행" in x or "작업 중" in x for x in mb.restart_blockers(rec_of("st"))), f"안전 재시작을 막지 않는다: {mb.restart_blockers(rec_of('st'))}")
+check(not any("진행" in x or "작업 중" in x for x in marina_discord_restart.restart_blockers(rec_of("st"))), f"안전 재시작을 막지 않는다: {marina_discord_restart.restart_blockers(rec_of('st'))}")
 append(ro, ev("task_started", turn_id="new"))
 check(mb._room_busy(rec_of("st"))[1] is True, "뜬 뒤 시작한 열린 턴은 바쁨")
 append(ro, ev("task_complete", turn_id="new"))

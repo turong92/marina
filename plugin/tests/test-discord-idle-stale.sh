@@ -10,6 +10,7 @@ import os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_engine_claude
 import marina_board_agents
 import marina_discord_idle as mi
@@ -33,8 +34,8 @@ mb._input_empty = lambda n: True
 mi._selecting = lambda n: False
 BG = ["백그라운드 1", "백그라운드 셸 1", "팀 에이전트 일하는 중", "에이전트 2개 일하는 중"]
 blk = list(BG)
-real_rb = mb.restart_blockers
-mb.restart_blockers = lambda r: list(blk)
+real_rb = marina_discord_restart.restart_blockers
+marina_discord_restart.restart_blockers = lambda r: list(blk)
 
 age(tr, 9 * 3600); age(agent, 8 * 3600)
 check(mi._verdict(rec, 2 * 3600, now) == [], f"모든 기록이 2시간 넘게 멈췄으면 백그라운드는 안 막는다: {mi._verdict(rec, 2 * 3600, now)}")
@@ -56,15 +57,15 @@ check(mi._verdict(rec, 2 * 3600, now) == [], "셸 출력도 멈췄으면 안 막
 mi.last_activity = lambda r: now - 10 * 3600
 check(mi._verdict(rec, 6 * 3600, now) == BG, "기준이 더 길면 그 기준으로")
 # 문구가 바뀌어 정규식이 빗나가지 않게 — 진짜 restart_blockers 의 셸 문구로(리뷰 S4)
-mb.restart_blockers = real_rb
+marina_discord_restart.restart_blockers = real_rb
 marina_engine_claude._pane_shells = lambda name: 1
 mb._room_busy = lambda r: (True, False)
-mb._turn_in_progress = lambda *a: False
+marina_discord_restart._turn_in_progress = lambda *a: False
 marina_board_agents.live_tasks = lambda r: []
 marina_board_agents._agents_running = lambda *a: []
-mb._pending_wakeup = lambda *a: 0
-mb._pending_crons = lambda *a: False
-mb._live_monitors = lambda *a: False
+marina_discord_restart._pending_wakeup = lambda *a: 0
+marina_discord_restart._pending_crons = lambda *a: False
+marina_discord_restart._live_monitors = lambda *a: False
 mb._session_born = lambda n: 0.0
 marina_engine_claude._pane_permission = lambda n: False
 ms._tmux = lambda *a: type("R", (), {"stdout": "", "returncode": 0})()

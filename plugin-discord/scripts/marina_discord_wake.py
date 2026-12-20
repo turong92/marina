@@ -15,6 +15,7 @@ from typing import Any
 import marina_session as ms
 import marina_board_agents
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_engine
 
 # 재내보내기(marina_discord_renew) — move_defs.py
@@ -280,7 +281,7 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
         return "failed:상태 폴더가 없어"
     with ms.room_lock(sd) as got:
         if not got:
-            try:                             # 재시작(stop→start) 중이었다면 끝난 뒤 이 글을 한 번 더 본다(marina_discord_bot._settle_after_restart)
+            try:                             # 재시작(stop→start) 중이었다면 끝난 뒤 이 글을 한 번 더 본다(marina_discord_restart._settle_after_restart)
                 (sd / "wake-busy-at").write_text(f"{time.time()}\n")
             except OSError:
                 pass

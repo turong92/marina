@@ -17,6 +17,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_board
 import marina_discord_usage as mu
 out = Path(sys.argv[1])
@@ -141,8 +142,8 @@ mb.owner_ids = lambda cfg: ["U1"]
 def posts(since):
     return [(x["b"] or {}).get("content", "") for x in fdlog()[since:] if x["m"] == "POST" and "/messages" in x.get("p", x.get("path", "/messages"))]
 forced, state = [], {"busy": False, "limit": False, "blockers": [], "fail": False}
-mb.force_restart = lambda refs, log=None: (forced.append(list(refs)) or ([], ["✗ 방 잠금 — 지금 꺼져 있다"])) if state["fail"] else (forced.append(list(refs)) or (list(refs), []))
-mb.restart_blockers = lambda r: list(state["blockers"])
+marina_discord_restart.force_restart = lambda refs, log=None: (forced.append(list(refs)) or ([], ["✗ 방 잠금 — 지금 꺼져 있다"])) if state["fail"] else (forced.append(list(refs)) or (list(refs), []))
+marina_discord_restart.restart_blockers = lambda r: list(state["blockers"])
 mb._pane_limit = lambda name: state["limit"]
 def run(**kw):
     n = len(fdlog()); t0 = time.time()
@@ -187,7 +188,7 @@ import subprocess as _sp
 spawned = []
 mb._spawn_account_restart = lambda ref: spawned.append(ref)
 ms.set_account(sd, "a")
-mb.restart_status = lambda *a, **k: None
+marina_discord_restart.restart_status = lambda *a, **k: None
 ms.running_account = lambda d: "b"
 r = mb.slash(ch, "U1", "account", "a", "")
 check(spawned == ["proj/feat/a"] and "3분" in r and "쉬면" not in r, f"슬래시 응답: {r}")

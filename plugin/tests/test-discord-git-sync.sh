@@ -15,6 +15,7 @@ import json, os, shutil, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_discord_idle as mi
 import marina_discord_gitsync as mg
 fails = []
@@ -210,7 +211,7 @@ T0 = time.time() + 100; H0 = T0 + 5; MIN = 60.0
 (sd / "turn-at").write_text(str(T0)); (sd / "stopped-at").write_text(str(H0))
 mb._spawn_type = lambda *a, **k: None
 blockers = [[]]
-mb.restart_blockers = lambda r: list(blockers[0]); mb.restart_status = lambda: None
+marina_discord_restart.restart_blockers = lambda r: list(blockers[0]); marina_discord_restart.restart_status = lambda: None
 mi._work_stale = lambda *a: False; mi._attached = lambda n: False
 calls = []
 real_sync = mi.sync_to_origin

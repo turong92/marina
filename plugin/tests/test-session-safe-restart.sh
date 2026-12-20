@@ -14,6 +14,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_board_agents
 fails = []
 def check(cond, msg):
@@ -37,24 +38,24 @@ marina_board_agents.live_tasks = lambda r: []
 
 # ── 막는 이유 ──
 (sd / "stopped-at").write_text(str(time.time() - 100))
-check(mb.restart_blockers(rec) == [], f"쉬는 세션은 막는 것 없음: {mb.restart_blockers(rec)}")
+check(marina_discord_restart.restart_blockers(rec) == [], f"쉬는 세션은 막는 것 없음: {marina_discord_restart.restart_blockers(rec)}")
 ms.hook_prompt({"hook_event_name": "UserPromptSubmit", "prompt": tag("2"), "transcript_path": str(tr)})
-check("작업 중" in " ".join(mb.restart_blockers(rec)), "받은 순간부터 턴 끝까지는 작업 중(화면이 쉬어 보여도)")
+check("작업 중" in " ".join(marina_discord_restart.restart_blockers(rec)), "받은 순간부터 턴 끝까지는 작업 중(화면이 쉬어 보여도)")
 (sd / "turn-at").write_text(str(time.time() - 700))
-check("작업 중" not in " ".join(mb.restart_blockers(rec)), "(리뷰 I1) Esc 등으로 턴 끝 기록이 안 남아도 10분 지나고 화면이 쉬면 안 막는다")
+check("작업 중" not in " ".join(marina_discord_restart.restart_blockers(rec)), "(리뷰 I1) Esc 등으로 턴 끝 기록이 안 남아도 10분 지나고 화면이 쉬면 안 막는다")
 ms.hook_prompt({"hook_event_name": "UserPromptSubmit", "prompt": tag("2"), "transcript_path": str(tr)})
 (sd / "stopped-at").write_text(str(time.time() + 1))
 marina_board_agents.live_tasks = lambda r: [{"id": "b1", "kind": "shell", "desc": "x"}]
-check("백그라운드" in " ".join(mb.restart_blockers(rec)), "백그라운드 셸")
+check("백그라운드" in " ".join(marina_discord_restart.restart_blockers(rec)), "백그라운드 셸")
 marina_board_agents.live_tasks = lambda r: []
 (sd / "question.json").write_text("{}")
-check("질문" in " ".join(mb.restart_blockers(rec)), "질문 버튼 대기"); (sd / "question.json").unlink()
+check("질문" in " ".join(marina_discord_restart.restart_blockers(rec)), "질문 버튼 대기"); (sd / "question.json").unlink()
 (sd / "perm-aaaaaaaaaaaa.json").write_text("{}")
-check("권한" in " ".join(mb.restart_blockers(rec)), "권한 버튼 대기"); (sd / "perm-aaaaaaaaaaaa.json").unlink()
+check("권한" in " ".join(marina_discord_restart.restart_blockers(rec)), "권한 버튼 대기"); (sd / "perm-aaaaaaaaaaaa.json").unlink()
 os.utime(tr, None)
-check("방금" in " ".join(mb.restart_blockers(rec)), "기록이 막 움직임(방금 받은 메시지)")
+check("방금" in " ".join(marina_discord_restart.restart_blockers(rec)), "기록이 막 움직임(방금 받은 메시지)")
 os.utime(tr, (old, old))
-check(mb.restart_blockers(rec) == [], "다 풀리면 재시작 가능")
+check(marina_discord_restart.restart_blockers(rec) == [], "다 풀리면 재시작 가능")
 
 # ── (2026-10-07 사고) 기록 기준으로 에이전트·예약을 본다 ──
 import datetime
@@ -65,7 +66,7 @@ def agent(name, last, age):
     f.with_suffix(".meta.json").write_text(json.dumps({"name": name, "agentType": name, "customAgentType": "developer", "taskKind": "in_process_teammate"}))
     t = time.time() - age; os.utime(f, (t, t)); return f
 _born = mb._session_born; mb._session_born = lambda n: time.time() - 7200    # 세션이 두 시간 전에 떴다고 — 방금 뜬 테스트 세션은 오래된 에이전트 파일을 '재시작 전 것'으로 거른다
-def blockers(): return " ".join(mb.restart_blockers(rec))
+def blockers(): return " ".join(marina_discord_restart.restart_blockers(rec))
 check(ms.tmux_alive(rec["tmux"]), "(전제) 테스트 세션이 떠 있다")
 doing = {"type": "assistant", "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}}
 fin = {"type": "assistant", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "끝"}]}}
@@ -147,13 +148,13 @@ subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf '✻ Worked\\n────\\n❯ \\n────\\n  ⏵⏵ bypass · ← for agents\\n  ⏺ main\\n  ◯ general-purpose  카드 효과 만드는 중\\n'; exec cat"], check=True)
 time.sleep(0.5)
-check("에이전트" in " ".join(mb.restart_blockers(rec)), f"팀 에이전트가 일하면 안 건드린다: {mb.restart_blockers(rec)}")
+check("에이전트" in " ".join(marina_discord_restart.restart_blockers(rec)), f"팀 에이전트가 일하면 안 건드린다: {marina_discord_restart.restart_blockers(rec)}")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 # 터미널 권한 창(perm-*.json 없이 화면에만) — 서브에이전트 것
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf 'Bash command\\n Do you want to proceed?\\n ❯ 1. Yes\\n   2. No\\n'; exec cat"], check=True)
 time.sleep(0.5)
-check("권한 창" in " ".join(mb.restart_blockers(rec)), f"화면의 권한 창도 막는다: {mb.restart_blockers(rec)}")
+check("권한 창" in " ".join(marina_discord_restart.restart_blockers(rec)), f"화면의 권한 창도 막는다: {marina_discord_restart.restart_blockers(rec)}")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 ms.cmd_start("proj/feat/a")
 
@@ -161,75 +162,75 @@ ms.cmd_start("proj/feat/a")
 (sd / "stopped-at").write_text(str(time.time() - 50))
 ms.hook_prompt({"hook_event_name": "UserPromptSubmit", "prompt": tag("3"), "transcript_path": str(tr)})
 before = subprocess.run(ms._tmux_base() + ["display-message", "-p", "-t", rec["tmux"], "#{session_created}"], capture_output=True, text=True).stdout
-done, waiting = mb.safe_restart(["proj/feat/a"], wait=0.5, poll=0.1)
+done, waiting = marina_discord_restart.safe_restart(["proj/feat/a"], wait=0.5, poll=0.1)
 check(waiting == ["proj/feat/a"] and not done, f"작업 중이면 안 한다: {done} {waiting}")
 (sd / "stopped-at").write_text(str(time.time() + 1))
 time.sleep(1.1)
-done, waiting = mb.safe_restart(["proj/feat/a"], wait=3, poll=0.1, quiet=0.2)
+done, waiting = marina_discord_restart.safe_restart(["proj/feat/a"], wait=3, poll=0.1, quiet=0.2)
 after = subprocess.run(ms._tmux_base() + ["display-message", "-p", "-t", rec["tmux"], "#{session_created}"], capture_output=True, text=True).stdout
 check(done == ["proj/feat/a"] and not waiting and after != before and ms.tmux_alive(rec["tmux"]), f"풀리면 재시작: {done} {waiting} {before} {after}")
 
 # ── 재시작 시점: 막는 이유가 없는 상태가 quiet 초 이어져야, 직전에 한 번 더 확인 ──
 import inspect
-check(inspect.signature(mb.safe_restart).parameters["wait"].default == 1800.0, "기본 대기 30분")
-_o = (ms.find_session, ms.tmux_alive, ms.tmux_stop, ms.cmd_start, mb.restart_blockers)
+check(inspect.signature(marina_discord_restart.safe_restart).parameters["wait"].default == 1800.0, "기본 대기 30분")
+_o = (ms.find_session, ms.tmux_alive, ms.tmux_stop, ms.cmd_start, marina_discord_restart.restart_blockers)
 stops = []
 ms.find_session = lambda ref: {"tmux": "x"}; ms.tmux_alive = lambda n: True
 ms.tmux_stop = lambda n: stops.append(time.time()); ms.cmd_start = lambda ref: ([ref], None)
-mb.restart_blockers = lambda r: []
-t0 = time.time(); done, waiting = mb.safe_restart(["r"], wait=5, poll=0.05, quiet=0.5)
+marina_discord_restart.restart_blockers = lambda r: []
+t0 = time.time(); done, waiting = marina_discord_restart.safe_restart(["r"], wait=5, poll=0.05, quiet=0.5)
 check(done == ["r"] and stops and stops[0] - t0 >= 0.5, f"깨끗한 폴링 한 번으로는 안 죽인다(quiet 이상 이어져야): {stops and stops[0] - t0}")
 stops.clear(); times = []
 def blocked_on_4th(r):
     times.append(time.time()); return ["작업 중"] if len(times) == 4 else []
-mb.restart_blockers = blocked_on_4th
-done, waiting = mb.safe_restart(["r"], wait=5, poll=0.05, quiet=0.5)
+marina_discord_restart.restart_blockers = blocked_on_4th
+done, waiting = marina_discord_restart.safe_restart(["r"], wait=5, poll=0.05, quiet=0.5)
 check(done == ["r"] and stops and stops[0] - times[3] >= 0.5, f"4번째 폴링에서 막히면 그때부터 다시 센다: {stops and stops[0] - times[3]}")
 stops.clear(); calls = []
 def alt(r):
     calls.append(1); return [] if len(calls) % 2 else ["작업 중"]
-mb.restart_blockers = alt
-done, waiting = mb.safe_restart(["r"], wait=0.4, poll=0.05, quiet=0)
+marina_discord_restart.restart_blockers = alt
+done, waiting = marina_discord_restart.safe_restart(["r"], wait=0.4, poll=0.05, quiet=0)
 check(not stops and not done and waiting == ["r"], f"tmux_stop 직전에 다시 확인해 막히면 안 죽인다: {stops} {done} {waiting}")
 # B: 꺼진 세션은 tmux_stop 없이 cmd_start 만(막는 이유·quiet 검사도 건너뜀)
 stops.clear(); started = []
 ms.tmux_alive = lambda n: False
 ms.cmd_start = lambda ref: (started.append(ref) or [ref], None)
-mb.restart_blockers = lambda r: ["작업 중"]
-done, waiting = mb.safe_restart(["r"], wait=1, poll=0.05, quiet=30)
+marina_discord_restart.restart_blockers = lambda r: ["작업 중"]
+done, waiting = marina_discord_restart.safe_restart(["r"], wait=1, poll=0.05, quiet=30)
 check(done == ["r"] and started == ["r"] and not stops, f"꺼진 세션은 tmux_stop 안 하고 시작만: {done} {started} {stops}")
 ms.tmux_alive = lambda n: True; ms.cmd_start = lambda ref: ([ref], None)
 # F: 포기할 때 세션별 마지막 막은 이유
 why = {}
-mb.restart_blockers = lambda r: ["작업 중", "예약 기다림"]
-done, waiting = mb.safe_restart(["r"], wait=0.2, poll=0.05, reasons=why)
+marina_discord_restart.restart_blockers = lambda r: ["작업 중", "예약 기다림"]
+done, waiting = marina_discord_restart.safe_restart(["r"], wait=0.2, poll=0.05, reasons=why)
 check(waiting == ["r"] and "예약 기다림" in why.get("r", ""), f"못 한 세션의 마지막 이유를 돌려준다: {why}")
 # D: 대기자는 한 번에 하나 — 잠금·현황·취소
-mb.restart_blockers = lambda r: []
-held = mb._acquire_restart_lock(["r"])
+marina_discord_restart.restart_blockers = lambda r: []
+held = marina_discord_restart._acquire_restart_lock(["r"])
 try:
     try:
-        mb.safe_restart(["r"], wait=0.2, poll=0.05, quiet=0)
+        marina_discord_restart.safe_restart(["r"], wait=0.2, poll=0.05, quiet=0)
         check(False, "이미 도는 대기가 있으면 새로 건 쪽은 실패해야 한다")
     except ms.SessionError as e:
         check("이미 재시작 대기가 돌고 있다(pid %d)" % os.getpid() in str(e), f"안내 문구: {e}")
-    st = mb.restart_status()
+    st = marina_discord_restart.restart_status()
     check(st and st["pid"] == os.getpid() and st["remaining"] == ["r"] and st.get("startedAt"), f"현황에 pid·시작·남은 세션: {st}")
 finally:
-    mb._release_restart_lock(held)
-check(mb.restart_status() is None, "잠금이 풀리면 현황 없음")
-done, waiting = mb.safe_restart(["r"], wait=1, poll=0.05, quiet=0)
+    marina_discord_restart._release_restart_lock(held)
+check(marina_discord_restart.restart_status() is None, "잠금이 풀리면 현황 없음")
+done, waiting = marina_discord_restart.safe_restart(["r"], wait=1, poll=0.05, quiet=0)
 check(done == ["r"], f"잠금이 풀리면 다시 돈다: {done}")
-check(mb.restart_cancel() is None, "돌고 있는 게 없으면 취소할 것 없음")
-child = subprocess.Popen([sys.executable, "-c", "import sys,time,marina_discord_bot as mb; l=mb._acquire_restart_lock(['x']); print('up',flush=True); time.sleep(60)"],
+check(marina_discord_restart.restart_cancel() is None, "돌고 있는 게 없으면 취소할 것 없음")
+child = subprocess.Popen([sys.executable, "-c", "import sys,time,marina_discord_bot as mb,marina_discord_restart; l=marina_discord_restart._acquire_restart_lock(['x']); print('up',flush=True); time.sleep(60)"],
                          stdout=subprocess.PIPE, text=True)
 child.stdout.readline()
-check(mb.restart_status()["pid"] == child.pid, "다른 프로세스가 쥔 잠금도 보인다")
-check(mb.restart_cancel() == child.pid, "취소는 그 pid 를 끝낸다")
+check(marina_discord_restart.restart_status()["pid"] == child.pid, "다른 프로세스가 쥔 잠금도 보인다")
+check(marina_discord_restart.restart_cancel() == child.pid, "취소는 그 pid 를 끝낸다")
 try: child.wait(5)
 except Exception: child.kill()
-check(child.returncode is not None and mb.restart_status() is None, f"끝난 뒤 잠금 풀림: {child.returncode}")
-(ms.find_session, ms.tmux_alive, ms.tmux_stop, ms.cmd_start, mb.restart_blockers) = _o
+check(child.returncode is not None and marina_discord_restart.restart_status() is None, f"끝난 뒤 잠금 풀림: {child.returncode}")
+(ms.find_session, ms.tmux_alive, ms.tmux_stop, ms.cmd_start, marina_discord_restart.restart_blockers) = _o
 
 # ── 못 답한 메시지 이어받기 ──
 check(ms.unanswered(tr) is False, "답한 뒤면 이어받을 것 없음")
@@ -265,7 +266,7 @@ def cli(*args, inside=False):
     return subprocess.run(["bash", os.environ["MARINA_SH"], "session", *args], capture_output=True, text=True, timeout=60, env=env)
 ms.cmd_start("proj/feat/a")
 (sd / "question.json").write_text("{}")
-check(mb.restart_blockers(rec) != [], "(전제) 질문 대기로 막힌 세션")
+check(marina_discord_restart.restart_blockers(rec) != [], "(전제) 질문 대기로 막힌 세션")
 b4 = created(); time.sleep(1.1)
 r = cli("restart", "proj/feat/a", "--force")
 check(r.returncode == 0, f"--force 는 막힌 세션도 재시작: rc={r.returncode} {r.stderr}")
@@ -282,13 +283,13 @@ check(r.returncode != 0 and "--force" in r.stderr, f"--all --force 는 거절: r
 r = cli("restart", "--force")
 check(r.returncode != 0, f"ref 없는 --force 도 거절: rc={r.returncode}")
 b4 = created()
-held = mb._acquire_restart_lock(["other"])
+held = marina_discord_restart._acquire_restart_lock(["other"])
 try:
     r = cli("restart", "proj/feat/a", "--force")
     check(r.returncode != 0 and "이미 재시작 대기가 돌고 있다" in (r.stderr + r.stdout), f"잠금이 잡혀 있으면 거절: rc={r.returncode} {r.stderr!r}")
     check(created() == b4, "거절되면 세션을 안 건드린다")
 finally:
-    mb._release_restart_lock(held)
+    marina_discord_restart._release_restart_lock(held)
 
 # ── 리뷰 반영 ──
 # 1) 별칭+정식 이름으로 같은 세션을 두 번 줘도 자기 세션은 빠진다(--force·안전 경로 모두)
@@ -298,12 +299,12 @@ check(r.returncode != 0 and created() == b4 and "자기 세션" in r.stderr, f"�
 r = cli("restart", "feat/a", "proj/feat/a", "--wait", "1", inside=True)
 check(r.returncode != 0 and created() == b4 and "자기 세션" in r.stderr, f"중복 ref 로 자기 세션이 뚫렸다(안전): rc={r.returncode} {r.stderr!r}")
 # 3) 대기자 거절 안내에 취소 방법
-held = mb._acquire_restart_lock(["other"])
+held = marina_discord_restart._acquire_restart_lock(["other"])
 try:
     r = cli("restart", "proj/feat/a", "--force")
     check("marina session restart --cancel" in (r.stderr + r.stdout), f"거절 메시지에 --cancel 안내: {r.stderr!r}")
 finally:
-    mb._release_restart_lock(held)
+    marina_discord_restart._release_restart_lock(held)
 # 4) 강제 stop 뒤 남은 질문·권한 기록 정리
 (sd / "question.json").write_text(json.dumps({"questions": [{"header": "h", "question": "q", "options": [{"label": "a"}]}], "answers": [None], "msg": "123"}))
 (sd / "perm-aaaaaaaaaaaa.json").write_text(json.dumps({"token": "aaaaaaaaaaaa", "msg": ""}))
@@ -329,7 +330,7 @@ def _cs(ref):
     if ref == "bad": raise RuntimeError("boom")
     return ([ref], [])
 ms.cmd_start = _cs
-done, failed = mb.force_restart(["bad", "good"], log=lambda *_: None)
+done, failed = marina_discord_restart.force_restart(["bad", "good"], log=lambda *_: None)
 check(done == ["good"] and len(failed) == 1 and "bad" in failed[0] and "boom" in failed[0] and "marina session start bad" in failed[0], f"예외는 ref 단위로 잡는다: {done} {failed}")
 (ms.find_session, ms.tmux_alive, ms.tmux_stop, ms.cmd_start) = _o2
 if fails:

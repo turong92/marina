@@ -14,6 +14,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_discord_panes
 import marina_discord_roles
 import marina_engine_claude
@@ -103,10 +104,10 @@ moved.rename(tra)
 mb._input_empty = lambda name: (_ for _ in ()).throw(RuntimeError("tmux 가 이상하다"))
 check(any("판정 실패" in w for w in mi.verdict(a, A, later)), "판정 중 예외면 막는다(모르면 안 내린다)")
 mb._input_empty = lambda name: empty[0]
-real_rb = mb._restart_blockers
-mb._restart_blockers = lambda rec: (_ for _ in ()).throw(OSError("기록을 못 읽음"))
+real_rb = marina_discord_restart._restart_blockers
+marina_discord_restart._restart_blockers = lambda rec: (_ for _ in ()).throw(OSError("기록을 못 읽음"))
 check(any("판정 실패" in w for w in mi.verdict(a, A, later)), "restart_blockers 가 예외여도 막는다")
-mb._restart_blockers = real_rb
+marina_discord_restart._restart_blockers = real_rb
 mi._pane_tail = lambda name: (_ for _ in ()).throw(RuntimeError("capture 실패"))
 check(any("판정 실패" in w for w in mi.verdict(a, A, later)), "화면을 못 읽어도 막는다")
 mi._pane_tail = lambda name: pane[0]
@@ -303,9 +304,9 @@ check("기준 2시간" in mi.summary(hours=1, started=STARTED), "--hours 도 하
 idler3.clear_since["proj/feat/a"] = later - 120; idler3.last_sample["proj/feat/a"] = later + 280
 check(idler3.tick(later + 300, bot_up=False) is None and ms.tmux_alive(a["tmux"]), "봇이 없으면 안 내린다")
 idler3.clear_since["proj/feat/a"] = later - 120; idler3.last_sample["proj/feat/a"] = later + 320
-mb.restart_status = lambda: {"pid": 1, "remaining": ["x"]}
+marina_discord_restart.restart_status = lambda: {"pid": 1, "remaining": ["x"]}
 check(idler3.tick(later + 340) is None and ms.tmux_alive(a["tmux"]), "재시작 대기 중이면 안 내린다")
-mb.restart_status = lambda: None
+marina_discord_restart.restart_status = lambda: None
 cfgp = ms.config_path(); cfg0 = cfgp.read_text()
 cfgp.write_text(json.dumps(dict(json.loads(cfg0), idleStopHours=0)))
 idler3.clear_since["proj/feat/a"] = later - 120; idler3.last_sample["proj/feat/a"] = later + 340
@@ -321,8 +322,8 @@ check(rows["proj/feat/b"]["alive"] is False and rows["proj/feat/a"]["stop"] is F
 check(mi.check_all(hours=1)[0]["afterHours"] == 2.0 and mi.check_all()[0]["afterHours"] == 2.0, "--hours 도 하한 2시간을 거친다")
 check(ms.tmux_alive(a["tmux"]), "점검은 아무것도 안 죽인다")
 # 한 틱에 하나, 1분에 하나(last_kill 은 Idler 안): 둘 다 내려도 되는 상태여도
-real_rb2 = mb.restart_blockers
-mb.restart_blockers = lambda r: []
+real_rb2 = marina_discord_restart.restart_blockers
+marina_discord_restart.restart_blockers = lambda r: []
 ms.cmd_start("proj/feat/b")
 idler6 = mi.Idler(started=STARTED)
 for ref in ("proj/feat/a", "proj/feat/b"):
@@ -339,7 +340,7 @@ idler6.last_sample[other] = later + 760
 r2 = idler6.tick(later + 761)
 check(r2 == other and not ms.tmux_alive(a["tmux"]) and not ms.tmux_alive(b["tmux"]), f"1분 뒤에 나머지: {r2}")
 check(len(woke) == 2, f"내릴 때마다 그 방 밀린 글을 확인: {woke}")
-mb.restart_blockers = real_rb2
+marina_discord_restart.restart_blockers = real_rb2
 # 로그 파일: 5MB 가 넘으면 앞 절반을 자른다
 log_path.write_text("x" * (6 * 1024 * 1024) + "\n")
 mi._idle_log("마지막 줄")
@@ -354,7 +355,7 @@ check(argvs and "--after-idle" in argvs[0] and "1234" in argvs[0], f"내린 직�
 mi.subprocess.Popen = real_popen
 # ── 연결부: Loop.view 를 두 번 불러도 한 번만 내리고, idle 모듈이 깨져도 #상태·typing 은 계속 ──
 mi._spawn_wake = lambda channel: None
-marina_board_agents.live_tasks = lambda r: []; mb.restart_blockers = lambda r: []; mb.restart_status = lambda: None
+marina_board_agents.live_tasks = lambda r: []; marina_discord_restart.restart_blockers = lambda r: []; marina_discord_restart.restart_status = lambda: None
 mi._attached = lambda name: False; mb._input_empty = lambda name: True; mi._pane_tail = lambda name: ""
 for r_ in ("proj/feat/a", "proj/feat/b"):
     ms.cmd_start(r_)

@@ -16,6 +16,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_restart
 import marina_engine_claude
 import marina_discord_idle as mi
 fails = []
@@ -33,8 +34,8 @@ T0 = time.time() + 100
 H0 = T0 + 5
 typed = []
 mb._spawn_type = lambda tmux, text, channel, mid, button="": typed.append(text)
-mb.restart_blockers = lambda r: []
-mb.restart_status = lambda: None
+marina_discord_restart.restart_blockers = lambda r: []
+marina_discord_restart.restart_status = lambda: None
 mi._work_stale = lambda *a: False
 mi._attached = lambda name: False
 mi._selecting = lambda n: False
