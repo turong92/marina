@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import marina_room_store as mst
 
 
 def _tailscale_bin() -> "str | None":
@@ -88,7 +89,7 @@ def cmd_view_setup(force: bool = False) -> int:
         return 1
     base = f"https://{dns}:10000"
     cfg["view"] = dict(cfg["view"], port=port, publicBase=base) if isinstance(cfg.get("view"), dict) else {"port": port, "publicBase": base}
-    ms.save_config(cfg)
+    mst.save_config(cfg)
     print(f"✓ 결과물 보기: {base}  (데몬이 127.0.0.1:{port} 를 열어 줘 — 데몬은 다음 한 바퀴 안에 반영)")
     ms._ensure_daemon_quiet()
     return 0

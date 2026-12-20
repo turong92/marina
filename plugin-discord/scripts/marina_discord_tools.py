@@ -19,6 +19,7 @@ import marina_room_tools as mrt
 import marina_room_mcp as mmc
 import marina_forum as mfo
 import marina_hooks_stop as mhs
+import marina_room_store as mst
 
 
 
@@ -66,7 +67,7 @@ def _chunks(text: str, limit: int = MAX_CHUNK) -> list[str]:
 def _gate(dc: "ms.Discord", sd: Path, chat_id: str) -> None:
     """채널 문지기 — 이 방(access.json.groups)이거나 그 스레드(부모가 groups)일 때만."""
     if not re.fullmatch(r"\d{1,25}", chat_id or ""):
-        raise ms.SessionError(f"허용 목록에 없는 채널이야: {chat_id!r}")
+        raise mst.SessionError(f"허용 목록에 없는 채널이야: {chat_id!r}")
     try:
         groups = json.loads((sd / "access.json").read_text(encoding="utf-8")).get("groups") or {}
     except (OSError, ValueError):
@@ -75,11 +76,11 @@ def _gate(dc: "ms.Discord", sd: Path, chat_id: str) -> None:
         return
     try:
         info = dc._req("GET", f"/channels/{chat_id}") or {}
-    except ms.SessionError:
+    except mst.SessionError:
         info = {}
     if info.get("type") in (10, 11, 12) and str(info.get("parent_id") or "") in groups:
         return
-    raise ms.SessionError(f"허용 목록에 없는 채널이야: {chat_id}")
+    raise mst.SessionError(f"허용 목록에 없는 채널이야: {chat_id}")
 
 
 def _assert_sendable(f: str, sd: Path) -> None:
@@ -90,16 +91,16 @@ def _assert_sendable(f: str, sd: Path) -> None:
     real = os.path.realpath(f)
     for cand in (real, os.path.abspath(f)):
         if (cand == state or cand.startswith(state + os.sep)) and not cand.startswith(inbox):
-            raise ms.SessionError(f"채널 상태 폴더 안 파일은 못 보내: {f}")
+            raise mst.SessionError(f"채널 상태 폴더 안 파일은 못 보내: {f}")
     if real == os.path.realpath(str(sd / ".env")):
-        raise ms.SessionError(f"채널 상태(토큰) 파일은 못 보내: {f}")
+        raise mst.SessionError(f"채널 상태(토큰) 파일은 못 보내: {f}")
 
 
 def _check_files(files: Any, sd: Path) -> list[Path]:
     if not isinstance(files, list):
         files = []
     if len(files) > MAX_FILES:
-        raise ms.SessionError(f"첨부는 메시지당 최대 {MAX_FILES}개야")
+        raise mst.SessionError(f"첨부는 메시지당 최대 {MAX_FILES}개야")
     out = []
     for f in files:
         _assert_sendable(str(f), sd)
@@ -107,11 +108,11 @@ def _check_files(files: Any, sd: Path) -> list[Path]:
         try:
             size = p.stat().st_size
         except OSError:
-            raise ms.SessionError(f"첨부 파일이 없어: {f}")
+            raise mst.SessionError(f"첨부 파일이 없어: {f}")
         if not p.is_file():
-            raise ms.SessionError(f"첨부는 파일만 돼: {f}")
+            raise mst.SessionError(f"첨부는 파일만 돼: {f}")
         if size > MAX_ATTACH:
-            raise ms.SessionError(f"파일이 너무 커: {f} ({size / 1024 / 1024:.1f}MB, 최대 25MB)")
+            raise mst.SessionError(f"파일이 너무 커: {f} ({size / 1024 / 1024:.1f}MB, 최대 25MB)")
         out.append(p)
     return out
 
@@ -144,10 +145,10 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
                     body["message_reference"] = {"message_id": ref, "fail_if_not_exists": False}
                 sent = dc._req("POST", f"/channels/{chat_id}/messages", body)
             ids.append(str((sent or {}).get("id") or ""))
-    except (ms.SessionError, urllib.error.URLError, OSError) as exc:
-        raise ms.SessionError(f"reply 가 {len(chunks)}조각 중 {len(ids)}조각을 보낸 뒤 실패: {exc}")
+    except (mst.SessionError, urllib.error.URLError, OSError) as exc:
+        raise mst.SessionError(f"reply 가 {len(chunks)}조각 중 {len(ids)}조각을 보낸 뒤 실패: {exc}")
     if reply_to:
-        ms._write_json(sd / "replied.json", {"mid": reply_to, "at": time.time()})
+        mst._write_json(sd / "replied.json", {"mid": reply_to, "at": time.time()})
         try:                                   # 답한 지시는 그 자리에서 닫는다 — 코덱스 턴은 끝나지 않을 수 있다
             mfo.complete_post(dc, sd, reply_to, text)        # 포럼 글이면 답을 복사하고 완료·닫기(옛 스레드면 아무것도 안 함)
             mhs.close_instruction(rec, sd, dc, reply_to)
@@ -192,7 +193,7 @@ def _download(dc: "ms.Discord", sd: Path, args: dict[str, Any]) -> str:
     chat_id, mid = str(args.get("chat_id") or ""), str(args.get("message_id") or "")
     _gate(dc, sd, chat_id)
     if not re.fullmatch(r"\d{1,25}", mid):
-        raise ms.SessionError("message_id 는 숫자 ID 여야 해")
+        raise mst.SessionError("message_id 는 숫자 ID 여야 해")
     atts = (dc._req("GET", f"/channels/{chat_id}/messages/{mid}") or {}).get("attachments") or []
     if not atts:
         return "message has no attachments"
@@ -202,7 +203,7 @@ def _download(dc: "ms.Discord", sd: Path, args: dict[str, Any]) -> str:
     for att in atts:
         size = int(att.get("size") or 0)
         if size > MAX_ATTACH:
-            raise ms.SessionError(f"첨부가 너무 커: {size / 1024 / 1024:.1f}MB, 최대 25MB")
+            raise mst.SessionError(f"첨부가 너무 커: {size / 1024 / 1024:.1f}MB, 최대 25MB")
         ext = re.sub(r"[^a-zA-Z0-9]", "", str(att.get("filename") or "").rpartition(".")[2]) or "bin"
         path = inbox / f"{int(time.time() * 1000)}-{att.get('id')}.{ext}"
         with urllib.request.urlopen(urllib.request.Request(str(att.get("url")), headers={"User-Agent": "marina"}), timeout=60) as r:
@@ -225,14 +226,14 @@ def discord_tool(rec: dict[str, Any], name: str, args: dict[str, Any]) -> str:
     chat_id, mid = str(args.get("chat_id") or ""), str(args.get("message_id") or "")
     _gate(dc, sd, chat_id)
     if not re.fullmatch(r"\d{1,25}", mid):
-        raise ms.SessionError("message_id 는 숫자 ID 여야 해")
+        raise mst.SessionError("message_id 는 숫자 ID 여야 해")
     if name == "react":
         dc.add_reaction(chat_id, mid, str(args.get("emoji") or ""))
         return "reacted"
     if name == "edit_message":
         edited = dc._req("PATCH", f"/channels/{chat_id}/messages/{mid}", {"content": str(args.get("text") or "")})
         return f"edited (id: {(edited or {}).get('id') or mid})"
-    raise ms.SessionError(f"없는 도구: {name}")
+    raise mst.SessionError(f"없는 도구: {name}")
 
 
 # ── MCP 서버 연결 — 제미나이 훅 입구(mcp-chat-gemini)가 쓴다. 방 기록 찾기는 엔진 쪽 입구(marina_gemini_hook._mcp_rec)가 한다 ──
@@ -241,7 +242,7 @@ def mcp_tool(find_rec: Any, name: str, args: dict[str, Any]) -> str:
     """도구 호출 — 부를 때마다 방 기록을 다시 찾는다(새 방은 서버가 뜰 땐 기록이 없다가 나중에 생긴다)."""
     rec = find_rec()
     if rec is None:
-        raise ms.SessionError(f"없는 도구: {name}")
+        raise mst.SessionError(f"없는 도구: {name}")
     eng = marina_engine.engine_of(rec)
     if name in {t["name"] for t in eng.DISCORD_TOOLS}:
         return eng.discord_tool(rec, name, args)

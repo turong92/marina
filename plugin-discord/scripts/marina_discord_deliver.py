@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import marina_session as ms
+import marina_room_store as mst
+import marina_room_threads as mth
 
 
 DELIVERED_KEEP = 200
@@ -74,7 +76,7 @@ def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", 
         dc = mb._dc(cfg)
         try:
             msgs, _older = mw.missed(rec, dc, since, trigger=message, thread=thread)
-        except ms.SessionError as exc:
+        except mst.SessionError as exc:
             mb._log(f"codex deliver {rec.get('task')}: Discord 읽기 실패 {exc}")
             return "failed:discord"
         done = set(mw._woke(rec).get("delivered") or [])
@@ -89,7 +91,7 @@ def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", 
             mb._log(f"codex deliver {rec.get('task')}: 전달 확인 실패 {lid}")
             try:
                 dc.add_reaction(lch, lid, "\u26a0\ufe0f")
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
             return "failed:unconfirmed"
         keep = (list(done) + [str(m["id"]) for m in msgs])[-DELIVERED_KEEP:]
@@ -140,13 +142,13 @@ def tui_put_text(mod: Any, rec: dict[str, Any], name: str, text: str) -> str:
     import marina_session as ms
     tmux = str(rec.get("tmux") or "")
     if mod.selecting(tmux):
-        raise ms.SessionError(f"{name}: 선택·확인 창이 떠 있어 글을 못 넣었어")
+        raise mst.SessionError(f"{name}: 선택·확인 창이 떠 있어 글을 못 넣었어")
     if not mod.input_empty(tmux):
-        raise ms.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
+        raise mst.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
     busy = mb._room_busy(rec)[1]
     mark = re.split(r'["\\]', text, 1)[0][:90]      # 확인 표식 = 머리말+글 앞부분(따옴표·역슬래시 앞까지 — rollout JSON 에선 이스케이프된다). 보낸 방만으론 이전 대기 글과 구분이 안 된다
     if not type_and_confirm(mod, rec, tmux, text, mark):
-        raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
+        raise mst.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
     return "queued" if busy or mod.queued_count(mod.screen_of(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열
 
 
@@ -188,7 +190,7 @@ def fill_turn_error(raw: "tuple[dict[str, Any], list[str]] | None") -> "dict[str
     import marina_discord_wake as mw
     out = dict(raw[0], chat="", mid="", rooms=[], texts={})
     for text in raw[1]:
-        m = ms._CHANNEL_TAG.search(text)
+        m = mth._CHANNEL_TAG.search(text)
         if m and not out["mid"]:
             out["chat"], out["mid"] = m.group(1), m.group(2)
         r = mw.ROOM_FROM.match(text)                # 방이 room-send 로 보낸 글 — 튕기면 보낸 방에 알린다

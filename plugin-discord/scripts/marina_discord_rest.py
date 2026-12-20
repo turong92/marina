@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import marina_room_rules as mru
 
 
 CHAT_PROJECT = "chat"
@@ -20,9 +21,10 @@ class Discord:
     def __init__(self, token: str, base: str | None = None):
         import marina_session as ms
         self.token = token
-        self.base = (base or os.environ.get("MARINA_DISCORD_API") or ms.API_DEFAULT).rstrip("/")
+        self.base = (base or os.environ.get("MARINA_DISCORD_API") or mru.API_DEFAULT).rstrip("/")
 
     def _req(self, method: str, path: str, body: Any = None) -> Any:
+        import marina_room_store as mst
         import marina_session as ms
         data = None if body is None else json.dumps(body).encode()
         for attempt in range(4):
@@ -44,12 +46,12 @@ class Discord:
                         wait = 1.0
                     time.sleep(min(max(wait, 0.0), 10.0))
                     continue
-                raise ms.DiscordError(exc.code, ms._explain(exc.code, method, path))
+                raise mst.DiscordError(exc.code, mst._explain(exc.code, method, path))
             except urllib.error.URLError as exc:
-                raise ms.SessionError(f"Discord 에 연결하지 못했어: {exc.reason}")
+                raise mst.SessionError(f"Discord 에 연결하지 못했어: {exc.reason}")
             except OSError as exc:      # 응답 대기 중 타임아웃·연결 끊김은 URLError 가 아니다
-                raise ms.SessionError(f"Discord 응답을 받지 못했어: {exc}")
-        raise ms.DiscordError(429, "Discord 가 계속 요청을 늦추라고 해(429) — 잠시 뒤 다시 해")
+                raise mst.SessionError(f"Discord 응답을 받지 못했어: {exc}")
+        raise mst.DiscordError(429, "Discord 가 계속 요청을 늦추라고 해(429) — 잠시 뒤 다시 해")
 
     def list_channels(self, guild: str) -> list[dict[str, Any]]:
         return self._req("GET", f"/guilds/{guild}/channels") or []
@@ -109,11 +111,12 @@ class Discord:
         self._req("PUT", f"/channels/{cid}/pins/{mid}")
 
     def message_exists(self, cid: str, mid: str) -> bool:
+        import marina_room_store as mst
         import marina_session as ms
         try:
             self._req("GET", f"/channels/{cid}/messages/{mid}")
             return True
-        except ms.DiscordError as exc:
+        except mst.DiscordError as exc:
             if exc.code == 404:
                 return False
             raise
@@ -137,19 +140,21 @@ class Discord:
 
 def ensure_category(dc: Discord, cfg: dict[str, Any], project: str) -> str:
     """프로젝트 카테고리 ID. 저장된 ID 가 Discord 에 없으면(직접 지움) 새로 만들고 discord.json 을 고친다."""
+    import marina_room_store as mst
     import marina_session as ms
-    pc = ms.project_config(cfg, project)
+    pc = mst.project_config(cfg, project)
     cid = str(pc.get("categoryId") or "")
     if cid and any(str(c.get("id")) == cid and c.get("type") == 4 for c in dc.list_channels(cfg["guildId"])):
         return cid
     cid = dc.create_category(cfg["guildId"], project.upper())
     pc["categoryId"] = cid
-    ms.save_config(cfg)
+    mst.save_config(cfg)
     return cid
 
 
 def ensure_codex_category(dc: Discord, cfg: dict[str, Any]) -> str:
     """코덱스 방 카테고리(기본 chat-bot) ID. 저장된 ID 가 Discord 에 없으면 새로 만들고 discord.json 의 "codex" 에 적는다."""
+    import marina_room_store as mst
     import marina_session as ms
     import marina_codex
     cc = marina_codex.codex_cfg(cfg)
@@ -158,7 +163,7 @@ def ensure_codex_category(dc: Discord, cfg: dict[str, Any]) -> str:
         return cid
     cc["categoryId"] = dc.create_category(cfg["guildId"], cc["category"])
     cfg["codex"] = cc
-    ms.save_config(cfg)
+    mst.save_config(cfg)
     return str(cc["categoryId"])
 
 
@@ -172,6 +177,7 @@ def ensure_chat_category(dc: Discord, cfg: dict[str, Any], project: str = CHAT_P
     """채팅 프로젝트의 카테고리(이름 = 프로젝트.upper(), 역할 = 프로젝트 이름 — 기본 'chat' 은 CHAT·chat). 채팅 채널은 허용 목록이 비어 '보이면 명령 가능'이므로 서버 기본값에 기대지 않고
     만들 때부터 @everyone 을 막고 봇·chat 역할만 연다(봇에 역할 관리 권한이 없어도 생성 시엔 된다).
     돌려주는 bool = chat 역할을 찾아 열었는지."""
+    import marina_room_store as mst
     import marina_session as ms
     pc = cfg["projects"][project]
     cid = str(pc.get("categoryId") or "")
@@ -181,7 +187,7 @@ def ensure_chat_category(dc: Discord, cfg: dict[str, Any], project: str = CHAT_P
     if found:
         ow = {str(o.get("id")): o for o in found.get("permission_overwrites") or []}
         if not int((ow.get(guild) or {}).get("deny") or 0) & _VIEW:
-            raise ms.SessionError(f"{project.upper()} 카테고리가 @everyone 에게 보여 — Discord 에서 {project.upper()} 카테고리 권한의 "
+            raise mst.SessionError(f"{project.upper()} 카테고리가 @everyone 에게 보여 — Discord 에서 {project.upper()} 카테고리 권한의 "
                                "@everyone '채널 보기'를 끄거나, 카테고리를 지우면 막힌 채로 새로 만들어")
         return cid, bool(role) and bool(int((ow.get(role) or {}).get("allow") or 0) & _VIEW)
     ow = [{"id": guild, "type": 0, "allow": "0", "deny": str(_VIEW)},       # @everyone 역할 ID = 서버 ID
@@ -190,7 +196,7 @@ def ensure_chat_category(dc: Discord, cfg: dict[str, Any], project: str = CHAT_P
         ow.append({"id": role, "type": 0, "allow": str(_TALK), "deny": "0"})
     cid = dc.create_category(guild, project.upper(), ow)
     pc["categoryId"] = cid
-    ms.save_config(cfg)
+    mst.save_config(cfg)
     return cid, bool(role)
 
 
@@ -201,13 +207,14 @@ ARCHIVE_TOPIC = "대화방에서 받은 결과물을 모아 두는 곳 — 여�
 
 
 def _ensure_archive_in(dc: Discord, cfg: dict[str, Any], holder: dict[str, Any], category: str) -> str:
+    import marina_room_store as mst
     import marina_session as ms
     cid = str(holder.get("archiveChannelId") or "")
     if cid and cid in channel_ids(dc, str(cfg["guildId"])):
         return cid
     cid = dc.create_text_channel(str(cfg["guildId"]), ARCHIVE_CHANNEL, category, ARCHIVE_TOPIC)
     holder["archiveChannelId"] = cid
-    ms.save_config(cfg)
+    mst.save_config(cfg)
     return cid
 
 
@@ -242,14 +249,15 @@ FORUM_POSTS_MAX = 500
 def ensure_forum(dc: Discord, cfg: dict[str, Any], rec: dict[str, Any]) -> tuple[str, dict[str, str]]:
     """방이 속한 카테고리의 📋작업 포럼(코덱스 방은 chat-bot 의 것) — (포럼 id, 태그 이름 → id). 자료실처럼 저장된 id 가
     Discord 에 있으면 그대로, 없으면 만들어 discord.json(forumChannelId·forumTags)에 적는다. 못 만들면 SessionError 가 그대로 올라간다."""
+    import marina_room_store as mst
     import marina_session as ms
-    if rec.get("kind") in ms.CHAT_KINDS:      # 채팅방·비서방(제한 세션)은 옛 진행 스레드 — 남의 글이 들어갈 길을 만들지 않는다
-        raise ms.SessionError("채팅방은 포럼을 쓰지 않아")
+    if rec.get("kind") in mru.CHAT_KINDS:      # 채팅방·비서방(제한 세션)은 옛 진행 스레드 — 남의 글이 들어갈 길을 만들지 않는다
+        raise mst.SessionError("채팅방은 포럼을 쓰지 않아")
     eng = marina_engine.engine_of(rec)
     holder = eng.config_holder(cfg, rec)
     category = str(holder.get("categoryId") or "")
     if not category:
-        raise ms.SessionError("포럼을 둘 카테고리가 아직 없어")
+        raise mst.SessionError("포럼을 둘 카테고리가 아직 없어")
     guild = str(cfg["guildId"])
     cid = str(holder.get("forumChannelId") or "")
     found = next((c for c in dc.list_channels(guild) if cid and str(c.get("id")) == cid and c.get("type") == 15), None)
@@ -260,7 +268,7 @@ def ensure_forum(dc: Discord, cfg: dict[str, Any], rec: dict[str, Any]) -> tuple
     tags = {str(t["name"]): str(t["id"]) for t in found.get("available_tags") or [] if t.get("name") and t.get("id")}
     if holder.get("forumChannelId") != cid or holder.get("forumTags") != tags:
         holder["forumTags"] = tags
-        ms.save_config(cfg)
+        mst.save_config(cfg)
     return str(holder["forumChannelId"]), tags
 
 
@@ -281,6 +289,7 @@ _DISCORD_LINK = re.compile(r"^https?://(?:\w+\.)?discord(?:app)?\.com/channels/(
 
 def read_channel_text(target: str, limit: int = 20) -> str:
     """채널 ID 나 채널·메시지 링크의 글을 '시각 이름: 내용' 줄로(오래된 것부터). 메시지 링크면 그 글 포함 이전 limit 개."""
+    import marina_room_store as mst
     import marina_session as ms
     target = target.strip()
     m = _DISCORD_LINK.match(target)
@@ -289,10 +298,10 @@ def read_channel_text(target: str, limit: int = 20) -> str:
     elif target.isdigit():
         cid, mid = target, None
     else:
-        raise ms.SessionError(f"Discord 채널·메시지 링크나 채널 ID 가 아니야: {target}")
+        raise mst.SessionError(f"Discord 채널·메시지 링크나 채널 ID 가 아니야: {target}")
     limit = max(1, min(int(limit), 100))
     q = f"limit={limit}" + (f"&before={int(mid) + 1}" if mid else "")
-    rows = Discord(ms.read_token(ms.load_config()))._req("GET", f"/channels/{cid}/messages?{q}") or []
+    rows = Discord(mst.read_token(ms.load_config()))._req("GET", f"/channels/{cid}/messages?{q}") or []
     rows = sorted((r for r in rows if isinstance(r, dict) and str(r.get("id") or "").isdigit()), key=lambda r: int(r["id"]))
     kst = datetime.timezone(datetime.timedelta(hours=9))
     out = []

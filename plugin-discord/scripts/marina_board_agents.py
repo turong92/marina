@@ -10,6 +10,7 @@ import marina_session as ms
 import os
 import re
 import time
+import marina_room_rules as mru
 
 
 _BG_SHELL = re.compile(r"Command running in background with ID: (\w+)")
@@ -276,7 +277,7 @@ def _agents_running(rec: dict[str, Any], fresh: float = AGENT_FRESH) -> list[dic
     채팅방 세션은 Agent 도구가 없다 — 보지 않는다(혼잣말이 방 사람들에게 나가지 않게, 리뷰 M3)."""
     import marina_discord_bot as mb
     name = str(rec.get("tmux") or "")
-    if rec.get("kind") in ms.CHAT_KINDS or not name or not ms.tmux_alive(name):
+    if rec.get("kind") in mru.CHAT_KINDS or not name or not ms.tmux_alive(name):
         return []
     tr = mb._session_transcript(rec)
     recent = _recent_agents(tr, mb._session_born(name), fresh) if tr else []

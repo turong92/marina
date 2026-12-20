@@ -18,6 +18,8 @@ import marina_discord_roomsend as mrs
 import marina_engine
 import marina_session as ms
 import marina_hooks_turn as mht
+import marina_room_store as mst
+import marina_room_threads as mth
 
 
 # ── 지시 하나 = 세션 하나(docs/handoff/2026-12-18-session-per-task-spec.md) ─────────────────────────
@@ -98,9 +100,9 @@ def _same_session_reason(rec: dict[str, Any], msg: dict[str, Any], awake: bool, 
         return "스레드·포럼 글"
     if not mid.isdigit():
         return "글 id 를 못 읽음"
-    if not ms._live_sid(rec):
+    if not mth._live_sid(rec):
         return "이어 갈 옛 대화가 없음"
-    if rec.get("forkedFrom") and not ms.find_transcript(ms._live_sid(rec)):
+    if rec.get("forkedFrom") and not ms.find_transcript(mth._live_sid(rec)):
         return "옮겨 온 방의 첫 글"           # 포크 대화 기록이 생기면 그 뒤 글은 새 세션
     if not _num(sd, "stopped-at"):
         return "턴이 한 번도 안 끝난 방"
@@ -126,7 +128,7 @@ def _decide(rec: dict[str, Any], msgs: "list[dict[str, Any]]", awake: bool, dc: 
         if why:
             break
     if why and any(str(m.get("chat_id") or "") == str(rec.get("channelId")) for m in msgs) and not why.startswith("클로드 개발 방이 아님"):
-        mrs.append_room_event(ms.marina_home(), {"ts": time.time(), "type": "same-session", "from": f"{rec.get('project')}/{rec.get('task')}",
+        mrs.append_room_event(mst.marina_home(), {"ts": time.time(), "type": "same-session", "from": f"{rec.get('project')}/{rec.get('task')}",
                                              "mid": str(msgs[-1].get("id") or ""), "why": why})
     return why
 
@@ -135,9 +137,9 @@ def hook_gate(rec: dict[str, Any], prompt: str) -> "dict[str, Any] | None":
     """UserPromptSubmit 훅: 새 세션이 될 글이면 막고(decision: block) 갈아타기를 떼어 낸다. 아니면 None(그대로 받는다)."""
     if NEW_SESSION_MARK in prompt:
         return None
-    tags = list(ms._CHANNEL_MSG.finditer(prompt))
+    tags = list(mth._CHANNEL_MSG.finditer(prompt))
     sd = Path(str(rec["stateDir"]))
-    if not tags or ms.slash_command(prompt, ms.room_chans(rec)):       # /compact·/model 은 지금 길
+    if not tags or mth.slash_command(prompt, mth.room_chans(rec)):       # /compact·/model 은 지금 길
         return None
     mark = sd / RENEWING
     if mark.exists():
@@ -147,7 +149,7 @@ def hook_gate(rec: dict[str, Any], prompt: str) -> "dict[str, Any] | None":
     msgs = [{"chat_id": m.group(1), "id": m.group(2)} for m in tags]
     try:
         dc: Any = mb._dc(ms.load_config())
-    except ms.SessionError:
+    except mst.SessionError:
         dc = None
     if _decide(rec, msgs, True, dc):
         return None
@@ -180,7 +182,7 @@ def handover_text(rec: dict[str, Any], dc: Any, before_mid: str, old_path: str =
     try:
         bots.add(dc.me())
         bots.add(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or "")))).me())      # 방은 프로젝트 봇으로 말한다
-    except (ms.SessionError, AttributeError, KeyError, OSError):
+    except (mst.SessionError, AttributeError, KeyError, OSError):
         pass
     full, short = [], []
     for r in rows:
@@ -275,7 +277,7 @@ def _notice(dc: Any, sd: Path, ch: str, text: str, limited: bool, now: float) ->
         dc.send_message(ch, text)
         if limited:
             mw._save_woke(sd, noticeAt=now)
-    except ms.SessionError:
+    except mst.SessionError:
         pass
 
 
@@ -285,7 +287,7 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
     어떻게 끝나든 훅이 써 둔 renewing 표식은 반드시 지운다 — 남으면 그 방 글이 600초 막힌다."""
     try:
         rec = ms.find_session(ref)
-    except ms.SessionError as exc:
+    except mst.SessionError as exc:
         return "failed:" + str(exc)[:200]
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     ch = str(rec.get("channelId") or "")
@@ -296,7 +298,7 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
         try:
             cfg = ms.load_config()
             dc = mb._dc(cfg)
-        except ms.SessionError as exc:
+        except mst.SessionError as exc:
             mb._log(f"renew {ref}: 설정 못 읽음 — 옛 세션으로 받음: {exc}")
             _late_line(rec, sd, ids, plain, marked)
             return "failed:" + str(exc)[:200]
@@ -339,7 +341,7 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
     mid = ids[-1] if ids else ""
     marked = _marked_at(sd, now)                   # 갈아타기를 시작한 때 — 그 뒤에 온 글을 settle 이 본다
     done = [str(m["id"]) for m in msgs] if msgs else list(ids)     # 실제로 읽어 넘긴 글 — 못 읽은 글은 settle 이 넘긴다
-    old_sid = ms._live_sid(rec)
+    old_sid = mth._live_sid(rec)
     back = {"sessionId": rec.get("sessionId"), "forkedFrom": rec.get("forkedFrom")}
     plain = first or (mw.wake_prompt(msgs, older, unanswered) if msgs else _pointer_line(ch, ",".join(ids)))      # 폴백이 옛 세션에 줄 글
     if msgs and not first and len(msgs) < len(ids):      # 못 읽은 글 — 새 세션이 직접 읽게 id 를 붙인다(base 가 뒤 글로 올라가 settle 도 못 본다)
@@ -351,13 +353,13 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
     new_sid = ""
     try:
         if not ids or (not msgs and not first):
-            raise ms.SessionError("트리거 글을 못 읽음")
+            raise mst.SessionError("트리거 글을 못 읽음")
         text = plain if target_sid else handover_text(rec, dc, str(min(int(i) for i in ids)), str(mb._session_transcript(rec) or "")) + "\n\n" + plain
         new_sid = target_sid or str(uuid.uuid4())
         if alive:
             busy = _busy_reason(rec)               # 내리기 바로 앞 — 판정한 뒤(인계를 읽는 사이) 일을 시작했을 수 있다
             if busy:
-                raise ms.SessionError("그새 옛 세션이 일하기 시작함: " + busy)
+                raise mst.SessionError("그새 옛 세션이 일하기 시작함: " + busy)
             ms.tmux_stop(name)
         killed_at = int(time.time())
         _update_session(rec, sessionId=new_sid, forkedFrom="")
@@ -366,7 +368,7 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
         except Exception as exc:
             started, failed = [], [f"{ref}: {exc}"]
         if not (started or (ms.tmux_alive(name) and mb._session_born(name) >= killed_at)):
-            raise ms.SessionError(failed[0].split(": ", 1)[-1] if failed else "새 세션이 안 떴어")
+            raise mst.SessionError(failed[0].split(": ", 1)[-1] if failed else "새 세션이 안 떴어")
     except Exception as exc:
         mb._log(f"renew {ref}: 새 세션 실패 — 옛 세션으로 받음: {str(exc)[:300]}")
         _update_session(rec, **back)
@@ -395,7 +397,7 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
         if old_sid and old_sid != new_sid:
             past.append({"sessionId": old_sid, "endedAt": now, "mid": mid})
         _update_session(rec, pastSessions=past[-PAST_SESSIONS_KEEP:])
-        mrs.append_room_event(ms.marina_home(), {"ts": now, "type": "new-session", "from": ref, "old": old_sid, "new": new_sid, "mid": mid,
+        mrs.append_room_event(mst.marina_home(), {"ts": now, "type": "new-session", "from": ref, "old": old_sid, "new": new_sid, "mid": mid,
                                              "why": why or ("옛 지시의 포럼 글" if target_sid else "새 지시")})
         mw._save_woke(sd, at=now, ok=True, delivered=done)
         mw._spawn_settle(ch, marked, time.time())

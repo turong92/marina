@@ -16,6 +16,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import marina_session as ms  # noqa: E402
+import marina_room_store as mst
+import marina_room_threads as mth
 
 LLMS = ("claude", "codex", "gemini")
 NAMES = {"claude": "클로드", "codex": "코덱스", "gemini": "제미나이"}
@@ -31,7 +33,7 @@ CONTINUE = "계속할까?"
 def token_file(llm: str) -> Path:
     cfg = _cfg()
     custom = ((cfg.get("mentionBots") or {}).get(llm) or {}).get("tokenFile") if isinstance(cfg.get("mentionBots"), dict) else None
-    return Path(str(custom)).expanduser() if custom else ms.channels_root() / f"discord-token-{llm}.env"
+    return Path(str(custom)).expanduser() if custom else mst.channels_root() / f"discord-token-{llm}.env"
 
 
 def available() -> Dict[str, str]:
@@ -42,7 +44,7 @@ def available() -> Dict[str, str]:
         if p.is_file():
             try:
                 out[llm] = ms.read_token_file(p)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
     return out
 
@@ -50,16 +52,16 @@ def available() -> Dict[str, str]:
 def _cfg() -> Dict[str, Any]:
     try:
         return ms.load_config()
-    except ms.SessionError:
+    except mst.SessionError:
         return {}
 
 
 def _state_path() -> Path:
-    return ms.marina_home() / "mention-state.json"
+    return mst.marina_home() / "mention-state.json"
 
 
 def _ids_path() -> Path:
-    return ms.marina_home() / "mention-bots.json"
+    return mst.marina_home() / "mention-bots.json"
 
 
 def _read(p: Path) -> Dict[str, Any]:
@@ -86,7 +88,7 @@ def bot_ids() -> Dict[str, str]:
 def _locked(fn: Callable[[], Any]) -> Any:
     """세 봇이 동시에 로그인·멘션돼 같은 파일을 고친다 — 읽고 쓰는 동안 잠근다(실측: 잠금 없이 하나가 사라졌다)."""
     import fcntl
-    lp = ms.marina_home() / "mention.lock"
+    lp = mst.marina_home() / "mention.lock"
     lp.parent.mkdir(parents=True, exist_ok=True)
     with open(lp, "a") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -110,29 +112,29 @@ def target(channel: str, parent: str, category: str) -> Optional[Tuple[str, Path
     """(프로젝트, 읽을 폴더). 방 채널이면 그 방 워크트리, 아니면 카테고리의 프로젝트 루트. 모르면 None.
     채팅·비서 방은 빈 폴더 — 거기선 디스크를 못 본다(형 2026-12-03, handle 이 디스크 금지로 돌린다)."""
     for rec in ms.load_sessions():
-        chans = {str(rec.get("channelId") or "")} | set(ms.room_chans(rec))
+        chans = {str(rec.get("channelId") or "")} | set(mth.room_chans(rec))
         if channel in chans or (parent and parent in chans):
             proj = str(rec.get("project") or "")
             if not proj:
                 return None
-            if ms.is_chat_project(proj):
+            if mth.is_chat_project(proj):
                 return (proj, chat_sandbox())
             root = Path(str(rec.get("root") or ""))
             return (proj, root) if root.is_dir() else None
     for proj, pc in (_cfg().get("projects") or {}).items():
         if isinstance(pc, dict) and category and str(pc.get("categoryId") or "") == category:
-            if ms.is_chat_project(proj):
+            if mth.is_chat_project(proj):
                 return (proj, chat_sandbox())
             try:
-                root = ms.project_root(proj)
-            except ms.SessionError:
+                root = mst.project_root(proj)
+            except mst.SessionError:
                 return None
             return (proj, root) if root.is_dir() else None
     return None
 
 
 def chat_sandbox() -> Path:
-    d = ms.marina_home() / "mention" / "chat-sandbox"
+    d = mst.marina_home() / "mention" / "chat-sandbox"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -193,7 +195,7 @@ class _run_slot:
 
     def __enter__(self) -> "_run_slot":
         import fcntl
-        d = ms.marina_home() / "mention" / "locks"
+        d = mst.marina_home() / "mention" / "locks"
         d.mkdir(parents=True, exist_ok=True)
         conv = open(d / f"{self.llm}-{self.thread}.lock", "a")
         fcntl.flock(conv, fcntl.LOCK_EX)
@@ -247,7 +249,7 @@ def build_prompt(llm: str, project: str, root: Path, history: List[Dict[str, Any
                  ids: Dict[str, str], out: Optional[Path] = None) -> str:
     others = ", ".join(f"@{NAMES[k]} = <@{v}>" for k, v in sorted(ids.items()) if k != llm) or "없음"
     lines = [f"[{_who(m, ids)}] {_plain(str(m.get('content') or ''), ids)}" for m in history if m.get("content")]
-    if ms.is_chat_project(project):        # 채팅·비서 방 — 디스크는 못 본다(도구도 그렇게 막혀 있다)
+    if mth.is_chat_project(project):        # 채팅·비서 방 — 디스크는 못 본다(도구도 그렇게 막혀 있다)
         head = (f"너는 Discord 대화방에서 @{NAMES[llm]} 로 멘션돼 불렸다.\n"
                 "규칙: 이 컴퓨터의 디스크·파일은 볼 수 없다 — 대화·웹 검색으로만 답한다. 파일·폴더·계정 정보를 묻는 요청은 정중히 거절한다.\n")
     else:
@@ -328,7 +330,7 @@ def agy_guarded() -> bool:
 
 def workdir(llm: str, thread: str) -> Path:
     """CLI 를 돌리는 전용 폴더 — 방 워크트리가 아니다(대화 기록이 방의 --continue·sid 찾기에 섞이지 않게, 리뷰 C1)."""
-    d = ms.marina_home() / "mention" / f"{llm}-{thread}"
+    d = mst.marina_home() / "mention" / f"{llm}-{thread}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -432,7 +434,7 @@ def ensure_thread(dc: "ms.Discord", ch: Dict[str, Any], msg_id: str, title: str)
         th = dc._req("POST", f"/channels/{ch['id']}/messages/{msg_id}/threads",
                      {"name": (title.strip() or "멘션")[:90], "auto_archive_duration": 1440})
         return str(th["id"])
-    except ms.DiscordError as exc:
+    except mst.DiscordError as exc:
         # 400 중 160004(이미 스레드가 있는 글)만 — 스레드 id = 글 id. 다른 400 은 실패로(리뷰 I8)
         if exc.code == 400 and _has_thread(dc, ch, msg_id):
             return msg_id
@@ -444,7 +446,7 @@ def _has_thread(dc: "ms.Discord", ch: Dict[str, Any], msg_id: str) -> bool:
     try:
         th = dc._req("GET", f"/channels/{msg_id}")
         return str(th.get("parent_id") or "") == str(ch.get("id"))
-    except ms.SessionError:
+    except mst.SessionError:
         return False
 
 
@@ -469,8 +471,8 @@ def leading(text: str, ids: Optional[Dict[str, str]] = None) -> List[str]:
 def marina_bot_id() -> str:
     """방 세션들이 글을 쓰는 마리나 봇 id — 방이 일 끝내고 멘션 봇을 부를 수 있게 허용한다."""
     try:
-        return ms.Discord(ms.read_token(_cfg())).me()
-    except ms.SessionError:
+        return ms.Discord(mst.read_token(_cfg())).me()
+    except mst.SessionError:
         return ""
 
 
@@ -480,7 +482,7 @@ def allowed(author: Dict[str, Any], project: str, ids: Dict[str, str], marina: s
     uid = str(author.get("id") or "")
     if author.get("bot"):
         return uid in ids.values() or (bool(marina) and uid == marina)
-    if ms.is_chat_project(project):
+    if mth.is_chat_project(project):
         return bool(uid)          # 채팅·비서 방은 역할로 닫혀 있고 봇은 디스크를 못 본다 — 방에 있는 사람 누구나
     pc = (_cfg().get("projects") or {}).get(project) or {}
     return uid in [str(a) for a in (pc.get("allow") or [])] if isinstance(pc, dict) else False
@@ -504,7 +506,7 @@ def handle(llm: str, channel: str, message: str, run: Optional[Callable[..., Tup
     if parent:
         try:
             category = str(dc._req("GET", f"/channels/{parent}").get("parent_id") or "")
-        except ms.SessionError:
+        except mst.SessionError:
             category = ""
     where = target(channel, parent, category)
     if where is None:
@@ -528,16 +530,16 @@ def handle(llm: str, channel: str, message: str, run: Optional[Callable[..., Tup
             # 허용 안 된 사람 글은 프롬프트에 안 넣는다(주입 방지, 리뷰 C2)
             history = [m for m in reversed(got if isinstance(got, list) else [])
                        if str(m.get("id")) != message and allowed(m.get("author") or {}, project, ids, marina)]
-        except ms.SessionError:
+        except mst.SessionError:
             history = []
     try:
         dc._req("POST", f"/channels/{thread}/typing")
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     out = Path(tempfile.mkdtemp(prefix="mention-out."))
     os.environ["MARINA_MENTION_OUT"] = str(out)          # agy 훅·gemini-image 가 이 폴더 쓰기만 허용한다
     os.environ["MARINA_MENTION_WORK"] = str(workdir(llm, thread))
-    os.environ["MARINA_MENTION_NOREAD"] = "1" if ms.is_chat_project(project) else ""
+    os.environ["MARINA_MENTION_NOREAD"] = "1" if mth.is_chat_project(project) else ""
     try:
         prompt = build_prompt(llm, project, root, history, msg, ids, out)
         with _run_slot(llm, thread):
@@ -569,7 +571,7 @@ def handle(llm: str, channel: str, message: str, run: Optional[Callable[..., Tup
 def post_as(llm: str, channel: str, text: str, reply_to: str = "") -> None:
     tok = available().get(llm)
     if not tok:
-        raise ms.SessionError(f"{llm} 봇 토큰 없음")
+        raise mst.SessionError(f"{llm} 봇 토큰 없음")
     dc = ms.Discord(tok)
     for i, part in enumerate(chunks(text) or [""]):
         body: Dict[str, Any] = {"content": part, "allowed_mentions": {"parse": []}}
@@ -588,7 +590,7 @@ ALIVE_S = 180         # mention.ts 가 1분마다 남기는 숨 — 이보다 �
 
 def listening() -> bool:
     try:
-        return time.time() - (ms.marina_home() / "mention-alive").stat().st_mtime < ALIVE_S
+        return time.time() - (mst.marina_home() / "mention-alive").stat().st_mtime < ALIVE_S
     except OSError:
         return False
 
@@ -641,7 +643,7 @@ def main(argv: List[str]) -> int:
 
 
 def _log(msg: str) -> None:
-    p = ms.marina_home() / "mention.log"
+    p = mst.marina_home() / "mention.log"
     try:
         with open(p, "a", encoding="utf-8") as fh:
             fh.write(time.strftime("%m-%d %H:%M:%S ") + msg[:500] + "\n")

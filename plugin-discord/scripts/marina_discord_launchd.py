@@ -11,6 +11,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import marina_session as ms
+import marina_room_store as mst
 
 LABEL = "marina.discord"
 SUPERVISED_ENV = "MARINA_DISCORD_SUPERVISED"
@@ -21,7 +22,7 @@ def plist_path() -> Path:
 
 
 def is_primary() -> bool:
-    return ms.marina_home().resolve() == (Path.home() / ".marina").resolve()
+    return mst.marina_home().resolve() == (Path.home() / ".marina").resolve()
 
 
 def managed() -> bool:
@@ -32,7 +33,7 @@ def managed() -> bool:
 
 def off_mark() -> Path:
     """`daemon-uninstall` 이 남기는 끔 표식 — 있으면 ensure_daemon 이 다시 등록하지 않는다."""
-    return ms.marina_home() / "discord-daemon.off"
+    return mst.marina_home() / "discord-daemon.off"
 
 
 def clear_off() -> None:
@@ -81,7 +82,7 @@ def _launchctl(*args: str) -> "tuple[int, str]":
 
 def plist_text(program: "list[str]") -> str:
     """home·실행 인자만으로 정해진다 — 누가 써도 같은 내용이라 '다르면 다시 올림' 이 흔들리지 않는다."""
-    home = ms.marina_home()
+    home = mst.marina_home()
     env = {"PATH": ms.daemon_path(), "MARINA_HOME": str(home), "PYTHONUNBUFFERED": "1",
            "LANG": "en_US.UTF-8", SUPERVISED_ENV: "launchd"}     # launchd 는 LANG 을 안 준다 — tmux 화면 판정이 UTF-8 이어야
     args = "".join("<string>" + escape(a) + "</string>" for a in program)

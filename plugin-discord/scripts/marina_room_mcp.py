@@ -12,6 +12,7 @@ import marina_engine
 import os
 import sys
 import tempfile
+import marina_room_store as mst
 
 
 def mcp_lobby(stdin: Any = None, stdout: Any = None) -> None:
@@ -81,7 +82,7 @@ def _mcp_hop(line: str) -> None:
         return
     tmp = ""
     try:
-        fd, tmp = tempfile.mkstemp(prefix="mcp-replay-", dir=str(ms.marina_home()))
+        fd, tmp = tempfile.mkstemp(prefix="mcp-replay-", dir=str(mst.marina_home()))
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(line)
         os.environ["MARINA_MCP_REPLAY"] = tmp
@@ -124,7 +125,7 @@ def mcp_serve(tools: list[dict[str, Any]], handler: Any, stdin: Any = None, stdo
         elif method == "tools/call":
             try:
                 text, err = handler(str(params.get("name")), params.get("arguments") or {}), False
-            except ms.SessionError as exc:
+            except mst.SessionError as exc:
                 text, err = str(exc), True
             except Exception as exc:                       # 서버는 죽지 않는다
                 text, err = f"실패: {exc}", True

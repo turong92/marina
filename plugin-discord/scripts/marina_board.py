@@ -16,6 +16,9 @@ import shutil
 import subprocess
 import time
 import marina_hooks_activity as mha
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_launch as mla
 
 
 def claude_usage() -> list[dict[str, Any]]:
@@ -31,13 +34,13 @@ _usage_cache: dict[str, Any] = {"at": 0.0, "val": []}
 
 def _row_account(rec: dict[str, Any], alive: bool) -> str:
     """방 줄 계정 — 떠 있으면 실제로 띄운 계정, 잠들었으면 다음에 깨어날 계정(토큰이 없으면 a 로 뜨니 a)."""
-    if rec.get("kind") in ms.CHAT_KINDS or not marina_engine.engine_of(rec).HAS_ACCOUNTS:     # 제미나이 방의 account-running("gemini")은 계정이 아니다
-        return ms.ACCOUNT_DEFAULT
+    if rec.get("kind") in mru.CHAT_KINDS or not marina_engine.engine_of(rec).HAS_ACCOUNTS:     # 제미나이 방의 account-running("gemini")은 계정이 아니다
+        return mla.ACCOUNT_DEFAULT
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     if alive:
         return ms.running_account(sd)
     n = ms.account_of(sd)
-    return n if ms.account_token_file(n) is not None else ms.ACCOUNT_DEFAULT
+    return n if ms.account_token_file(n) is not None else mla.ACCOUNT_DEFAULT
 
 
 def account_usage() -> dict[str, list[dict[str, Any]]]:
@@ -91,7 +94,7 @@ def login_expiry() -> dict[str, float]:
             except (OSError, subprocess.SubprocessError):
                 pass
         marina_discord_panel._spawn_bg(probe)
-    out = {ms.ACCOUNT_DEFAULT: float(_login_cache["a"])}
+    out = {mla.ACCOUNT_DEFAULT: float(_login_cache["a"])}
     for n in ms.accounts()[1:]:
         f = ms.account_token_file(n)
         if f is not None:
@@ -117,7 +120,7 @@ def snapshot(full: bool = True) -> dict[str, Any]:
     import marina_discord_wake as mw
     try:
         wake_on = mw.enabled(ms.load_config())
-    except ms.SessionError:
+    except mst.SessionError:
         wake_on = False
     for rec in ms.load_sessions():
         if str(rec.get("kind") or "").endswith("lobby") or not rec.get("channelId"):
@@ -378,9 +381,9 @@ def write_board(snap: dict[str, Any]) -> None:
     try:
         try:
             guild = str(ms.load_config().get("guildId") or "")
-        except ms.SessionError:
+        except mst.SessionError:
             guild = ""
-        path = ms.marina_home() / "board.json"
+        path = mst.marina_home() / "board.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(board_json(snap, guild), ensure_ascii=False))

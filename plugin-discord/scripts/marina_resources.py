@@ -18,6 +18,7 @@ import threading
 import time
 import unicodedata
 from typing import Any
+import marina_room_store as mst
 
 TTL = 60.0          # 이만큼 지나면 뒤에서 다시 잰다
 MAX_AGE = 180.0     # 이보다 묵은 값은 안 그린다
@@ -120,7 +121,7 @@ def compose_prefix(project: str, root: str) -> str:
     = 부모 폴더 이름, 그 밖(.claude/worktrees/<name>) = 자기 폴더 이름. 이름은 소문자·[^a-z0-9_-]+ → '-'·양끝 -/_ 제거."""
     import marina_session as ms
     try:
-        proot = str(ms.project_root(project))
+        proot = str(mst.project_root(project))
     except Exception:
         proot = ""
     if proot and root == proot:

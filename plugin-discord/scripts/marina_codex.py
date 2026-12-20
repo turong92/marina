@@ -22,6 +22,9 @@ import marina_discord_usage as du
 import marina_discord_deliver as dd
 import marina_discord_tools as dt
 import marina_session as ms
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_threads as mth
 
 KIND = "codex"
 DEFAULT_CATEGORY = "chat-bot"
@@ -40,8 +43,8 @@ CODEX_RULES = (
     "- 상대가 볼 결과물(스펙·보고서 md, HTML·목업, 스크린샷)을 만들면 mcp__marina__share_file 에 넘기고, "
     "돌려받은 파일을 reply 로 첨부하며 열어보기 주소를 reply 본문에 넣는다.\n"
     "- 터미널에서 직접 받은 지시의 답은 터미널에 둬도 된다.\n"
-    + ms.REPORT_RULE
-    + ms.ROOM_SEND_RULE
+    + mru.REPORT_RULE
+    + mru.ROOM_SEND_RULE
 )
 
 
@@ -55,7 +58,7 @@ def codex_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def codex_home(account: str) -> Path:
-    return ms.marina_home() / "accounts" / f"codex-{account}"
+    return mst.marina_home() / "accounts" / f"codex-{account}"
 
 
 def _q(value: str) -> str:
@@ -70,7 +73,7 @@ def trust_args(root: str) -> list[str]:
 
 def _mcp_env(sdir: Path) -> dict[str, str]:
     """MCP 서버는 코덱스 env 를 물려받지 않는다(S4) — 서버가 쓸 변수는 env 칸에 따로 적는다."""
-    env = {"DISCORD_STATE_DIR": str(sdir), "MARINA_HOME": str(ms.marina_home()), "MARINA_ROOM_KIND": KIND}
+    env = {"DISCORD_STATE_DIR": str(sdir), "MARINA_HOME": str(mst.marina_home()), "MARINA_ROOM_KIND": KIND}
     for k in ("MARINA_DISCORD_API", "MARINA_CHANNELS_DIR", "MARINA_CODEX_SESSIONS"):
         if os.environ.get(k):
             env[k] = os.environ[k]
@@ -149,8 +152,8 @@ def turn_from_terminal(rollout: Path, channel: Any) -> bool:
     for o in reversed(_objs(_tail_lines(rollout, BUSY_TAIL))):
         p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
         if o.get("type") == "event_msg" and p.get("type") == "user_message":
-            chans = ms._chans(channel)
-            return not any(m.group(1) in chans for m in ms._CHANNEL_TAG.finditer(json.dumps(str(p.get("message") or ""))))
+            chans = mth._chans(channel)
+            return not any(m.group(1) in chans for m in mth._CHANNEL_TAG.finditer(json.dumps(str(p.get("message") or ""))))
     return False
 
 
@@ -334,10 +337,10 @@ def inbound_pairs(rollout: Path, channel: Any) -> list[tuple[str, str]]:
             text = fh.read().decode("utf-8", "ignore")
     except OSError:
         return []
-    chans = ms._chans(channel)
+    chans = mth._chans(channel)
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for m in ms._CHANNEL_TAG.finditer(text):
+    for m in mth._CHANNEL_TAG.finditer(text):
         if m.group(1) in chans and m.group(2) not in seen:
             seen.add(m.group(2))
             out.append((m.group(2), m.group(1)))
@@ -610,7 +613,7 @@ def selecting(tmux: str) -> bool:
 def unanswered_mid(rec: dict[str, Any], rollout: Path) -> str:
     """받은 지시 중 아직 reply 로 답하지 않은 마지막 것의 message_id, 없으면 "".
     답했다 = replied.json.mid 가 마지막 지시이거나 그 뒤. 목록에 없는 mid 는 숫자(스노우플레이크)면 크기로 비교한다."""
-    return dd.unanswered_from(rec, inbound_ids(rollout, ms.room_chans(rec)))
+    return dd.unanswered_from(rec, inbound_ids(rollout, mth.room_chans(rec)))
 
 
 # ── 상태 묶음(marina_engine.REQUIRED) — 호출부가 쓰던 꼴 그대로 ──

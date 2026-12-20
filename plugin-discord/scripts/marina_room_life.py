@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tarfile
 import time
+import marina_room_rules as mru
+import marina_room_store as mst
 
 
 LOCK_OWNER = "marina-session"
@@ -26,7 +28,7 @@ GONE_GRACE_S = 120          # 워크트리가 이만큼 넘게 계속 없을 때
 
 def _dev(s: dict[str, Any]) -> bool:
     import marina_session as ms
-    return s.get("kind") not in ms.CHAT_KINDS and bool(s.get("root"))
+    return s.get("kind") not in mru.CHAT_KINDS and bool(s.get("root"))
 
 
 def _git_lock_info(root: Path) -> "dict[str, Any] | None":
@@ -131,7 +133,7 @@ def archive_marks_dir() -> Path:
     """자동 GC 가 폴더를 지우기 직전에 root 마다 파일 하나로 남기는 표식 — <sha1(realpath(root))>.json =
     {root, branch, head, backup, at, reason}. 파일 하나씩이라 GC 와 데몬이 서로 덮어쓸 일이 없다."""
     import marina_session as ms
-    return ms.marina_home() / "worktree-archive"
+    return mst.marina_home() / "worktree-archive"
 
 
 def archive_mark_file(root: "str | Path") -> Path:
@@ -212,7 +214,7 @@ def reconcile_gone(now: float | None = None) -> list[str]:
             return []
     if archived_now:
         try:
-            dc = ms.Discord(ms.read_token(ms.load_config()))
+            dc = ms.Discord(mst.read_token(ms.load_config()))
             for s in archived_now:
                 if s.get("channelId"):
                     set_archived_topic(dc, str(s["channelId"]), True)
@@ -299,7 +301,7 @@ def stop_room_docker(rec: dict[str, Any], sd: Path) -> list[str]:
     한계: sessions.json 에 없는 claude(형이 터미널에서 직접 띄운 것)는 모른다. 원격 런타임 컨테이너는 이 맥 도커에 없어 빠진다."""
     import marina_session as ms
     root, exe = str(rec.get("root") or ""), _docker_exe()
-    if not root or not exe or rec.get("kind") in ms.CHAT_KINDS:
+    if not root or not exe or rec.get("kind") in mru.CHAT_KINDS:
         return []
     lockf = ms._try_lock(sd / "docker.lock", 30.0)
     if not lockf:
@@ -308,13 +310,13 @@ def stop_room_docker(rec: dict[str, Any], sd: Path) -> list[str]:
         me = (rec.get("project"), rec.get("task"))
         if any(ms.tmux_alive(str(o.get("tmux") or "")) for o in ms.load_sessions()
                if os.path.realpath(str(o.get("root") or "")) == os.path.realpath(root)
-               and ((o.get("project"), o.get("task")) == me or o.get("kind") not in ms.CHAT_KINDS)):
+               and ((o.get("project"), o.get("task")) == me or o.get("kind") not in mru.CHAT_KINDS)):
             return []                        # 이 방이 그새 떴거나 같은 폴더 방이 떠 있다
         projs = _room_projects(exe, root)
         if not projs:
             return []
         keep = _idle_projects(sd)
-        ms._write_json(sd / IDLE_DOCKER_FILE, {"projects": keep + [p for p in projs if p not in keep], "at": time.time()})   # 먼저 적는다(합집합)
+        mst._write_json(sd / IDLE_DOCKER_FILE, {"projects": keep + [p for p in projs if p not in keep], "at": time.time()})   # 먼저 적는다(합집합)
         for p in projs:
             subprocess.run([exe, "compose", "-p", p, "stop", "-t", "10"], capture_output=True, timeout=90)
         return projs
@@ -421,7 +423,7 @@ def _git_ok(repo: Path, *args: str) -> bool:
 def _project_subrepos(project: str) -> list[str]:
     import marina_session as ms
     try:
-        data = json.loads((ms.marina_home() / "projects.json").read_text(encoding="utf-8"))
+        data = json.loads((mst.marina_home() / "projects.json").read_text(encoding="utf-8"))
         for item in data.get("projects", []):
             if str(item.get("id")) == project:
                 return [str(x) for x in item.get("subrepos") or []]
@@ -482,7 +484,7 @@ def _find_cleanup_archive(root: Path, head: str = "") -> str:
     want = os.path.realpath(str(root))
     if not head:
         return ""
-    for mj in (ms.marina_home() / "cleanup-archive").glob("*/*/*/meta.json"):
+    for mj in (mst.marina_home() / "cleanup-archive").glob("*/*/*/meta.json"):
         day = mj.parent.parent.parent.name
         if not re.fullmatch(r"\d{8}", day):
             continue
@@ -502,7 +504,7 @@ def _restore_workspace_meta(s: dict[str, Any], cdir: str) -> None:
     """보관본의 workspace-meta/(방 별칭 meta.json·overrides.env)를 방의 세션 폴더로 돌려놓는다. 이미 있으면 덮지 않는다."""
     import marina_session as ms
     src = Path(cdir) / "workspace-meta"
-    dest = ms._room_meta_file(s)
+    dest = mst._room_meta_file(s)
     if not dest or not src.is_dir():
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -517,9 +519,9 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
     성공하면 채널에 한 줄·📦 해제·레코드의 archived 제거. 실패는 SessionError(archived 는 그대로 — 방은 안 지운다)."""
     import marina_session as ms
     arch = s.get("archived") or {}
-    root, repo = Path(str(s["root"])), ms.project_root(str(s.get("project") or ""))
+    root, repo = Path(str(s["root"])), mst.project_root(str(s.get("project") or ""))
     if os.path.lexists(root):
-        raise ms.SessionError(f"되살릴 경로에 이미 다른 것이 있어: {root}")
+        raise mst.SessionError(f"되살릴 경로에 이미 다른 것이 있어: {root}")
     root.parent.mkdir(parents=True, exist_ok=True)
     ref = next((r for r in (arch.get("branch"), arch.get("backup")) if r and _git_ok(repo, "rev-parse", "--verify", "-q", f"refs/heads/{r}")), None)
     if ref:
@@ -530,10 +532,10 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
             name = f"backup/restore-{name}"
         cmd = ["worktree", "add", "-b", name, str(root), str(arch["head"])]
     else:
-        raise ms.SessionError("브랜치도 head 커밋도 없어 작업 폴더를 못 되살려 — 보관 상태로 둠")
+        raise mst.SessionError("브랜치도 head 커밋도 없어 작업 폴더를 못 되살려 — 보관 상태로 둠")
     r = subprocess.run(["git", "-C", str(repo), *cmd], capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
-        raise ms.SessionError(f"git worktree add 실패: {(r.stderr or r.stdout).strip()}")
+        raise mst.SessionError(f"git worktree add 실패: {(r.stderr or r.stdout).strip()}")
     subs = _project_subrepos(str(s.get("project") or ""))
     s["_restoreNote"] = (f"루트만 되살렸다 — 서브레포({', '.join(subs)})는 안 붙었어. 대시보드의 서브레포 붙이기(attach)나 "
                          f"attach-detached-subrepos.sh 로 붙여야 해") if subs else ""
@@ -548,7 +550,7 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
             s["_restoreNote"] = (s["_restoreNote"] + "\n" if s["_restoreNote"] else "") + lost
     if s.get("channelId"):
         try:
-            dc = ms.Discord(ms.read_token(ms.load_config()))
+            dc = ms.Discord(mst.read_token(ms.load_config()))
             try:
                 dc.send_message(str(s["channelId"]), "📦 작업 폴더 되살리는 중 — 설치가 필요하면 시간이 걸릴 수 있어" + (f"\n{s['_restoreNote']}" if s["_restoreNote"] else ""))
             except Exception:
@@ -573,12 +575,12 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
     for s in targets:
         try:
             _promote_headless(s)        # tmux 이름이 없으면 tmux_alive("") 가 늘 거짓 — 승격하지 않으면 claude 를 띄운다(리뷰 치명)
-        except ms.SessionError as exc:
+        except mst.SessionError as exc:
             failed.append(f"{s.get('project')}/{s.get('task')}: {exc}")
             continue
         label = f"{s.get('project')}/{s.get('task')}"
         name = str(s.get("tmux") or "")
-        chat = s.get("kind") in ms.CHAT_KINDS
+        chat = s.get("kind") in mru.CHAT_KINDS
         if ms.tmux_alive(name):
             continue
         root = Path(str(s.get("root") or ""))
@@ -597,7 +599,7 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
                 note = s.pop("_restoreNote", "")
                 if note:
                     first = f"[마리나] {note}\n\n{first}" if first else f"[마리나] {note}"
-            except (ms.SessionError, OSError, subprocess.SubprocessError) as exc:
+            except (mst.SessionError, OSError, subprocess.SubprocessError) as exc:
                 failed.append(f"{label}: 보관된 방 — {exc}")
                 continue
         if not s.get("root") or not root.is_dir():
@@ -612,7 +614,7 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
                 mht._drop_ack_reaction(sdir / "access.json")
                 try:                              # 설정에서 바꾼 봇이 재시작으로 따라온다 — 실패해도 재시작은 막지 않는다
                     cfg_now, proj = ms.load_config(), str(s.get("project") or "")
-                    ms.relink_token(sdir, cfg_now, proj, eng.room_token_file(cfg_now, proj))
+                    mst.relink_token(sdir, cfg_now, proj, eng.room_token_file(cfg_now, proj))
                 except Exception:
                     pass
             if chat:
@@ -621,7 +623,7 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
                 eng.adopt_live_session(s)      # 클로드만 — /clear 로 갈아탄 대화면 지금 것으로(지운 대화를 되살리지 않게)
             inbox, taken = room_inbox_take(sdir) if s.get("stateDir") and sdir.is_dir() else ("", None)     # 잠든 동안 온 room-send 글 — 뜰 때 첫 지시에 같이
             try:
-                cwd, argv = ms.session_launch(s, resume=True, first=(first + "\n\n" + inbox) if first and inbox else (first or inbox))
+                cwd, argv = mst.session_launch(s, resume=True, first=(first + "\n\n" + inbox) if first and inbox else (first or inbox))
                 t_launch = time.time()
                 ms.tmux_start(name, cwd, argv, eng.env(s), notify_ref=label, account=eng.tmux_account(s))
             except BaseException:
@@ -639,7 +641,7 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
                     ms.resume_unanswered(s)      # 재시작 전에 받고 못 답한 메시지가 있으면 이어서 답하게
                 except Exception:
                     pass
-        except ms.SessionError as exc:
+        except mst.SessionError as exc:
             failed.append(f"{label}: {exc}")
     return started, failed
 
@@ -647,7 +649,7 @@ def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = 
 def _remove_room_dir(s: dict[str, Any]) -> None:
     """채팅 방을 지울 때 작업 폴더의 rooms/<channelId>/ 를 지운다. 숫자 id 이고, 링크가 아니며, realpath 가 s["root"]/rooms/<id> 일 때만."""
     import marina_session as ms
-    if s.get("kind") not in ms.CHAT_KINDS:
+    if s.get("kind") not in mru.CHAT_KINDS:
         return
     cid = str(s.get("channelId") or "")
     if not re.fullmatch(r"\d{1,25}", cid):
@@ -668,8 +670,8 @@ def teardown(s: dict[str, Any]) -> list[str]:
     if s.get("channelId"):
         try:
             cfg = ms.load_config()
-            ms.Discord(ms.read_token(cfg)).delete_channel(str(s["channelId"]))
-        except ms.DiscordError as exc:
+            ms.Discord(mst.read_token(cfg)).delete_channel(str(s["channelId"]))
+        except mst.DiscordError as exc:
             if exc.code != 404:
                 warnings.append(f"채널 삭제 실패: {exc}")
         except Exception as exc:          # 무슨 실패든 나머지 정리는 끝까지 한다
@@ -678,7 +680,7 @@ def teardown(s: dict[str, Any]) -> list[str]:
         import marina_view
         if s.get("channelId"):
             marina_view.revoke(channel=str(s["channelId"]))
-        if s.get("root") and s.get("kind") not in ms.CHAT_KINDS:
+        if s.get("root") and s.get("kind") not in mru.CHAT_KINDS:
             marina_view.revoke(all_in=str(s["root"]))
     except Exception as exc:
         warnings.append(f"보기 링크 정리 실패: {exc}")
@@ -693,7 +695,7 @@ def teardown(s: dict[str, Any]) -> list[str]:
     except Exception as exc:
         warnings.append(f"방 폴더 정리 실패: {exc}")
     if s.get("stateDir"):
-        ms.remove_state_dir(Path(str(s["stateDir"])))
+        mst.remove_state_dir(Path(str(s["stateDir"])))
     ms.save_sessions([x for x in ms.load_sessions()
                    if not (x.get("project") == s.get("project") and x.get("task") == s.get("task"))])
     return warnings

@@ -29,6 +29,9 @@ from marina_discord_gitsync import (
 import marina_discord_wake as mw
 import marina_hooks_turn as mht
 import marina_room_life as mrl
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_launch as mla
 
 IDLE_DEFAULT_HOURS = 2.0          # 형 결정 ①
 IDLE_MIN_HOURS = 2.0              # 프롬프트 캐시(최장 1시간)보다 충분히 길게 — 캐시가 살아 있는 방은 안 내린다
@@ -217,7 +220,7 @@ def verdict(rec: dict[str, Any], after: float, now: float, full: bool = True) ->
 
 def _idle_log(line: str) -> None:
     """내린 근거 — discord-bot.log 는 1MB 에서 통째로 지워지므로 별도 파일. 5MB 를 넘으면 앞 절반을 자른다."""
-    p = ms.marina_home() / "discord-idle.log"
+    p = mst.marina_home() / "discord-idle.log"
     try:
         if p.exists() and p.stat().st_size > IDLE_LOG_MAX:
             data = p.read_bytes()
@@ -275,7 +278,7 @@ class Idler:
             return None
         try:
             cfg = ms.load_config()
-        except ms.SessionError:
+        except mst.SessionError:
             return None
         after = stop_after(cfg)
         self.last_tick = now
@@ -325,13 +328,13 @@ class Idler:
         recs = ms.load_sessions()
         if not self.sync_cleaned:
             self.sync_cleaned = True                       # 데몬이 뜬 뒤 첫 판: 봇이 중간에 죽어 남은 임시 워크트리 정리
-            cleanup_orphan_worktrees({Path(str(r["root"])) for r in recs if r.get("root") and r.get("kind") not in ms.CHAT_KINDS})
+            cleanup_orphan_worktrees({Path(str(r["root"])) for r in recs if r.get("root") and r.get("kind") not in mru.CHAT_KINDS})
         for rec in recs:
             ref = f"{rec.get('project')}/{rec.get('task')}"
             name = str(rec.get("tmux") or "")
             if not name or not _eligible(rec) or not rec.get("stateDir") or not ms.tmux_alive(name):
                 continue
-            chat = rec.get("kind") in ms.CHAT_KINDS            # 채팅·로비·비서 방: 캐시 유지 글(핑) 없이 컴팩트 규칙만 · git 맞춤은 대상 아님(레포가 아니다)
+            chat = rec.get("kind") in mru.CHAT_KINDS            # 채팅·로비·비서 방: 캐시 유지 글(핑) 없이 컴팩트 규칙만 · git 맞춤은 대상 아님(레포가 아니다)
             try:
                 last = last_activity(rec)
                 if last - mb._session_born(name) <= 1.0:
@@ -453,7 +456,7 @@ class Idler:
         try:
             res = sync_to_origin(Path(str(rec.get("root") or "/nonexistent")), guard=still_idle, lock=lambda: ms.room_lock(sd))
             if res:
-                ms._write_json(sd / "git-sync.json", res)
+                mst._write_json(sd / "git-sync.json", res)
                 mb._log(f"git-sync {ref}: {res}")
         except Exception as exc:
             mb._log(f"git-sync {ref} 실패: {exc!r}")
@@ -508,12 +511,12 @@ class Idler:
         """형(2026-12-17): 작업 폴더는 일회용 — 쉬러 들어간 방의 폴더를 컨테이너를 내린 뒤 바로 지운다(안 올린 파일은 보관, 말 걸면 새로 만든다).
         runtime 의 `marina worktree retire` 로만 부른다(자동 정리와 같은 가드·보관). 못 지우면 폴더를 남기고 로그만. 수동 session stop 은 이 길을 안 탄다."""
         root = str(rec.get("root") or "")
-        if not root or rec.get("kind") in ms.CHAT_KINDS:
+        if not root or rec.get("kind") in mru.CHAT_KINDS:
             return
         try:
-            if not ms.runtime_bin():
+            if not mla.runtime_bin():
                 return
-            cp = ms._run_marina(["worktree", "retire", root], timeout=600)
+            cp = mla._run_marina(["worktree", "retire", root], timeout=600)
             out = (cp.stdout or "").strip().splitlines()
             res = json.loads(out[-1]) if out else {}
             if res.get("removed"):
@@ -540,7 +543,7 @@ def summary(hours: "float | None" = None, started: "float | None" = None) -> str
     """idle-check 첫 줄 — 지금 실효 상태(켜짐/꺼짐·기준 시간·깨우기 수신 확인 여부·봇 상태)."""
     try:
         cfg = ms.load_config()
-    except ms.SessionError:
+    except mst.SessionError:
         cfg = {}
     on = bool(stop_after(cfg))
     after = effective_after(hours, cfg)
@@ -559,7 +562,7 @@ def check_all(hours: "float | None" = None) -> list[dict[str, Any]]:
     """읽기만 — 방마다 내릴 대상인지·아니면 왜. 아무것도 죽이지 않는다."""
     try:
         cfg = ms.load_config()
-    except ms.SessionError:
+    except mst.SessionError:
         cfg = {}
     after = effective_after(hours, cfg)
     now, rows = time.time(), []
@@ -633,7 +636,7 @@ def _keep_state(rec: dict[str, Any]) -> dict[str, Any]:
 
 
 def _keep_save(rec: dict[str, Any], **kw: Any) -> None:
-    ms._write_json(Path(str(rec["stateDir"])) / "keep.json", dict(_keep_state(rec), **kw))
+    mst._write_json(Path(str(rec["stateDir"])) / "keep.json", dict(_keep_state(rec), **kw))
 
 
 def _read(p: Path) -> str:
@@ -658,7 +661,7 @@ def _holding(rec: dict[str, Any], now: float, idle: float) -> bool:
     백그라운드·질문 같은 나머지 '하던 중' 이유는 restart_blockers 가 이미 막는다."""
     try:
         cfg = ms.load_config()
-    except ms.SessionError:
+    except mst.SessionError:
         return False
     k = keep_config(cfg)
     if not k or not progress_open(rec):

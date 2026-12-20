@@ -14,6 +14,9 @@ import subprocess
 import sys
 import time
 import uuid
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_threads as mth
 
 
 def clear_suggest(sd: Path, ch: str, dc: "Discord") -> None:
@@ -31,7 +34,7 @@ def clear_suggest(sd: Path, ch: str, dc: "Discord") -> None:
         return
     try:
         dc._req("PATCH", f"/channels/{ch}/messages/{sug.get('msg')}", {"components": []})
-    except ms.SessionError:
+    except mst.SessionError:
         pass
 
 
@@ -61,7 +64,7 @@ def last_reply_id(transcript: Path) -> str:
         for b in content:
             if not isinstance(b, dict):
                 continue
-            if b.get("type") == "tool_use" and b.get("name") == ms._REPLY_TOOL:
+            if b.get("type") == "tool_use" and b.get("name") == mru._REPLY_TOOL:
                 reply_uses.add(str(b.get("id")))
             elif b.get("type") == "tool_result" and str(b.get("tool_use_id")) in reply_uses:
                 for t in ([b["content"]] if isinstance(b.get("content"), str) else
@@ -104,8 +107,8 @@ def _turn_from_terminal(transcript: Path, ch: Any) -> bool:
         if not texts:
             continue                     # 도구 결과 — 더 위로
         t = "\n".join(texts)
-        chans = ms._chans(ch)
-        return not any(m.group(1) in chans for m in ms._CHANNEL_TAG.finditer(t)) and "<task-notification>" not in t
+        chans = mth._chans(ch)
+        return not any(m.group(1) in chans for m in mth._CHANNEL_TAG.finditer(t)) and "<task-notification>" not in t
     return False
 
 
@@ -119,7 +122,7 @@ def _log_perm_request(s: dict[str, Any], payload: dict[str, Any], note: str = ""
                "agent": payload.get("agent_type") or "", "input": str(inp.get("command") or inp.get("file_path") or json.dumps(inp, ensure_ascii=False))[:2000]}
         if note:
             row["note"] = note
-        p = ms.marina_home() / "perm-requests.jsonl"
+        p = mst.marina_home() / "perm-requests.jsonl"
         fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -135,7 +138,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     start = time.time()
     s = ms._session_from_env()
     tool = str(payload.get("tool_name") or "")
-    if not s or s.get("kind") in ms.CHAT_KINDS or tool in ("AskUserQuestion", "ExitPlanMode", ""):
+    if not s or s.get("kind") in mru.CHAT_KINDS or tool in ("AskUserQuestion", "ExitPlanMode", ""):
         return None
     if tool == "Bash" and payload.get("permission_mode") == "bypassPermissions":
         # 무시 모드에서도 하네스가 복잡한 셸(루프·$(…)·sed -i·rm 글롭)을 판단 못 해 묻는다 — 형 2026-12-06 "이런거좀 안하게".
@@ -143,7 +146,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
         _log_perm_request(s, payload, note="auto-allow")
         return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
     sd, ch = Path(str(s["stateDir"])), str(s["channelId"])
-    if ms._turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), ms.room_chans(s)):
+    if ms._turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), mth.room_chans(s)):
         return None
     _log_perm_request(s, payload)
     _, label, what = mha.tool_activity(tool, payload.get("tool_input") or {})
@@ -151,8 +154,8 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     f, ans = sd / f"perm-{token}.json", sd / f"perm-{token}.answer"
     text = (f"🔐 **권한 요청** — `{tool}` {label}" + (f": {what}" if what else "")
             + f"\n-# {int(wait // 60) or 1}분 안에 안 누르면 터미널 권한 창으로 넘어가")
-    dc = ms.Discord(ms.read_token(ms.load_config()))
-    ms._write_json(f, {"token": token, "msg": ""})      # 버튼보다 먼저 — 빨리 눌러도 '없는 요청'이 안 되게(리뷰 I3)
+    dc = ms.Discord(mst.read_token(ms.load_config()))
+    mst._write_json(f, {"token": token, "msg": ""})      # 버튼보다 먼저 — 빨리 눌러도 '없는 요청'이 안 되게(리뷰 I3)
     msg, answer = "", ""
     import signal
     def _bye(*_: Any) -> None:
@@ -168,9 +171,9 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
                 "components": [{"type": 1, "components": [
                     {"type": 2, "style": 3, "label": "허용", "custom_id": f"mperm:a:{ch}:{token}"},
                     {"type": 2, "style": 4, "label": "거부", "custom_id": f"mperm:d:{ch}:{token}"}]}]}).get("id") or "")
-        except ms.SessionError:
+        except mst.SessionError:
             return None
-        ms._write_json(f, {"token": token, "msg": msg})
+        mst._write_json(f, {"token": token, "msg": msg})
         end = start + wait                            # 훅 시작부터 — 느린 Discord 때문에 훅 제한을 넘지 않게(리뷰 I4)
         while time.time() < end:
             try:
@@ -190,7 +193,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
             note = {"allow": "✅ 허용함", "deny": "⛔ 거부함"}.get(answer, "⌛ 넘어감 — 터미널에서 결정")
             try:
                 dc._req("PATCH", f"/channels/{ch}/messages/{msg}", {"content": text.split("\n")[0] + f"\n-# {note}", "components": []})
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
     if answer == "allow":
         return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
@@ -215,7 +218,7 @@ def hook_question(payload: dict[str, Any], wait: float = QUESTION_HOOK_DEFAULT_W
     import marina_session as ms
     start = time.time()
     s = ms._session_from_env()
-    if not s or s.get("kind") in ms.CHAT_KINDS or payload.get("tool_name") != "AskUserQuestion":
+    if not s or s.get("kind") in mru.CHAT_KINDS or payload.get("tool_name") != "AskUserQuestion":
         return None
     ti = payload.get("tool_input") or {}
     deny = mgd._outgoing_guard("AskUserQuestion", ti, s)
@@ -224,7 +227,7 @@ def hook_question(payload: dict[str, Any], wait: float = QUESTION_HOOK_DEFAULT_W
     import marina_discord_ask as ask
     sd, ch = Path(str(s["stateDir"])), str(s["channelId"])
     # 터미널에서 직접 친 턴이면 터미널 선택창이 맞다 — 카드만 올리고 기다리지 않는다(권한 버튼과 같은 규칙, 리뷰 I2)
-    here = ms._turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), ms.room_chans(s))
+    here = ms._turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), mth.room_chans(s))
     if not ask.post_question(str(sd), ch, ti, started=start, hook_pid=None if here else os.getpid()) or here:
         return None
     st = ask._load(sd) or {}
@@ -325,7 +328,7 @@ def nudge_unanswered(rec: dict[str, Any], transcript: "Path | None") -> bool:
     import marina_session as ms
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     eng = marina_engine.engine_of(rec)
-    if (rec.get("kind") not in ms.CHAT_KINDS and eng.HAS_CHANNEL_PLUGIN) or not rec.get("tmux") or not transcript:
+    if (rec.get("kind") not in mru.CHAT_KINDS and eng.HAS_CHANNEL_PLUGIN) or not rec.get("tmux") or not transcript:
         return False
     mid = eng.unanswered_mid(rec, transcript)      # 코덱스·제미나이는 reply 도구 호출 대신 replied.json 으로 답했는지 본다
     if not mid:
@@ -343,7 +346,7 @@ def nudge_unanswered(rec: dict[str, Any], transcript: "Path | None") -> bool:
     tries = tries + 1 if was == mid else 1
     if tries > NUDGE_TRIES:
         return False
-    ms._write_json(sd / "nudge.json", {"mid": mid, "tries": tries})
+    mst._write_json(sd / "nudge.json", {"mid": mid, "tries": tries})
     import marina_discord_bot as mb
     mb._spawn_type(str(rec["tmux"]), NUDGE_TEXT, str(rec.get("channelId") or ""), "")
     return True
@@ -427,7 +430,7 @@ def session_per_task_on(rec: dict[str, Any]) -> bool:
     파일이 없거나 못 읽으면 꺼짐(= 지금처럼 같은 세션)."""
     import marina_session as ms
     try:
-        rooms = json.loads((ms.marina_home() / "session-per-task.json").read_text(encoding="utf-8")).get("rooms")
+        rooms = json.loads((mst.marina_home() / "session-per-task.json").read_text(encoding="utf-8")).get("rooms")
         return isinstance(rooms, list) and ("*" in rooms or f"{rec.get('project')}/{rec.get('task')}" in rooms)
     except (OSError, ValueError, AttributeError):
         return False
@@ -441,7 +444,7 @@ def _renew_gate(payload: dict[str, Any]) -> "dict[str, Any] | None":
     s = ms._session_from_env()
     if not s or not s.get("stateDir") or s.get("kind") or not marina_engine.engine_of(s).HAS_CHANNEL_PLUGIN or "<channel " not in prompt or is_keep_prompt(prompt):
         return None
-    if not session_per_task_on(s) or not any(m.group(1) == str(s.get("channelId")) for m in ms._CHANNEL_TAG.finditer(prompt)) or ms.slash_command(prompt, str(s["channelId"])):
+    if not session_per_task_on(s) or not any(m.group(1) == str(s.get("channelId")) for m in mth._CHANNEL_TAG.finditer(prompt)) or mth.slash_command(prompt, str(s["channelId"])):
         return None                       # 방 채널 글이 없거나 슬래시 — 판정 모듈을 불러오지 않는다(훅마다 import 비용)
     try:
         import marina_discord_wake as mw
@@ -471,9 +474,9 @@ def _hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
             (Path(str(s["stateDir"])) / "turn-at").write_text(f"{time.time()}\n")
         except OSError:
             pass
-    if not s or s.get("kind") in ms.CHAT_KINDS or not marina_engine.engine_of(s).HAS_CHANNEL_PLUGIN:      # 채팅방(여자친구)엔 세션 명령을 열지 않는다 · 코덱스·제미나이 방은 슬래시 없음(1차 비목표)
+    if not s or s.get("kind") in mru.CHAT_KINDS or not marina_engine.engine_of(s).HAS_CHANNEL_PLUGIN:      # 채팅방(여자친구)엔 세션 명령을 열지 않는다 · 코덱스·제미나이 방은 슬래시 없음(1차 비목표)
         return None
-    hit = ms.slash_command(str(payload.get("prompt") or ""), str(s["channelId"]))
+    hit = mth.slash_command(str(payload.get("prompt") or ""), str(s["channelId"]))
     if not hit:
         return None
     mid, cmd = hit
@@ -530,7 +533,7 @@ def _hook_entry(fast: bool = False) -> list[str]:
                 key = str(k)
     if not key:
         return [sys.executable, str(me)]
-    shim = ms.marina_home() / "bin" / "marina-session-hook"
+    shim = mst.marina_home() / "bin" / "marina-session-hook"
     body = f"""#!/bin/sh
 # 마리나 세션 훅 입구 — 부를 때마다 설치 목록에서 지금 깔린 마리나를 찾아 실행한다(새 버전 = 재시작 없이 적용).
 # 이 파일 본문은 배포마다 바뀌면 안 된다(LaunchAgent 가 실행하는 파일 — 바뀌면 macOS 가 "백그라운드 항목이 추가됨" 알림을 띄운다).

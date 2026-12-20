@@ -18,13 +18,14 @@ from xml.sax.saxutils import escape
 import marina_session as ms
 import marina_discord_launchd as ld
 import marina_reminders as mrm
+import marina_room_store as mst
 
 LABEL = "marina.brief"
 DAYS = "일월화수목금토"          # launchd Weekday: 0·7 = 일요일, 1 = 월요일 …
 
 
 def config_path() -> Path:
-    return ms.marina_home() / "brief.json"
+    return mst.marina_home() / "brief.json"
 
 
 def plist_path() -> Path:
@@ -32,7 +33,7 @@ def plist_path() -> Path:
 
 
 def _last_path() -> Path:
-    return ms.marina_home() / "brief-last"
+    return mst.marina_home() / "brief-last"
 
 
 def load() -> "dict[str, Any] | None":
@@ -46,23 +47,23 @@ def load() -> "dict[str, Any] | None":
         if not isinstance(c, dict):
             raise ValueError
     except ValueError:
-        raise ms.SessionError(f"{config_path()} 이 올바른 JSON 객체가 아니야")
+        raise mst.SessionError(f"{config_path()} 이 올바른 JSON 객체가 아니야")
     ref, msg = str(c.get("ref") or "").strip(), str(c.get("message") or "").strip()
     if not ref or not msg:
-        raise ms.SessionError("brief.json 에는 ref(프로젝트/이름)와 message 가 있어야 해")
+        raise mst.SessionError("brief.json 에는 ref(프로젝트/이름)와 message 가 있어야 해")
     try:
         hour, minute = int(c["hour"]), int(c.get("minute", 0))
         days = [int(d) for d in c.get("weekdays", list(range(7)))]
     except (KeyError, TypeError, ValueError):
-        raise ms.SessionError("brief.json 의 hour(0~23)·minute(0~59)·weekdays(0~7 숫자 목록)를 확인해")
+        raise mst.SessionError("brief.json 의 hour(0~23)·minute(0~59)·weekdays(0~7 숫자 목록)를 확인해")
     if not (0 <= hour <= 23 and 0 <= minute <= 59 and days and all(0 <= d <= 7 for d in days)):
-        raise ms.SessionError("brief.json: hour 0~23, minute 0~59, weekdays 는 비지 않은 0~7(0·7 = 일요일)")
+        raise mst.SessionError("brief.json: hour 0~23, minute 0~59, weekdays 는 비지 않은 0~7(0·7 = 일요일)")
     return {"ref": ref, "message": msg, "hour": hour, "minute": minute, "weekdays": sorted({d % 7 for d in days})}
 
 
 def plist_text(program: "list[str]", cfg: "dict[str, Any]") -> str:
     """RunAtLoad 없음 — 설치하는 순간 바로 돌지 않는다."""
-    home = ms.marina_home()
+    home = mst.marina_home()
     env = {"PATH": ms.daemon_path(), "MARINA_HOME": str(home), "PYTHONUNBUFFERED": "1", "LANG": "en_US.UTF-8"}
     args = "".join("<string>" + escape(a) + "</string>" for a in program)
     envx = "".join("\n    <key>" + escape(k) + "</key><string>" + escape(v) + "</string>" for k, v in env.items())
@@ -97,7 +98,7 @@ def status() -> str:
 def describe() -> str:
     try:
         cfg = load()
-    except ms.SessionError as exc:
+    except mst.SessionError as exc:
         return f"{LABEL}: 설정 오류 — {exc}"
     st = status()
     if cfg is None:
@@ -188,7 +189,7 @@ POLL_ERRORS_MAX = 3          # 잠깐의 5xx·타임아웃은 넘긴다
 NUDGE = ("방금 넣은 아침 브리핑이 채널에 올라온 게 안 보여. 이미 채널에 올렸으면 아무것도 하지 마. "
          "못 올렸으면(Discord 도구는 지금 연결돼 있어) 만든 브리핑을 그대로, 없으면 새로 만들어 reply 로 올려 줘.")
 _DISCORD_EPOCH_MS = 1420070400000
-_POLL_ERRORS = (ms.SessionError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException)
+_POLL_ERRORS = (mst.SessionError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException)
 
 
 def _snowflake(ts: float) -> str:
@@ -267,7 +268,7 @@ def due_reminders(rows: list, now: "datetime.datetime") -> bool:
     for r in rows:
         try:
             at = mrm.parse_when(str(r.get("at")))
-        except ms.SessionError:
+        except mst.SessionError:
             return True             # 꼴이 깨진 줄도 치워야 한다
         if at <= now and float(r.get("nextTryAt") or 0) <= now.timestamp():
             return True
@@ -280,8 +281,8 @@ def run_reminders(now: "datetime.datetime | None" = None) -> str:
     한 건을 보낼 때마다 그 건만 목록에서 지운다 — 중간에 프로세스가 죽어도 보낸 것을 다시 보내지 않는다."""
     import fcntl
     try:
-        ms.marina_home().mkdir(parents=True, exist_ok=True)
-        lk = open(ms.marina_home() / "reminders-run.lock", "w")
+        mst.marina_home().mkdir(parents=True, exist_ok=True)
+        lk = open(mst.marina_home() / "reminders-run.lock", "w")
         fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return "skip:busy"          # 앞 판이 아직 보내는 중(say 가 기다리는 중일 수 있다)
@@ -329,7 +330,7 @@ def _room_moved(r: dict) -> bool:
         return False                # 이 칸이 없던 때 만든 예약 — 이름만 믿는다
     try:
         now_ch = str(ms.find_session(str(r.get("ref"))).get("channelId") or "")
-    except ms.SessionError:
+    except mst.SessionError:
         return False                # 방을 못 찾으면 say 가 알려 준다(여기서 버리지 않는다)
     return bool(now_ch) and now_ch != want
 
@@ -351,7 +352,7 @@ def _send_due(now: "datetime.datetime | None" = None) -> str:
             now = datetime.datetime.now()   # 건마다 다시 — 앞 건이 오래 기다렸을 수 있다(리뷰 S8)
         try:
             at = mrm.parse_when(str(r.get("at")))
-        except ms.SessionError:
+        except mst.SessionError:
             _update_one(rid, None)
             dropped += 1
             continue

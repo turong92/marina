@@ -12,6 +12,8 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+import marina_room_rules as mru
+import marina_room_threads as mth
 
 
 _RM_WORD = re.compile(r"(?<![\w.\-])rm(?=\s)")       # rm · \rm · /bin/rm — --rm · rm-cache 는 아님
@@ -127,7 +129,7 @@ def _inferred_reply_to(s: dict[str, Any], payload: dict[str, Any]) -> str:
     import marina_session as ms
     inp = payload.get("tool_input") or {}
     chat = str(inp.get("chat_id") or "")
-    if chat not in ms.room_chans(s):
+    if chat not in mth.room_chans(s):
         return ""
     # 그 채널(스레드면 그 스레드)에서 온 마지막 지시로 — 방 채널 글을 스레드 답장에 달면 Discord 가 거절한다
     ids = mec.inbound_messages(Path(str(payload.get("transcript_path") or "/nonexistent")), chat)
@@ -149,9 +151,9 @@ def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
     import marina_session as ms
     s = ms._session_from_env()
     inp = payload.get("tool_input") or {}
-    if not s or s.get("kind") in ms.CHAT_KINDS or payload.get("tool_name") != ms._REPLY_TOOL or not isinstance(inp, dict):
+    if not s or s.get("kind") in mru.CHAT_KINDS or payload.get("tool_name") != mru._REPLY_TOOL or not isinstance(inp, dict):
         return None
-    deny = _outgoing_guard(ms._REPLY_TOOL, inp, s)      # 영어 답장은 한 번 돌려보낸다(2026-12-07)
+    deny = _outgoing_guard(mru._REPLY_TOOL, inp, s)      # 영어 답장은 한 번 돌려보낸다(2026-12-07)
     if deny:
         return deny
     new = dict(inp)

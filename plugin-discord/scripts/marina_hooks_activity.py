@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import marina_room_store as mst
 
 
 _TEST_CMD = re.compile(r"\b(pytest|run-affected|test-[\w-]+\.sh|npm (run )?test|gradlew\b.*\btest|jest|vitest|go test|cargo test)")
@@ -42,7 +43,7 @@ def tool_activity(tool: str, inp: dict[str, Any]) -> tuple[str, str, str]:
 
 def dashboard_signal_path() -> Path:
     import marina_session as ms
-    return ms.marina_home() / "discord-dirty"
+    return mst.marina_home() / "discord-dirty"
 
 
 def dashboard_signal() -> None:
@@ -100,7 +101,7 @@ def _mark(dc: "Discord", ch: str, st: dict[str, Any], mid: str, emoji: str) -> N
         return
     try:
         dc.add_reaction(ch, mid, emoji)
-    except ms.SessionError:
+    except mst.SessionError:
         return
     marked.setdefault(mid, []).append(emoji)
     st.setdefault("chans", {})[mid] = str(ch)                 # 스레드 글이면 그 스레드 — 뗄 때 짐작하지 않게
@@ -117,7 +118,7 @@ def _unmark(dc: "Discord", ch: str, st: dict[str, Any], mid: str, emoji: str, ev
         return
     try:
         dc.remove_reaction(ch, mid, emoji)
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     if emoji in marked.get(mid, []):
         marked[mid].remove(emoji)
@@ -160,20 +161,21 @@ def adopt_prompt_threads(rec: dict[str, Any], sd: Path, prompt: str, chans: set[
     사람이 방에서 직접 만든 스레드는 봇이 장부에 적기 전에 훅이 먼저 돌 수 있어 첫 글에 표시가 안 붙었다(리뷰 I-C).
     태그의 chat_id 를 그냥 믿으면 안 된다 — 방 사람이 메시지 본문에 가짜 <channel …> 을 적어 넣으면
     마리나가 엉뚱한 채널에 반응·'입력 중…' 을 쏘게 된다. 그래서 부모를 Discord 에 확인한다."""
+    import marina_room_threads as mth
     import marina_session as ms
     ch = str(rec.get("channelId") or "")
     # 가장 최근 태그부터 — 사전순으로 고르면 방 사람이 본문에 적은 가짜 chat_id("1","2")가 앞서서
     # 진짜 새 스레드가 창 밖으로 밀린다(리뷰 I-2)
-    order = list(dict.fromkeys(m.group(1) for m in ms._CHANNEL_TAG.finditer(prompt or "")))
+    order = list(dict.fromkeys(m.group(1) for m in mth._CHANNEL_TAG.finditer(prompt or "")))
     unknown = [c for c in reversed(order) if c not in chans][:ADOPT_PER_TURN]
     got: set[str] = set()
     for cid in unknown:
         try:
-            info = ms.Discord(ms.read_token(ms.load_config()))._req("GET", f"/channels/{cid}")
-        except ms.SessionError:
+            info = ms.Discord(mst.read_token(ms.load_config()))._req("GET", f"/channels/{cid}")
+        except mst.SessionError:
             continue
         if str(info.get("parent_id") or "") == ch and int(info.get("type") or 0) in _THREAD_TYPES:
-            ms.remember_room_thread(sd, cid)
+            mth.remember_room_thread(sd, cid)
             got.add(str(cid))
     return got
 
@@ -212,6 +214,7 @@ def _activity_fresh(payload: dict[str, Any], min_gap: float = 5.0) -> bool:
 
 
 def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, ch: str, min_gap: float) -> None:
+    import marina_room_threads as mth
     import marina_hooks_turn as mht
     import marina_session as ms
     at = float(payload.get("_at") or time.time())
@@ -220,20 +223,20 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
     prompt = payload.get("hook_event_name") == "UserPromptSubmit"
     # 앱(원격 조작)·터미널에서 직접 들어온 턴은 방에 아무 표시도 하지 않는다 — 그러지 않으면 아무도 말 안 걸었는데
     # '입력 중…' 이 뜨고, 지난 지시에 🛑·도구 이모지가 다시 달린다(방 사람에겐 비서가 혼자 움직이는 것으로 보인다)
-    if not prompt and ms._turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), ms.room_chans(s)):
+    if not prompt and ms._turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), mth.room_chans(s)):
         return
     if prompt:
-        mht.clear_suggest(sd, ch, ms.Discord(ms.read_token(ms.load_config())))    # 새 지시 — 지난 추천 버튼은 바로 뗀다
+        mht.clear_suggest(sd, ch, ms.Discord(mst.read_token(ms.load_config())))    # 새 지시 — 지난 추천 버튼은 바로 뗀다
         if (sd / "question.json").exists():                          # 취소돼 PostToolUse 가 안 온 질문도 정리(리뷰 C2)
             import marina_discord_ask
             marina_discord_ask.done(sd, ch, "지나간 질문")
-    chans = ms.room_chans(s)
+    chans = mth.room_chans(s)
     tr = Path(str(payload.get("transcript_path") or "/nonexistent"))
     pairs = mec.inbound_pairs(tr, chans)
     if prompt:      # 막 받은 메시지는 아직 기록에 없을 수 있다 — 넘겨받은 글에서 직접 읽는다
         text = str(payload.get("prompt") or "")
         def tags() -> list[tuple[str, str]]:
-            return [(m.group(2), m.group(1)) for m in ms._CHANNEL_TAG.finditer(text) if m.group(1) in chans]
+            return [(m.group(2), m.group(1)) for m in mth._CHANNEL_TAG.finditer(text) if m.group(1) in chans]
         tagged = tags()
         if not tagged:
             # 이 방 글이 하나도 없다 — 사람이 방에서 직접 만든 스레드의 첫 글일 수 있다(봇이 장부에 적기 전).
@@ -242,7 +245,7 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
             if new:
                 chans |= new
                 pairs, tagged = mec.inbound_pairs(tr, chans), tags()
-        if not tagged or ms.slash_command(text, chans):
+        if not tagged or mth.slash_command(text, chans):
             return      # 터미널에서 친 말(옛 메시지에 표시 안 함, 리뷰 B-M3) · /compact(마리나가 🗜️ 로 따로 표시)
         known = {m for m, _ in pairs}
         pairs += [t for t in dict.fromkeys(tagged) if t[0] not in known]
@@ -257,13 +260,13 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
     except OSError:
         pass
     stamp.touch()
-    dc = ms.Discord(ms.read_token(ms.load_config()))
+    dc = ms.Discord(mst.read_token(ms.load_config()))
 
     def cof(m: str) -> str:      # 그 글이 있는 채널 — 이번 턴에 읽은 것, 없으면 지난번에 적어 둔 것
         return str(where.get(m) or (st.get("chans") or {}).get(m) or ch)
     try:
         dc._req("POST", f"/channels/{cof(mid) if mid else ch}/typing")
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     if not mid:
         return
@@ -311,9 +314,9 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
                 r = dc._req("POST", f"/channels/{tid}/messages",
                             {"content": line, "flags": 4096, "allowed_mentions": {"parse": []}})
                 st.update(status_tid=tid, status_msg=str(r.get("id") or ""))
-        except ms.SessionError:
+        except mst.SessionError:
             pass
     if _stopped_after(sd, at):
         # 잠금을 오래 쥔 사이 턴 끝·정지가 잠금 없이 정리했다 — 방금 단 것을 되돌린다(리뷰 B-I3)
         clear_marks(dc, ch, st)
-    ms._write_json(sd / "activity.json", st)
+    mst._write_json(sd / "activity.json", st)

@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import marina_session as ms
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_threads as mth
 
 TTL = 600            # agy 를 매 틱 부르지 않게 10분 캐시(숫자판 이름 변경 주기와 같다)
 _cache: Dict[str, Any] = {}
@@ -146,7 +149,7 @@ KIND = "gemini"
 PANE_BLOCKING = ("Do you trust the contents of this project?", "Choose your color scheme", "Terms of Service")
 
 # 클로드 방 규칙 한 벌에서 도구 이름만 바꾼 것(형 2026-12-05 — 축소판 복사본 폐지)
-GEMINI_RULES = ms.channel_rules("gemini")
+GEMINI_RULES = mru.channel_rules("gemini")
 
 
 def gemini_argv(rec: "dict[str, Any]", resume: bool = False, first: str = "") -> "list[str]":
@@ -171,7 +174,7 @@ def gemini_argv(rec: "dict[str, Any]", resume: bool = False, first: str = "") ->
 
 
 def _pending_first(tmux: str) -> Path:
-    return ms.marina_home() / "state" / f"gemini-first-{re.sub(r'[^A-Za-z0-9_.-]', '_', tmux)}"
+    return mst.marina_home() / "state" / f"gemini-first-{re.sub(r'[^A-Za-z0-9_.-]', '_', tmux)}"
 
 
 def _deliver_pending_first(tmux: str) -> None:
@@ -187,7 +190,7 @@ def _deliver_pending_first(tmux: str) -> None:
 
 def gemini_env(sdir: Path) -> "dict[str, str]":
     """전역 agy 플러그인의 MCP·훅이 이 변수로 방을 안다 — 방 밖 agy 실행엔 없으니 아무것도 안 한다."""
-    env = {"DISCORD_STATE_DIR": str(sdir), "MARINA_HOME": str(ms.marina_home()), "MARINA_ROOM_KIND": KIND}
+    env = {"DISCORD_STATE_DIR": str(sdir), "MARINA_HOME": str(mst.marina_home()), "MARINA_ROOM_KIND": KIND}
     for k in ("MARINA_DISCORD_API", "MARINA_CHANNELS_DIR", "MARINA_AGY_BRAIN"):
         if os.environ.get(k):
             env[k] = os.environ[k]
@@ -385,13 +388,13 @@ def context_percent(transcript: Path, window: int = 1_000_000) -> "Optional[int]
 
 def inbound_pairs(transcript: Path, channel: Any) -> "list[tuple[str, str]]":
     """이 방(채널 하나, 또는 방+스레드 집합)으로 받은 지시의 (message_id, 그 글의 chat_id) — USER_INPUT 만, 순서대로, 중복 없이."""
-    chans = ms._chans(channel)
+    chans = mth._chans(channel)
     out: "list[tuple[str, str]]" = []
     seen: "set[str]" = set()
     for o in _objs(transcript):
         if o.get("type") != "USER_INPUT":
             continue
-        for m in ms._CHANNEL_TAG.finditer(json.dumps(str(o.get("content") or ""))):
+        for m in mth._CHANNEL_TAG.finditer(json.dumps(str(o.get("content") or ""))):
             if m.group(1) in chans and m.group(2) not in seen:
                 seen.add(m.group(2))
                 out.append((m.group(2), m.group(1)))
@@ -462,7 +465,7 @@ def screen_accepted(screen: str, marker: str, queued_before: int, known: bool, e
 
 def unanswered_mid(rec: "dict[str, Any]", transcript: Path) -> str:
     """코덱스와 같은 판정(replied.json 대조) — 받은 지시 id 만 transcript 에서 읽는다."""
-    return _dd.unanswered_from(rec, inbound_ids(transcript, ms.room_chans(rec)))
+    return _dd.unanswered_from(rec, inbound_ids(transcript, mth.room_chans(rec)))
 
 
 # ── 상태 묶음(marina_engine.REQUIRED) — 호출부가 쓰던 꼴 그대로 ──
@@ -555,7 +558,7 @@ def is_dev_room(rec: "Dict[str, Any]") -> bool:
 
 
 def config_holder(cfg: "Dict[str, Any]", rec: "Dict[str, Any]") -> "Dict[str, Any]":
-    return ms.project_config(cfg, str(rec.get("project") or ""))
+    return mst.project_config(cfg, str(rec.get("project") or ""))
 
 
 def tmux_account(rec: "Dict[str, Any]") -> str:
@@ -587,15 +590,15 @@ def promote_headless(s: "Dict[str, Any]") -> None:
         return
     project, task = str(s.get("project") or ""), str(s.get("task") or "")
     if not s.get("channelId"):
-        raise ms.SessionError("채널 기록이 없어 상태 폴더를 못 만들어")
+        raise mst.SessionError("채널 기록이 없어 상태 폴더를 못 만들어")
     cfg = ms.load_config()
-    sdir = ms.state_dir(project, task)
-    ms.write_state_dir(sdir, str(s["channelId"]), ms.project_config(cfg, project).get("allow") or [], room_token_file(cfg, project))
+    sdir = mst.state_dir(project, task)
+    mst.write_state_dir(sdir, str(s["channelId"]), mst.project_config(cfg, project).get("allow") or [], room_token_file(cfg, project))
     items = ms.load_sessions()
     hit = next((x for x in items if x.get("project") == project and x.get("task") == task), None)
     for rec in (s, hit):
         if rec is not None:
-            rec.setdefault("tmux", ms.tmux_name(project, task))
+            rec.setdefault("tmux", mst.tmux_name(project, task))
             rec.setdefault("stateDir", str(sdir))
     if hit is not None:
         ms.save_sessions(items)

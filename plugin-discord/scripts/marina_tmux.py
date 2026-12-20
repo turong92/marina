@@ -15,6 +15,9 @@ import sys
 import threading
 import time
 import uuid
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_launch as mla
 
 
 def _tmux_exe() -> str:
@@ -126,7 +129,7 @@ def clean_env_prefix(extra: dict[str, str]) -> list[str]:
     자식 세션이 되고 트랜스크립트 저장이 꺼진다(실측 2026-09-10)."""
     import marina_session as ms
     out = ["/usr/bin/env", "-i"]
-    out += [f"{k}={os.environ[k]}" for k in ms._KEEP_ENV if os.environ.get(k)]
+    out += [f"{k}={os.environ[k]}" for k in mru._KEEP_ENV if os.environ.get(k)]
     out.append("TERM=xterm-256color")
     out += [f"{k}={v}" for k, v in extra.items()]
     return out
@@ -141,7 +144,7 @@ def _launch_script(name: str, cmd: str, sdir: str) -> str:
     한계는 감싸기(알림 셸·계정 토큰 셸)와 이스케이프에 따라 달라지므로 미리 재지 않고,
     tmux 가 거절했을 때만 이 길로 간다."""
     import marina_session as ms
-    base = Path(sdir) if sdir and Path(sdir).is_dir() else ms.marina_home() / "launch"
+    base = Path(sdir) if sdir and Path(sdir).is_dir() else mst.marina_home() / "launch"
     sh = base / f"launch-{re.sub(r'[^A-Za-z0-9_-]', '-', name)}.sh"
     try:
         base.mkdir(parents=True, exist_ok=True)
@@ -153,7 +156,7 @@ def _launch_script(name: str, cmd: str, sdir: str) -> str:
             fh.write("#!/bin/sh\nexec " + cmd + "\n")
         os.replace(tmp, sh)
     except OSError as exc:
-        raise ms.SessionError(f"긴 기동 명령을 파일로 못 썼어: {exc}") from None
+        raise mst.SessionError(f"긴 기동 명령을 파일로 못 썼어: {exc}") from None
     return shlex.join(["/bin/sh", str(sh)])
 
 
@@ -187,12 +190,12 @@ def tmux_start(name: str, cwd: Path, argv: list[str], env_extra: dict[str, str],
         cmd = _launch_script(name, cmd, env_extra.get("DISCORD_STATE_DIR") or "")
         r = ms._tmux("new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", str(cwd), cmd)
     if r.returncode != 0:
-        raise ms.SessionError(f"tmux 실행 실패: {(r.stderr or r.stdout).strip()}"
+        raise mst.SessionError(f"tmux 실행 실패: {(r.stderr or r.stdout).strip()}"
                            + (f" (스크립트로 다시 해 봤고, 처음은: {first})" if first else ""))
     sdir = env_extra.get("DISCORD_STATE_DIR") or ""
     if sdir and Path(sdir).is_dir():
         try:
-            ran = account or (Path(tok).stem if tok and Path(tok).is_file() and Path(tok).stat().st_size > 0 else ms.ACCOUNT_DEFAULT)
+            ran = account or (Path(tok).stem if tok and Path(tok).is_file() and Path(tok).stat().st_size > 0 else mla.ACCOUNT_DEFAULT)
             (Path(sdir) / "account-running").write_text(ran + "\n", encoding="utf-8")
             if not account:     # 클로드 방만 — 다음에 깰 때 이 계정으로(_last_account)
                 (Path(sdir) / ms.ACCOUNT_LAST).write_text(ran + "\n", encoding="utf-8")
@@ -203,14 +206,14 @@ def tmux_start(name: str, cwd: Path, argv: list[str], env_extra: dict[str, str],
     engine = {"codex": ("codex", "코덱스"), "agy": ("gemini", "제미나이")}.get(argv[0] if argv else "")
     if not ms.tmux_alive(name):
         if engine:
-            raise ms.SessionError(f"{argv[0]} 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && {argv[0]}")
-        raise ms.SessionError(f"claude 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && claude --channels {ms.PLUGIN}")
+            raise mst.SessionError(f"{argv[0]} 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && {argv[0]}")
+        raise mst.SessionError(f"claude 가 바로 꺼졌어 — 직접 확인: cd {shlex.quote(str(cwd))} && claude --channels {mru.PLUGIN}")
     if engine:
         import marina_engine
         phrase = marina_engine.engine_of({"kind": engine[0]}).boot_check(name)
         if phrase:                 # 업데이트·신뢰 창 같은 막는 화면 — 입력을 조용히 삼키는 방을 만들지 않는다
             ms.tmux_stop(name)
-            raise ms.SessionError(f"{engine[1]}가 '{phrase}' 창에서 멈춰 있어")
+            raise mst.SessionError(f"{engine[1]}가 '{phrase}' 창에서 멈춰 있어")
     _save_launch_env(env_extra.get("DISCORD_STATE_DIR") or "")
 
 
@@ -259,12 +262,12 @@ def launched_by() -> str:
 
 def _login_env_path() -> Path:
     import marina_session as ms
-    return ms.marina_home() / "login-env.json"
+    return mst.marina_home() / "login-env.json"
 
 
 def _login_env_fail_path() -> Path:
     import marina_session as ms
-    return ms.marina_home() / "login-env.fail"
+    return mst.marina_home() / "login-env.fail"
 
 
 def _login_env_read(fresh: bool) -> "dict[str, str] | None":
@@ -359,8 +362,8 @@ def login_env() -> "dict[str, str] | None":
     except OSError:
         pass
     try:
-        ms.marina_home().mkdir(parents=True, exist_ok=True)
-        lock = open(ms.marina_home() / "login-env.lock", "w")
+        mst.marina_home().mkdir(parents=True, exist_ok=True)
+        lock = open(mst.marina_home() / "login-env.lock", "w")
     except OSError:
         return stale
     import fcntl
@@ -386,7 +389,7 @@ def login_env() -> "dict[str, str] | None":
         with contextlib.suppress(OSError):
             _login_env_fail_path().unlink()
         try:
-            ms._write_json(_login_env_path(), env)
+            mst._write_json(_login_env_path(), env)
         except OSError:
             pass
         print(f"login-env: 로그인 셸 환경 갱신 (PATH {len(env['PATH'].split(':'))}개 항목)", file=sys.stderr)
@@ -421,7 +424,7 @@ def _save_launch_env(sdir: str) -> None:
     if not sdir or not Path(sdir).is_dir() or launched_by() != "human":
         return
     try:
-        ms._write_json(Path(sdir) / "launch-env.json", {**{k: os.environ[k] for k in _LAUNCH_ENV_KEYS if os.environ.get(k)}, "by": "human"})
+        mst._write_json(Path(sdir) / "launch-env.json", {**{k: os.environ[k] for k in _LAUNCH_ENV_KEYS if os.environ.get(k)}, "by": "human"})
     except OSError:
         pass
 
@@ -502,7 +505,7 @@ def room_lock(sd: Any, wait: float = 0.0) -> Any:
 
 def _down_mark(name: str) -> Path:
     import marina_session as ms
-    return ms.marina_home() / "tmux-down" / name
+    return mst.marina_home() / "tmux-down" / name
 
 
 def mark_down(name: str) -> None:

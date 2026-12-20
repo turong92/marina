@@ -19,6 +19,7 @@ from typing import Any
 import marina_session as ms
 import marina_forum as mfo
 import marina_hooks_stop as mhs
+import marina_room_store as mst
 
 STATE = "question.json"
 
@@ -118,7 +119,7 @@ def _other(ch: str, i: int) -> dict[str, Any]:
 
 
 def _dc() -> ms.Discord:
-    return ms.Discord(ms.read_token(ms.load_config()))
+    return ms.Discord(mst.read_token(ms.load_config()))
 
 
 def _load(sd: Path) -> dict[str, Any] | None:
@@ -158,7 +159,7 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
         # 뒤 카드는 접어 두고, 앞 질문이 끝나면 봇(pane_ask)이 기록에서 뒤 질문을 다시 올린다
         queued = bool(cur and cur.get("msg") and not dup and any(a is None for a in cur.get("answers") or []))
         if not (_done_after(sd, started) or dup or queued):
-            ms._write_json(sd / STATE, st)
+            mst._write_json(sd / STATE, st)
     finally:
         if lockf:
             lockf.close()
@@ -166,7 +167,7 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
         note = "중복 — 위 카드에서 골라 줘" if dup else "답함" if _done_after(sd, started) else "앞 질문에 답하면 이어서 다시 올릴게"
         try:
             dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
-        except ms.SessionError:
+        except mst.SessionError:
             pass
         return False
     if st["tid"]:
@@ -215,7 +216,7 @@ def wait_answers(sd: Path, ch: str, msg: str, until: float, poll: float = 1.0) -
                 return answers_for(st["questions"], st["answers"])
             if last:
                 st["hookPid"] = None
-                ms._write_json(sd / STATE, st)
+                mst._write_json(sd / STATE, st)
                 return None
         finally:
             if lockf:
@@ -288,11 +289,11 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
             a = picks
         st["answers"][qi] = a
         complete = all(x is not None for x in st["answers"])
-        ms._write_json(sd / STATE, st)
+        mst._write_json(sd / STATE, st)
         try:
             dc._req("PATCH", f"/channels/{channel}/messages/{st['msg']}",
                     {"components": render(channel, st, "입력하는 중…" if complete else "")})
-        except ms.SessionError:
+        except mst.SessionError:
             pass
     finally:
         if lockf:
@@ -394,7 +395,7 @@ def done(sd: Path, ch: str, note: str = "답함") -> None:
     dc = _dc()
     try:
         dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     if st.get("tid"):
         mfo.set_post_state(dc, str(st["tid"]), "진행중")        # 질문이 끝났으니 답 필요를 내린다
@@ -426,7 +427,7 @@ def main(argv: list[str]) -> int:
             print(answer(a.channel, a.user, a.q, picks=picks or None, text=a.text, message=a.message))
         elif a.cmd == "drive":
             drive(a.tmux, a.channel)
-    except ms.SessionError as exc:
+    except mst.SessionError as exc:
         print(str(exc))
     return 0
 

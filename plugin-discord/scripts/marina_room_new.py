@@ -15,6 +15,10 @@ import tempfile
 import time
 import uuid
 import marina_room_life as mrl
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_threads as mth
+import marina_room_launch as mla
 
 
 def preflight(cfg: dict[str, Any], dc: ms.Discord, project: str, task: str,
@@ -23,39 +27,39 @@ def preflight(cfg: dict[str, Any], dc: ms.Discord, project: str, task: str,
     codex = 코덱스 방: claude 대신 codex 와 계정 폴더(auth.json)를 보고, 채널 겹침은 chat-bot 카테고리에서 본다.
     gemini = 제미나이 방: claude 대신 agy 를 보고, 채널 겹침은 프로젝트 카테고리에서 본다."""
     import marina_session as ms
-    pc = ms.project_config(cfg, project)
-    root = ms.project_root(project)
-    tf = ms.project_token_file(cfg, project)     # 프로젝트 토큰이면 전역으로 되돌아가지 않고 분명히 실패한다
+    pc = mst.project_config(cfg, project)
+    root = mst.project_root(project)
+    tf = mst.project_token_file(cfg, project)     # 프로젝트 토큰이면 전역으로 되돌아가지 않고 분명히 실패한다
     if not mtx._tmux_exe():
-        raise ms.SessionError("'tmux' 를 찾지 못했어 (brew install tmux)")
+        raise mst.SessionError("'tmux' 를 찾지 못했어 (brew install tmux)")
     if codex:
         import marina_codex
         if not shutil.which("codex"):
-            raise ms.SessionError("'codex' 를 찾지 못했어 (PATH 확인)")
+            raise mst.SessionError("'codex' 를 찾지 못했어 (PATH 확인)")
         auth = marina_codex.codex_home(marina_codex.codex_cfg(cfg)["account"]) / "auth.json"
         if not auth.is_file() or auth.stat().st_size == 0:
-            raise ms.SessionError(f"코덱스 계정 로그인이 없어: {auth} (CODEX_HOME={auth.parent} codex login)")
+            raise mst.SessionError(f"코덱스 계정 로그인이 없어: {auth} (CODEX_HOME={auth.parent} codex login)")
     elif gemini:
         if not shutil.which("agy"):
-            raise ms.SessionError("'agy' 를 찾지 못했어 (brew install --cask antigravity-cli)")
+            raise mst.SessionError("'agy' 를 찾지 못했어 (brew install --cask antigravity-cli)")
     elif not shutil.which("claude"):
-        raise ms.SessionError("'claude' 를 찾지 못했어 (PATH 확인)")
-    wt = existing or root / ".claude" / "worktrees" / ms.worktree_dirname(task)
-    name, sdir, chan = ms.tmux_name(project, task), ms.state_dir(project, task), ms.channel_name(task)
+        raise mst.SessionError("'claude' 를 찾지 못했어 (PATH 확인)")
+    wt = existing or root / ".claude" / "worktrees" / mst.worktree_dirname(task)
+    name, sdir, chan = mst.tmux_name(project, task), mst.state_dir(project, task), mst.channel_name(task)
     if existing is None and wt.exists():
-        raise ms.SessionError(f"워크트리가 이미 있어: {wt}")
-    if existing is not None and any(s.get("kind") not in ms.CHAT_KINDS and mrl._same_root(s, existing) for s in ms.load_sessions()):
-        raise ms.SessionError(f"이 폴더엔 이미 세션이 있어: {existing}")
+        raise mst.SessionError(f"워크트리가 이미 있어: {wt}")
+    if existing is not None and any(s.get("kind") not in mru.CHAT_KINDS and mrl._same_root(s, existing) for s in ms.load_sessions()):
+        raise mst.SessionError(f"이 폴더엔 이미 세션이 있어: {existing}")
     if ms.tmux_alive(name):
-        raise ms.SessionError(f"tmux 세션이 이미 있어: {name}")
+        raise mst.SessionError(f"tmux 세션이 이미 있어: {name}")
     if sdir.exists():
-        raise ms.SessionError(f"상태 폴더가 이미 있어: {sdir}")
+        raise mst.SessionError(f"상태 폴더가 이미 있어: {sdir}")
     if any(s.get("project") == project and s.get("task") == task for s in ms.load_sessions()):
-        raise ms.SessionError(f"세션 기록이 이미 있어: {project}/{task}")
+        raise mst.SessionError(f"세션 기록이 이미 있어: {project}/{task}")
     dc.list_channels(cfg["guildId"])      # 토큰·서버 확인 — 워크트리를 만들기 전에(첫 실행에도)
     cat = str((marina_codex.codex_cfg(cfg) if codex else pc).get("categoryId") or "")
     if cat and mdr.find_text_channel(dc, cfg["guildId"], cat, chan):
-        raise ms.SessionError(f"Discord 채널이 이미 있어: #{chan}")
+        raise mst.SessionError(f"Discord 채널이 이미 있어: #{chan}")
     return {"root": root, "worktree": wt, "tmux": name, "stateDir": sdir, "channel": chan}
 
 
@@ -65,48 +69,48 @@ def cmd_new_chat(name: str, from_id: str = "", title: str = "", lobby: bool = Fa
     같은 곳)를 함께 쓴다 — 그동안 만든 파일을 어느 채널에서든 본다. from_id 를 주면 그 대화의 복사본으로 이어 간다."""
     import marina_session as ms
     if name.startswith("."):
-        raise ms.SessionError(f"채팅 이름은 '.' 으로 시작할 수 없어: {name!r}")
-    if not lobby and name == ms.LOBBY_TASK:
-        raise ms.SessionError(f"'{ms.LOBBY_TASK}' 는 로비 이름이라 쓸 수 없어")
-    if not lobby and sum(1 for s in ms.load_sessions() if s.get("kind") == "chat") >= ms.CHAT_LIMIT:
-        raise ms.SessionError(f"채팅방은 최대 {ms.CHAT_LIMIT}개까지야 — 안 쓰는 방을 정리한 뒤 다시 해")
+        raise mst.SessionError(f"채팅 이름은 '.' 으로 시작할 수 없어: {name!r}")
+    if not lobby and name == mru.LOBBY_TASK:
+        raise mst.SessionError(f"'{mru.LOBBY_TASK}' 는 로비 이름이라 쓸 수 없어")
+    if not lobby and sum(1 for s in ms.load_sessions() if s.get("kind") == "chat") >= mru.CHAT_LIMIT:
+        raise mst.SessionError(f"채팅방은 최대 {mru.CHAT_LIMIT}개까지야 — 안 쓰는 방을 정리한 뒤 다시 해")
     if from_id:
         try:
             if str(uuid.UUID(from_id)) != from_id.lower():
                 raise ValueError
         except ValueError:
-            raise ms.SessionError(f"대화 ID 형식이 아니야(UUID): {from_id!r}")
-        if not mec.transcript_path(ms.chat_folder(project), from_id.lower()).is_file():
-            raise ms.SessionError(f"chat 폴더의 대화가 아니야(기록 없음): {from_id}")
+            raise mst.SessionError(f"대화 ID 형식이 아니야(UUID): {from_id!r}")
+        if not mec.transcript_path(mth.chat_folder(project), from_id.lower()).is_file():
+            raise mst.SessionError(f"chat 폴더의 대화가 아니야(기록 없음): {from_id}")
     cfg = ms.load_config()
     if not isinstance(cfg["projects"].get(project), dict):
         cfg["projects"][project] = {"categoryId": None, "allow": []}     # 허용 목록 비움 = chat 역할로만
-        ms.save_config(cfg)
-    dc = ms.Discord(ms.read_token(cfg))
-    tmux, sdir = ms.tmux_name(project, name), ms.state_dir(project, name)
-    chan = ms.LOBBY_CHANNEL if lobby else ms.channel_name(name)
-    folder = ms.chat_folder(project)
-    tf = ms.project_token_file(cfg, project)     # 프로젝트 토큰이면 전역으로 되돌아가지 않고 분명히 실패한다
+        mst.save_config(cfg)
+    dc = ms.Discord(mst.read_token(cfg))
+    tmux, sdir = mst.tmux_name(project, name), mst.state_dir(project, name)
+    chan = mru.LOBBY_CHANNEL if lobby else mst.channel_name(name)
+    folder = mth.chat_folder(project)
+    tf = mst.project_token_file(cfg, project)     # 프로젝트 토큰이면 전역으로 되돌아가지 않고 분명히 실패한다
     if not mtx._tmux_exe():
-        raise ms.SessionError("'tmux' 를 찾지 못했어 (brew install tmux)")
+        raise mst.SessionError("'tmux' 를 찾지 못했어 (brew install tmux)")
     if not shutil.which("claude"):
-        raise ms.SessionError("'claude' 를 찾지 못했어 (PATH 확인)")
+        raise mst.SessionError("'claude' 를 찾지 못했어 (PATH 확인)")
     if ms.tmux_alive(tmux):
-        raise ms.SessionError(f"tmux 세션이 이미 있어: {tmux}")
+        raise mst.SessionError(f"tmux 세션이 이미 있어: {tmux}")
     if sdir.exists():
-        raise ms.SessionError(f"상태 폴더가 이미 있어: {sdir}")
+        raise mst.SessionError(f"상태 폴더가 이미 있어: {sdir}")
     if any(s.get("project") == project and s.get("task") == name for s in ms.load_sessions()):
-        raise ms.SessionError(f"세션 기록이 이미 있어: {project}/{name}")
+        raise mst.SessionError(f"세션 기록이 이미 있어: {project}/{name}")
     dc.list_channels(cfg["guildId"])
     cat = str(cfg["projects"][project].get("categoryId") or "")
     if cat and mdr.find_text_channel(dc, cfg["guildId"], cat, chan):
-        raise ms.SessionError(f"Discord 채널이 이미 있어: #{chan}")
+        raise mst.SessionError(f"Discord 채널이 이미 있어: #{chan}")
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
     mec.ensure_trusted(folder)
     folder = Path(os.path.realpath(str(folder)))
     record = {"project": project, "task": name, "kind": "chat-lobby" if lobby else "chat", "root": str(folder),
-              "tmux": tmux, "stateDir": str(sdir), "rcName": ms.rc_name(project, name), "sessionId": str(uuid.uuid4()),
+              "tmux": tmux, "stateDir": str(sdir), "rcName": mst.rc_name(project, name), "sessionId": str(uuid.uuid4()),
               "createdAt": int(time.time())}
     if title:
         record["title"] = title
@@ -117,21 +121,21 @@ def cmd_new_chat(name: str, from_id: str = "", title: str = "", lobby: bool = Fa
     try:
         cat, role_ok = mdr.ensure_chat_category(dc, cfg, project)
         mdr.ensure_archive(dc, cfg, project, cat)
-        channel_id = dc.create_text_channel(cfg["guildId"], chan, cat, ms.LOBBY_TOPIC if lobby else title)
-        ms.write_state_dir(sdir, channel_id, cfg["projects"][project].get("allow") or [], tf)
+        channel_id = dc.create_text_channel(cfg["guildId"], chan, cat, mru.LOBBY_TOPIC if lobby else title)
+        mst.write_state_dir(sdir, channel_id, cfg["projects"][project].get("allow") or [], tf)
         (sdir / "inbox").mkdir(exist_ok=True)
         mec.write_settings(sdir, chat_root=folder, lobby=lobby, room=channel_id)
         argv = mec.lobby_argv(project, name, record["sessionId"]) if lobby else \
             mec.chat_argv(project, name, record["sessionId"], from_id=from_id.lower(), room_dir=folder)
         ms.tmux_start(tmux, folder, argv, mrt.chat_env(sdir), notify_ref=f"{project}/{name}")
     except Exception as exc:
-        ms.remove_state_dir(sdir)
+        mst.remove_state_dir(sdir)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
-        raise ms.SessionError(str(exc))
+        raise mst.SessionError(str(exc))
     record["channelId"] = channel_id
     items = ms.load_sessions()
     items.append(record)
@@ -141,10 +145,10 @@ def cmd_new_chat(name: str, from_id: str = "", title: str = "", lobby: bool = Fa
         f"역할을 만든 뒤 {project.upper()} 카테고리 권한에 {project} 역할(채널 보기·메시지 보내기·기록 보기)을 추가해")
     try:   # 첫 안내 — 실패해도 방은 연다
         if lobby:
-            dc.send_message(channel_id, ms.LOBBY_GUIDE)
+            dc.send_message(channel_id, mru.LOBBY_GUIDE)
         else:      # 방에서 처음 보는 글 — 세션과 같은 봇 명의로
             ms.Discord(ms.read_token_file(tf)).send_message(channel_id, welcome_text(title or name, bool(from_id)))
-    except ms.SessionError as exc:
+    except mst.SessionError as exc:
         warning = (warning + " / " if warning else "") + f"안내 메시지 실패: {exc}"
     return dict(record, url=f"https://discord.com/channels/{cfg['guildId']}/{channel_id}", warning=warning)
 
@@ -162,53 +166,53 @@ def cmd_dev_lobby(project: str) -> dict[str, Any]:
     """개발 프로젝트 카테고리의 #새-작업 로비. 프로젝트 루트(이미 신뢰된 폴더)에서 도구 없는 제한 세션으로 뜬다.
     첨부 가드 기준은 레포가 아닌 빈 폴더(inbox) — 로비가 레포 파일을 보낼 일은 없다."""
     import marina_session as ms
-    task = ms.LOBBY_TASK
+    task = mru.LOBBY_TASK
     if any(s.get("project") == project and s.get("kind") == "dev-lobby" for s in ms.load_sessions()):
-        raise ms.SessionError("이 프로젝트엔 로비가 이미 있어 ('marina session ls' 로 확인)")
+        raise mst.SessionError("이 프로젝트엔 로비가 이미 있어 ('marina session ls' 로 확인)")
     cfg = ms.load_config()
-    pc = ms.project_config(cfg, project)
-    ms.project_root(project)                     # 등록된 프로젝트인지
-    dc = ms.Discord(ms.read_token(cfg))
-    tmux, sdir = ms.tmux_name(project, task), ms.state_dir(project, task)
+    pc = mst.project_config(cfg, project)
+    mst.project_root(project)                     # 등록된 프로젝트인지
+    dc = ms.Discord(mst.read_token(cfg))
+    tmux, sdir = mst.tmux_name(project, task), mst.state_dir(project, task)
     root = sdir / "home"                      # 레포 루트에서 띄우면 레포 설정·훅·CLAUDE.md 가 섞일 수 있다(리뷰) → 빈 폴더
-    tf = ms.project_token_file(cfg, project)     # 프로젝트 토큰이면 전역으로 되돌아가지 않고 분명히 실패한다
+    tf = mst.project_token_file(cfg, project)     # 프로젝트 토큰이면 전역으로 되돌아가지 않고 분명히 실패한다
     if ms.tmux_alive(tmux) or sdir.exists():
-        raise ms.SessionError(f"로비 흔적이 남아 있어: {tmux} / {sdir}")
+        raise mst.SessionError(f"로비 흔적이 남아 있어: {tmux} / {sdir}")
     root.mkdir(parents=True)
     os.chmod(sdir, 0o700)
     root = Path(os.path.realpath(str(root)))
     mec.ensure_trusted(root)          # 새 폴더는 신뢰 확인창에서 멈추고 그동안 플러그인이 안 뜬다(실측)
     record = {"project": project, "task": task, "kind": "dev-lobby", "root": str(root), "tmux": tmux,
-              "stateDir": str(sdir), "rcName": ms.rc_name(project, task), "sessionId": str(uuid.uuid4()), "createdAt": int(time.time())}
+              "stateDir": str(sdir), "rcName": mst.rc_name(project, task), "sessionId": str(uuid.uuid4()), "createdAt": int(time.time())}
     channel_id = ""
     try:
         cat = mdr.ensure_category(dc, cfg, project)
         mdr.ensure_archive(dc, cfg, project, cat)
-        channel_id = dc.create_text_channel(cfg["guildId"], ms.DEV_LOBBY_CHANNEL, cat, ms.DEV_LOBBY_TOPIC)
-        ms.write_state_dir(sdir, channel_id, pc.get("allow") or [], tf)
+        channel_id = dc.create_text_channel(cfg["guildId"], mru.DEV_LOBBY_CHANNEL, cat, mru.DEV_LOBBY_TOPIC)
+        mst.write_state_dir(sdir, channel_id, pc.get("allow") or [], tf)
         (sdir / "inbox").mkdir(exist_ok=True)
         mec.write_settings(sdir, chat_root=sdir / "inbox", lobby=True)
         ms.tmux_start(tmux, root, mec.lobby_argv(project, task, record["sessionId"], dev=True), mrt.chat_env(sdir),
                    notify_ref=f"{project}/{task}")
     except Exception as exc:
-        ms.remove_state_dir(sdir)
+        mst.remove_state_dir(sdir)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
-        raise ms.SessionError(str(exc))
+        raise mst.SessionError(str(exc))
     record["channelId"] = channel_id
     items = ms.load_sessions()
     items.append(record)
     ms.save_sessions(items)
     try:
-        dc.send_message(channel_id, ms.DEV_LOBBY_GUIDE)
-    except ms.SessionError:
+        dc.send_message(channel_id, mru.DEV_LOBBY_GUIDE)
+    except mst.SessionError:
         pass
     try:
         ensure_new_panel(project)
-    except ms.SessionError:
+    except mst.SessionError:
         pass                                  # 패널은 봇 틱이 다시 보장한다
     return dict(record, url=f"https://discord.com/channels/{cfg['guildId']}/{channel_id}", warning="")
 
@@ -229,8 +233,8 @@ def ensure_new_panel(project: str) -> bool:
     if not lobby or not lobby.get("channelId"):
         return False
     cfg = ms.load_config()
-    pc = ms.project_config(cfg, project)
-    dc = ms.Discord(ms.read_token(cfg))
+    pc = mst.project_config(cfg, project)
+    dc = ms.Discord(mst.read_token(cfg))
     ch = str(lobby["channelId"])
     cur = pc.get("newPanel")
     if isinstance(cur, dict) and cur.get("channelId") == ch and cur.get("messageId") and \
@@ -240,14 +244,14 @@ def ensure_new_panel(project: str) -> bool:
                                           "custom_id": f"marina-new:{project}"}]}
     mid = dc.post_panel(ch, NEW_PANEL_TEXT, [button])
     if not mid:
-        raise ms.SessionError("패널 메시지 ID 를 못 받았어")
+        raise mst.SessionError("패널 메시지 ID 를 못 받았어")
     try:
         dc.pin(ch, mid)
-    except ms.SessionError:
+    except mst.SessionError:
         pass                                  # pin 실패(권한·50개 제한)해도 패널은 쓸 수 있다
     cfg = ms.load_config()                       # 올리는 사이 바뀐 설정을 덮지 않게 다시 읽어 그 키만 고친다
-    ms.project_config(cfg, project)["newPanel"] = {"channelId": ch, "messageId": mid}
-    ms.save_config(cfg)
+    mst.project_config(cfg, project)["newPanel"] = {"channelId": ch, "messageId": mid}
+    mst.save_config(cfg)
     return True
 
 
@@ -278,7 +282,7 @@ def ensure_codex_hub() -> bool:
     cat = str(marina_codex.codex_cfg(cfg).get("categoryId") or "")
     if not cat:
         return False
-    dc = ms.Discord(ms.read_token(cfg))
+    dc = ms.Discord(mst.read_token(cfg))
     guild = str(cfg["guildId"])
     if not any(str(c.get("id")) == cat and c.get("type") == 4 for c in dc.list_channels(guild)):
         return False
@@ -295,10 +299,10 @@ def ensure_codex_hub() -> bool:
     cc = cfg["codex"]
     ch = str(cc.get("newChannelId") or "")
     if not (ch and ch in mdr.channel_ids(dc, guild)):
-        ch = dc.create_text_channel(guild, ms.DEV_LOBBY_CHANNEL, cat, CODEX_NEW_TOPIC)
+        ch = dc.create_text_channel(guild, mru.DEV_LOBBY_CHANNEL, cat, CODEX_NEW_TOPIC)
         fresh = codex_now()
         fresh["codex"]["newChannelId"] = ch
-        ms.save_config(fresh)
+        mst.save_config(fresh)
     cur = cc.get("newPanel")
     rows = [{"type": 1, "components": [{"type": 2, "style": 1, "label": f"🛠 {p} 새 작업 (코덱스)"[:80], "custom_id": f"marina-new:{p}"}
                                         for p in projects[i:i + 5]]} for i in range(0, len(projects), 5)]
@@ -309,18 +313,18 @@ def ensure_codex_hub() -> bool:
         dc.edit_panel(ch, str(cur["messageId"]), CODEX_NEW_PANEL_TEXT, rows)        # 목록이 바뀌면 옛 패널을 고친다(쌓지 않는다)
         fresh = codex_now()
         fresh["codex"]["newPanel"] = {"channelId": ch, "messageId": str(cur["messageId"]), "projects": projects}
-        ms.save_config(fresh)
+        mst.save_config(fresh)
         return False
     mid = dc.post_panel(ch, CODEX_NEW_PANEL_TEXT, rows)
     if not mid:
-        raise ms.SessionError("패널 메시지 ID 를 못 받았어")
+        raise mst.SessionError("패널 메시지 ID 를 못 받았어")
     try:
         dc.pin(ch, mid)
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     fresh = codex_now()
     fresh["codex"]["newPanel"] = {"channelId": ch, "messageId": mid, "projects": projects}
-    ms.save_config(fresh)
+    mst.save_config(fresh)
     return True
 
 
@@ -329,7 +333,7 @@ RESERVED_SLUGS = frozenset(("dev", "develop", "main", "master", "prod", "product
 
 def _branches(project: str) -> "set[str]":
     import marina_session as ms
-    r = subprocess.run(["git", "-C", str(ms.project_root(project)), "for-each-ref", "--format=%(refname)",
+    r = subprocess.run(["git", "-C", str(mst.project_root(project)), "for-each-ref", "--format=%(refname)",
                         "refs/heads", "refs/remotes/origin"], capture_output=True, text=True)
     out = set()
     for ref in r.stdout.split() if r.returncode == 0 else []:
@@ -359,15 +363,15 @@ def suggest_slug(text: str) -> str:
 def unique_slug(project: str, slug: str) -> str:
     """같은 slug 의 워크트리·세션 기록·상태 폴더·git 브랜치가 이미 있거나 dev·main 같은 예약어면 -2, -3 …"""
     import marina_session as ms
-    root = ms.project_root(project)
+    root = mst.project_root(project)
     items = ms.load_sessions()
     branches = _branches(project)
     n = 1
     while True:
         cand = slug if n == 1 else f"{slug}-{n}"
-        if not (cand in RESERVED_SLUGS or cand in branches or (root / ".claude" / "worktrees" / ms.worktree_dirname(cand)).exists()
+        if not (cand in RESERVED_SLUGS or cand in branches or (root / ".claude" / "worktrees" / mst.worktree_dirname(cand)).exists()
                 or any(s.get("project") == project and s.get("task") == cand for s in items)
-                or ms.state_dir(project, cand).exists()):
+                or mst.state_dir(project, cand).exists()):
             return cand
         n += 1
 
@@ -381,7 +385,7 @@ def extract_base(project: str, text: str) -> str:
     if not cands:
         return ""
     cands = [c for c in re.findall(pat + r"\s*시작", text)][::-1] + cands[::-1]      # 우선순위 순
-    root = str(ms.project_root(project))
+    root = str(mst.project_root(project))
     try:
         subprocess.run(["git", "-C", root, "fetch", "--quiet", "origin"], capture_output=True, timeout=30,
                        env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
@@ -426,46 +430,46 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
     codex = 코덱스 방: 채널은 chat-bot 카테고리, tmux 안에서 claude 대신 codex."""
     import marina_session as ms
     if codex and gemini:
-        raise ms.SessionError("--codex 와 --gemini 는 같이 못 써")
+        raise mst.SessionError("--codex 와 --gemini 는 같이 못 써")
     if codex or gemini:
-        if from_id or ms.is_chat_project(project):
-            raise ms.SessionError("--codex·--gemini 는 개발 방(워크트리)만 — --from·채팅 프로젝트와 같이 못 써")
+        if from_id or mth.is_chat_project(project):
+            raise mst.SessionError("--codex·--gemini 는 개발 방(워크트리)만 — --from·채팅 프로젝트와 같이 못 써")
         return _cmd_new_codex(project, task, base, start, title, first) if codex else \
             _cmd_new_gemini(project, task, base, start, title, first)
-    if ms.is_chat_project(project):
+    if mth.is_chat_project(project):
         return cmd_new_chat(task, from_id, title=title, project=project)
     if from_id:
         return cmd_adopt(project, task, from_id)
     cfg = ms.load_config()
-    dc = ms.Discord(ms.read_token(cfg))
+    dc = ms.Discord(mst.read_token(cfg))
     plan = preflight(cfg, dc, project, task)
-    wt = ms.worktree_create(project, task, base)
-    warning = ms.marina_start(wt) if start else ""
+    wt = mla.worktree_create(project, task, base)
+    warning = mla.marina_start(wt) if start else ""
     sdir: Path = plan["stateDir"]
     channel_id = ""
     try:
         cat = mdr.ensure_category(dc, cfg, project)
         mdr.ensure_archive(dc, cfg, project, cat)
         channel_id = dc.create_text_channel(cfg["guildId"], plan["channel"], cat, title)
-        ms.write_state_dir(sdir, channel_id, ms.project_config(cfg, project).get("allow") or [], ms.token_file(cfg, project))
+        mst.write_state_dir(sdir, channel_id, mst.project_config(cfg, project).get("allow") or [], ms.token_file(cfg, project))
         mec.write_settings(sdir)
         if callable(first):
             try:
                 first = first(channel_id)
             except Exception:
                 first = ""
-        ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), ms.session_env(sdir),
+        ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
                    notify_ref=f"{project}/{task}")
     except Exception as exc:
-        ms.remove_state_dir(sdir)
+        mst.remove_state_dir(sdir)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
-        raise ms.SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
+        raise mst.SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
     record = {"project": project, "task": task, "root": str(wt), "channelId": channel_id,
-              "tmux": plan["tmux"], "stateDir": str(sdir), "rcName": ms.rc_name(project, task),
+              "tmux": plan["tmux"], "stateDir": str(sdir), "rcName": mst.rc_name(project, task),
               "createdAt": int(time.time())}
     if title:
         record["title"] = title
@@ -484,12 +488,12 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
     import marina_engine
     mod = marina_engine.engine_of({"kind": "gemini"})
     if "gemini" not in marina_mention.available():
-        raise ms.SessionError("@제미나이 봇 토큰이 없어 — 멘션 봇 설정부터")
+        raise mst.SessionError("@제미나이 봇 토큰이 없어 — 멘션 봇 설정부터")
     cfg = ms.load_config()
-    dc = ms.Discord(ms.read_token(cfg))
+    dc = ms.Discord(mst.read_token(cfg))
     plan = preflight(cfg, dc, project, task, gemini=True)
-    wt = ms.worktree_create(project, task, base)
-    warning = ms.marina_start(wt) if start else ""
+    wt = mla.worktree_create(project, task, base)
+    warning = mla.marina_start(wt) if start else ""
     sdir: Path = plan["stateDir"]
     record = {"project": project, "task": task, "root": str(wt), "kind": mod.KIND,
               "tmux": plan["tmux"], "stateDir": str(sdir), "createdAt": int(time.time())}
@@ -500,7 +504,7 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
         cat = mdr.ensure_category(dc, cfg, project)
         mdr.ensure_archive(dc, cfg, project, cat)
         channel_id = dc.create_text_channel(cfg["guildId"], plan["channel"], cat, title or "제미나이 작업 방")
-        ms.write_state_dir(sdir, channel_id, ms.project_config(cfg, project).get("allow") or [], mod.room_token_file(cfg, project))
+        mst.write_state_dir(sdir, channel_id, mst.project_config(cfg, project).get("allow") or [], mod.room_token_file(cfg, project))
         record["channelId"] = channel_id
         if callable(first):
             try:
@@ -510,13 +514,13 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
         ms.tmux_start(plan["tmux"], wt, mod.argv(record, first=first), mod.env(record),
                    notify_ref=f"{project}/{task}", account=mod.KIND)
     except Exception as exc:
-        ms.remove_state_dir(sdir)
+        mst.remove_state_dir(sdir)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
-        raise ms.SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
+        raise mst.SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
     items = ms.load_sessions()
     items.append(record)
     ms.save_sessions(items)
@@ -536,11 +540,11 @@ def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, 
     import marina_codex
     import marina_engine
     cfg = ms.load_config()
-    dc = ms.Discord(ms.read_token(cfg))
+    dc = ms.Discord(mst.read_token(cfg))
     plan = preflight(cfg, dc, project, task, codex=True)
     account = marina_codex.codex_cfg(cfg)["account"]
-    wt = ms.worktree_create(project, task, base)
-    warning = ms.marina_start(wt) if start else ""
+    wt = mla.worktree_create(project, task, base)
+    warning = mla.marina_start(wt) if start else ""
     sdir: Path = plan["stateDir"]
     record = {"project": project, "task": task, "root": str(wt), "kind": marina_codex.KIND, "codexAccount": account,
               "tmux": plan["tmux"], "stateDir": str(sdir), "createdAt": int(time.time())}
@@ -552,7 +556,7 @@ def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, 
         cat = mdr.ensure_codex_category(dc, cfg)
         mdr.ensure_codex_archive(dc, cfg, cat)
         channel_id = dc.create_text_channel(cfg["guildId"], plan["channel"], cat, title)
-        ms.write_state_dir(sdir, channel_id, ms.project_config(cfg, project).get("allow") or [], ms.token_file(cfg, project))
+        mst.write_state_dir(sdir, channel_id, mst.project_config(cfg, project).get("allow") or [], ms.token_file(cfg, project))
         record["channelId"] = channel_id
         if callable(first):
             try:
@@ -562,13 +566,13 @@ def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, 
         ms.tmux_start(plan["tmux"], wt, eng.argv(record, first=first), eng.env(record),
                    notify_ref=f"{project}/{task}", account=account)
     except Exception as exc:
-        ms.remove_state_dir(sdir)
+        mst.remove_state_dir(sdir)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
-        raise ms.SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
+        raise mst.SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
     items = ms.load_sessions()
     items.append(record)
     ms.save_sessions(items)
@@ -580,46 +584,46 @@ def cmd_adopt(project: str, task: str, from_id: str) -> dict[str, Any]:
     """하던 개발 대화를 Discord 채널로 옮긴다: 워크트리를 만들지 않고 그 대화가 돌던 폴더에서 복사본으로 잇는다.
     실행 환경(marina start)은 건드리지 않는다 — 이미 떠 있을 수 있다."""
     import marina_session as ms
-    ms._check_task(task)
-    from_id = ms._check_uuid(from_id)
+    mst._check_task(task)
+    from_id = mst._check_uuid(from_id)
     tr = mec.find_transcript(from_id)
     if not tr:
-        raise ms.SessionError(f"대화를 찾지 못했어: {from_id}")
+        raise mst.SessionError(f"대화를 찾지 못했어: {from_id}")
     cwd = mec.conversation_home(tr)
-    root = ms.project_root(project)
+    root = mst.project_root(project)
     here = Path(os.path.realpath(cwd)) if cwd else None
     wtroot = root / ".claude" / "worktrees"
     if here is not None and str(here).startswith(str(wtroot) + os.sep) and here.parent != wtroot:
-        raise ms.SessionError(f"워크트리 안 하위 폴더에서 띄운 대화는 옮길 수 없어(워크트리 폴더에서 띄운 대화만): {here}")
+        raise mst.SessionError(f"워크트리 안 하위 폴더에서 띄운 대화는 옮길 수 없어(워크트리 폴더에서 띄운 대화만): {here}")
     inside = here is not None and (here == root or here.parent == wtroot)   # 워크트리 경계 = 세션 root(리뷰 1)
     if not inside:
-        raise ms.SessionError(f"그 대화는 프로젝트 '{project}' 의 폴더에서 한 게 아니야: {cwd or '?'}")
+        raise mst.SessionError(f"그 대화는 프로젝트 '{project}' 의 폴더에서 한 게 아니야: {cwd or '?'}")
     if not here.is_dir():
-        raise ms.SessionError(f"그 대화의 폴더가 지워졌어(워크트리 삭제됨): {here}")
+        raise mst.SessionError(f"그 대화의 폴더가 지워졌어(워크트리 삭제됨): {here}")
     cfg = ms.load_config()
-    dc = ms.Discord(ms.read_token(cfg))
+    dc = ms.Discord(mst.read_token(cfg))
     plan = preflight(cfg, dc, project, task, existing=here)
     sdir: Path = plan["stateDir"]
     record = {"project": project, "task": task, "root": str(here), "tmux": plan["tmux"], "stateDir": str(sdir),
-              "rcName": ms.rc_name(project, task), "sessionId": str(uuid.uuid4()), "forkedFrom": from_id,
+              "rcName": mst.rc_name(project, task), "sessionId": str(uuid.uuid4()), "forkedFrom": from_id,
               "createdAt": int(time.time())}
     channel_id = ""
     try:
         cat = mdr.ensure_category(dc, cfg, project)
         mdr.ensure_archive(dc, cfg, project, cat)
         channel_id = dc.create_text_channel(cfg["guildId"], plan["channel"], cat)
-        ms.write_state_dir(sdir, channel_id, ms.project_config(cfg, project).get("allow") or [], ms.token_file(cfg, project))
+        mst.write_state_dir(sdir, channel_id, mst.project_config(cfg, project).get("allow") or [], ms.token_file(cfg, project))
         mec.write_settings(sdir)
         ms.tmux_start(plan["tmux"], here, mec.claude_argv(project, task, session_id=record["sessionId"], from_id=from_id),
-                   ms.session_env(sdir), notify_ref=f"{project}/{task}")
+                   mla.session_env(sdir), notify_ref=f"{project}/{task}")
     except Exception as exc:
-        ms.remove_state_dir(sdir)
+        mst.remove_state_dir(sdir)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
-        raise ms.SessionError(str(exc))
+        raise mst.SessionError(str(exc))
     record["channelId"] = channel_id
     items = ms.load_sessions()
     items.append(record)
@@ -627,7 +631,7 @@ def cmd_adopt(project: str, task: str, from_id: str) -> dict[str, Any]:
     mrl.lock_root(record)
     try:
         dc.send_message(channel_id, f"🔁 하던 대화를 이어받았어 — `{here}`. 여기서 이어서 지시하면 돼.")
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     return dict(record, url=f"https://discord.com/channels/{cfg['guildId']}/{channel_id}", warning="")
 
@@ -639,8 +643,8 @@ def cmd_ls() -> list[dict[str, Any]]:
     if items:
         try:
             cfg = ms.load_config()
-            ids = mdr.channel_ids(ms.Discord(ms.read_token(cfg)), cfg["guildId"])
-        except ms.SessionError:
+            ids = mdr.channel_ids(ms.Discord(mst.read_token(cfg)), cfg["guildId"])
+        except mst.SessionError:
             ids = None                       # Discord 를 못 봐도 목록은 보여준다
-    return [dict(s, alive=ms.tmux_alive(str(s.get("tmux") or "")), alias=ms.room_alias_of(s),
+    return [dict(s, alive=ms.tmux_alive(str(s.get("tmux") or "")), alias=mst.room_alias_of(s),
                  channel=None if ids is None else str(s.get("channelId")) in ids) for s in items]

@@ -181,7 +181,7 @@ _PREFLIGHT_MODULES = ("marina_session", "marina_discord_rest", "marina_tmux", "m
                        "marina_discord_brief", "marina_codex", "marina_gemini", "marina_engine", "marina_engine_claude", "marina_engine_claude_transcript",
                        "marina_discord_boxes", "marina_discord_tools", "marina_discord_deliver",
                        "marina_board", "marina_board_agents",
-                       "marina_discord_roomsend", "marina_discord_renew", "marina_discord_gitsync", "marina_discord_roles", "marina_forum", "marina_discord_panes", "marina_reminders", "marina_room_tools", "marina_room_mcp", "marina_discord_restart", "marina_discord_failover", "marina_guards", "marina_hooks_turn", "marina_hooks_stop", "marina_hooks_activity", "marina_room_new", "marina_room_life", "marina_room_view", "marina_discord_input", "marina_discord_slash", "marina_discord_meters", "marina_discord_panel", "marina_discord_cli")
+                       "marina_discord_roomsend", "marina_discord_renew", "marina_discord_gitsync", "marina_discord_roles", "marina_forum", "marina_discord_panes", "marina_reminders", "marina_room_tools", "marina_room_mcp", "marina_discord_restart", "marina_discord_failover", "marina_guards", "marina_hooks_turn", "marina_hooks_stop", "marina_hooks_activity", "marina_room_new", "marina_room_life", "marina_room_view", "marina_discord_input", "marina_discord_slash", "marina_discord_meters", "marina_discord_panel", "marina_discord_cli", "marina_room_rules", "marina_room_store", "marina_room_threads", "marina_room_launch")
 
 
 def _claude_home() -> Path:

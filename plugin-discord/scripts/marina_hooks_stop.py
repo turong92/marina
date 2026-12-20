@@ -10,6 +10,9 @@ import json
 import time
 import marina_hooks_turn as mht
 import marina_hooks_activity as mha
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_threads as mth
 
 
 def _hook_target(payload: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -40,10 +43,10 @@ def hook_stop(payload: dict[str, Any]) -> None:
         pass                         # 표식이 없거나 낡았다(그 턴의 Stop 이 안 왔다) — 정상 턴 끝으로
     tr = Path(str(payload.get("transcript_path") or "/nonexistent"))
     ms.dashboard_signal()
-    ids = mec.inbound_messages(tr, ms.room_chans(s))
+    ids = mec.inbound_messages(tr, mth.room_chans(s))
     sd = Path(str(s.get("stateDir") or "/nonexistent"))
     cfg = ms.load_config()
-    dc = ms.Discord(ms.read_token(cfg))
+    dc = ms.Discord(mst.read_token(cfg))
     # 진행 훅(분리 실행)이 반응을 다는 중이면 끝나길 기다린 뒤 읽는다 — 안 그러면 🔧 가 남는다(실사용).
     # 최대 3초: Stop 훅 제한 15초 안에 반응 정리·스레드 접기까지 끝내야 한다(리뷰 I5)
     lockf = _wait_lock(sd / "activity.lock")
@@ -94,10 +97,10 @@ def _clear_locked(s: dict[str, Any], sd: Path, dc: "Discord", ids: list[str]) ->
         try:
             dc._req("PATCH", f"/channels/{tid}/messages/{smsg}",
                     {"content": "✔ 끝" + (f" · {mins}분" if mins else ""), "allowed_mentions": {"parse": []}})
-        except ms.SessionError:
+        except mst.SessionError:
             pass
     if sd.is_dir():
-        ms._write_json(sd / "activity.json", st)
+        mst._write_json(sd / "activity.json", st)
 
 
 def _running_agent_ids(s: dict[str, Any]) -> set[str]:
@@ -162,11 +165,11 @@ def _archive_threads(s: dict[str, Any], dc: "Discord", keep: Any = "") -> None:
         mfo.finish_progress(Path(str(s.get("stateDir") or "")), mid)
         try:
             dc._req("PATCH", f"/channels/{threads[mid]}", {"archived": True})
-        except ms.SessionError:
+        except mst.SessionError:
             pass
     if done:
         # 스레드 기록은 남긴다 — 같은 지시로 다시 progress 하면 그 스레드에 이어 쓰고 Discord 가 다시 연다(리뷰 4)
-        ms._write_json(afile, sorted(archived | set(done))[-200:])
+        mst._write_json(afile, sorted(archived | set(done))[-200:])
 
 
 def close_instruction(s: dict[str, Any], sd: Path, dc: "Discord", mid: str) -> None:
@@ -184,7 +187,7 @@ def close_instruction(s: dict[str, Any], sd: Path, dc: "Discord", mid: str) -> N
             ms._unmark(dc, str(chans.get(mid) or ch), st, mid, e, ever=True)
         for k in ("marked", "ever", "chans"):
             (st.get(k) or {}).pop(mid, None)
-        ms._write_json(sd / "activity.json", st)
+        mst._write_json(sd / "activity.json", st)
     finally:
         if lockf:
             lockf.close()
@@ -202,9 +205,9 @@ def close_instruction(s: dict[str, Any], sd: Path, dc: "Discord", mid: str) -> N
         return
     try:
         dc._req("PATCH", f"/channels/{threads[mid]}", {"archived": True})
-    except ms.SessionError:
+    except mst.SessionError:
         return
-    ms._write_json(afile, sorted(archived | {mid})[-200:])
+    mst._write_json(afile, sorted(archived | {mid})[-200:])
 
 
 def hook_reply_done(payload: dict[str, Any]) -> None:
@@ -212,10 +215,10 @@ def hook_reply_done(payload: dict[str, Any]) -> None:
     import marina_session as ms
     s = ms._session_from_env()
     inp = payload.get("tool_input") or {}
-    if not s or payload.get("tool_name") != ms._REPLY_TOOL or not isinstance(inp, dict):
+    if not s or payload.get("tool_name") != mru._REPLY_TOOL or not isinstance(inp, dict):
         return
     # PostToolUse 의 tool_input 에 PreToolUse 가 채운 reply_to 가 안 올 수 있다 — 같은 규칙으로 다시 정한다
-    mid = str(inp.get("reply_to") or "") or (mgd._inferred_reply_to(s, payload) if s.get("kind") not in ms.CHAT_KINDS else "")
+    mid = str(inp.get("reply_to") or "") or (mgd._inferred_reply_to(s, payload) if s.get("kind") not in mru.CHAT_KINDS else "")
     if not mid:
         return
     mfo.complete_post(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(s.get("project") or "")))),

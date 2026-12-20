@@ -12,6 +12,10 @@ import re
 import time
 import unicodedata
 import uuid
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_threads as mth
+import marina_room_launch as mla
 
 
 _CHAT_CONFIG_NAMES = (".mcp.json", "claude.md", "claude.local.md")
@@ -19,7 +23,7 @@ _CHAT_CONFIG_NAMES = (".mcp.json", "claude.md", "claude.local.md")
 
 def chat_env(sdir: Path) -> dict[str, str]:
     import marina_session as ms
-    return dict(ms.session_env(sdir, chat=True), ENABLE_CLAUDEAI_MCP_SERVERS="false")   # 형의 claude.ai 커넥터 끔
+    return dict(mla.session_env(sdir, chat=True), ENABLE_CLAUDEAI_MCP_SERVERS="false")   # 형의 claude.ai 커넥터 끔
 
 
 TAKE_MAX_FILE = 50 * 1024 * 1024          # 첨부 한 개 — 열어보기 서버 상한(marina_view.MAX_BYTES)과 같다(넘으면 페이지에 못 싣는다, 테스트가 강제)
@@ -71,12 +75,12 @@ def _take_attachment(rec: dict[str, Any], args: dict[str, Any]) -> str:
     원본은 자기 방 수신함 안만(심볼릭 링크·.. 거절), 대상은 그 방 폴더만(방끼리·공개 링크로 안 섞이게). 돌려주는 것은 방 폴더·작업 폴더 기준 경로."""
     import marina_session as ms
     if rec.get("kind") != "chat" or not rec.get("root"):
-        raise ms.SessionError("take_attachment 는 채팅방 전용이야")
+        raise mst.SessionError("take_attachment 는 채팅방 전용이야")
     raw = str(args.get("path") or "").strip()
     if not raw or "\x00" in raw:
-        raise ms.SessionError("path 가 필요해(수신함 파일의 경로나 이름)")
+        raise mst.SessionError("path 가 필요해(수신함 파일의 경로나 이름)")
     if ".." in Path(raw).parts:
-        raise ms.SessionError("'..' 이 든 경로는 쓸 수 없어")
+        raise mst.SessionError("'..' 이 든 경로는 쓸 수 없어")
     inbox = os.path.realpath(str(Path(str(rec["stateDir"])) / "inbox"))
     lex = raw if os.path.isabs(raw) else os.path.join(inbox, raw)
     lex = os.path.normpath(lex)
@@ -85,37 +89,37 @@ def _take_attachment(rec: dict[str, Any], args: dict[str, Any]) -> str:
             rel = os.path.relpath(lex, base)
             break
     else:
-        raise ms.SessionError(f"이 방의 수신함 파일만 가져올 수 있어: {raw}")
+        raise mst.SessionError(f"이 방의 수신함 파일만 가져올 수 있어: {raw}")
     cur = inbox
     for part in Path(rel).parts:            # 중간 폴더·파일이 링크면 거절
         cur = os.path.join(cur, part)
         if os.path.islink(cur):
-            raise ms.SessionError(f"링크는 가져올 수 없어: {raw}")
+            raise mst.SessionError(f"링크는 가져올 수 없어: {raw}")
     if not os.path.isfile(cur):
-        raise ms.SessionError(f"수신함에 그런 파일이 없어: {raw}")
+        raise mst.SessionError(f"수신함에 그런 파일이 없어: {raw}")
     root = Path(os.path.realpath(str(rec["root"])))
     room = str(rec.get("channelId") or "")
     if not re.fullmatch(r"\d{1,25}", room):
-        raise ms.SessionError("이 방의 기록에 채널 id 가 없어")
+        raise mst.SessionError("이 방의 기록에 채널 id 가 없어")
     dest_dir = root / "rooms" / room / "assets"
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
-        raise ms.SessionError("이 방의 첨부 폴더를 만들 수 없어 — 이 컴퓨터 주인에게 알려라")
+        raise mst.SessionError("이 방의 첨부 폴더를 만들 수 없어 — 이 컴퓨터 주인에게 알려라")
     if os.path.realpath(str(dest_dir)) != str(dest_dir):          # 링크로 다른 곳을 가리키면 거절
-        raise ms.SessionError("이 방의 첨부 폴더가 이상해 — 이 컴퓨터 주인에게 알려라")
+        raise mst.SessionError("이 방의 첨부 폴더가 이상해 — 이 컴퓨터 주인에게 알려라")
     try:
         src_fd = os.open(cur, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
-        raise ms.SessionError(f"파일을 열 수 없어: {raw}")
+        raise mst.SessionError(f"파일을 열 수 없어: {raw}")
     tmp = dest_dir / f".take-{uuid.uuid4().hex}.tmp"
     try:
         size = os.fstat(src_fd).st_size
         if size > TAKE_MAX_FILE:
-            raise ms.SessionError(f"파일이 너무 커서({size // 1048576}MB) 가져올 수 없어 — {TAKE_MAX_FILE // 1048576}MB 까지만 돼")
+            raise mst.SessionError(f"파일이 너무 커서({size // 1048576}MB) 가져올 수 없어 — {TAKE_MAX_FILE // 1048576}MB 까지만 돼")
         used = sum(p.stat().st_size for p in dest_dir.rglob("*") if p.is_file())
         if used + size > ms.TAKE_MAX_ROOM:
-            raise ms.SessionError("더 못 가져온다 — 이 방에서 받은 사진이 500MB 를 넘었다. 이 컴퓨터 주인에게 정리를 부탁하라고 알려라")
+            raise mst.SessionError("더 못 가져온다 — 이 방에서 받은 사진이 500MB 를 넘었다. 이 컴퓨터 주인에게 정리를 부탁하라고 알려라")
         stem, ext = _take_name(str(args.get("name") or ""), os.path.basename(cur))
         try:
             with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out, \
@@ -130,7 +134,7 @@ def _take_attachment(rec: dict[str, Any], args: dict[str, Any]) -> str:
                 except FileExistsError:
                     n += 1
         except OSError:
-            raise ms.SessionError("파일을 가져오지 못했어 — 잠시 뒤 다시 해 보고, 계속 안 되면 이 컴퓨터 주인에게 알려라")
+            raise mst.SessionError("파일을 가져오지 못했어 — 잠시 뒤 다시 해 보고, 계속 안 되면 이 컴퓨터 주인에게 알려라")
     finally:
         os.close(src_fd)
         with contextlib.suppress(OSError):
@@ -150,22 +154,22 @@ def _shared_target(args: dict[str, Any]) -> tuple[dict[str, Any], Path, Path, "t
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
     rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
     if not rec:
-        raise ms.SessionError("이 세션의 기록을 찾지 못했어")
+        raise mst.SessionError("이 세션의 기록을 찾지 못했어")
     root = Path(os.path.realpath(str(rec["root"])))
     raw = str(args.get("path") or "")
     if not raw:
-        raise ms.SessionError("path 가 필요해")
+        raise mst.SessionError("path 가 필요해")
     path = Path(os.path.realpath(raw if os.path.isabs(raw) else str(root / raw)))
     if not str(path).startswith(str(root) + os.sep) or not path.is_file():
-        raise ms.SessionError(f"이 폴더 안 파일만 공유할 수 있어: {raw}")
+        raise mst.SessionError(f"이 폴더 안 파일만 공유할 수 있어: {raw}")
     parts_cf = [x.casefold() for x in path.relative_to(root).parts]
     if ".claude" in parts_cf or parts_cf[-1] in _CHAT_CONFIG_NAMES:
-        raise ms.SessionError(f"설정 파일은 공유할 수 없어: {raw}")
+        raise mst.SessionError(f"설정 파일은 공유할 수 없어: {raw}")
     serve_root, block = root, ()
-    if rec.get("kind") in ms.CHAT_KINDS:
+    if rec.get("kind") in mru.CHAT_KINDS:
         room = str(rec.get("channelId") or "")
         if mgd._room_violation(mgd._rooms_segments(root, str(path)), room, False):
-            raise ms.SessionError("다른 방 폴더의 파일은 공유할 수 없어 — 이 방 폴더(rooms/<이 방 id>/) 안 파일만")
+            raise mst.SessionError("다른 방 폴더의 파일은 공유할 수 없어 — 이 방 폴더(rooms/<이 방 id>/) 안 파일만")
         mine = Path(os.path.realpath(str(root / "rooms" / room))) if room else None
         if mine is not None and str(path).startswith(str(mine) + os.sep):
             serve_root = mine                    # 방 폴더 안 페이지는 그 방 폴더만 내주는 렌더 서버로(다른 방 자료를 싣지 못하게)
@@ -179,10 +183,10 @@ def _room_outdir(rec: dict[str, Any], name: str) -> Path:
     같은 이름 페이지끼리 덮어쓴다(리뷰 I1). 받은 첨부(take_attachment)와 같은 울타리."""
     import marina_session as ms
     if rec.get("kind") != "chat" or not rec.get("root"):
-        raise ms.SessionError("이 도구는 채팅방 전용이야")
+        raise mst.SessionError("이 도구는 채팅방 전용이야")
     room = str(rec.get("channelId") or "")
     if not re.fullmatch(r"\d{1,25}", room):        # isdigit() 은 '²' 도 참 — 형제 코드(take_attachment)와 같은 잣대로
-        raise ms.SessionError("이 방의 채널을 찾지 못했어")
+        raise mst.SessionError("이 방의 채널을 찾지 못했어")
     return Path(os.path.realpath(str(rec["root"]))) / "rooms" / room / name
 
 
@@ -192,10 +196,10 @@ def _make_pdf(args: dict[str, Any]) -> str:
     import marina_share
     rec, path, serve_root, block = _shared_target(args)
     if path.suffix.lower() not in (".html", ".htm"):
-        raise ms.SessionError("HTML 만 PDF 로 뽑을 수 있어")
+        raise mst.SessionError("HTML 만 PDF 로 뽑을 수 있어")
     out, why = marina_share.export_pdf(path, serve_root, _room_outdir(rec, "인쇄본"), block=block)
     if not out:
-        raise ms.SessionError(f"PDF 를 뽑지 못했어: {why}")
+        raise mst.SessionError(f"PDF 를 뽑지 못했어: {why}")
     return f"인쇄용 PDF 야 — reply 의 files 로 첨부해:\n{out}"
 
 
@@ -205,22 +209,22 @@ def _make_image(args: dict[str, Any]) -> str:
     import marina_share
     rec, path, serve_root, block = _shared_target(args)
     if path.suffix.lower() not in (".html", ".htm"):
-        raise ms.SessionError("HTML 만 이미지로 뽑을 수 있어")
+        raise mst.SessionError("HTML 만 이미지로 뽑을 수 있어")
     def num(key: str, default: int, lo: int, hi: int) -> int:
         got = args.get(key)
         try:
             v = default if got is None or got == "" else int(got)      # 0 은 기본값이 아니라 범위 오류다(리뷰 S5)
         except (TypeError, ValueError):
-            raise ms.SessionError(f"{key} 는 숫자여야 해")
+            raise mst.SessionError(f"{key} 는 숫자여야 해")
         if not lo <= v <= hi:
-            raise ms.SessionError(f"{key} 는 {lo}~{hi} 사이여야 해")
+            raise mst.SessionError(f"{key} 는 {lo}~{hi} 사이여야 해")
         return v
     width = num("width", marina_share.UPLOAD_WIDTH, 320, 2000)
     slice_h = num("slice", marina_share.UPLOAD_SLICE, 600, 8000)
     files, why = marina_share.export_html(path, serve_root, _room_outdir(rec, "이미지"),
                                           width=width, slice_h=slice_h, block=block)
     if not files:
-        raise ms.SessionError(f"이미지를 뽑지 못했어: {why}")
+        raise mst.SessionError(f"이미지를 뽑지 못했어: {why}")
     return (f"올릴 수 있는 {width}px 이미지야 — reply 의 files 로 첨부해:\n" + "\n".join(str(f) for f in files)
             + (f"\n{why}" if why else ""))
 
@@ -251,32 +255,32 @@ def lobby_tool(name: str, args: dict[str, Any]) -> str:
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
     me = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
     project = str((me or {}).get("project") or mdr.CHAT_PROJECT)
-    dev = not ms.is_chat_project(project)
+    dev = not mth.is_chat_project(project)
     if name == "list_chats":
         rows = [f"- {s.get('title') or s['task']} ({s['task']}): {link.format(s.get('channelId'))}"
-                for s in ms.load_sessions() if s.get("project") == project and s.get("kind") not in ms.LOBBY_KINDS]
+                for s in ms.load_sessions() if s.get("project") == project and s.get("kind") not in mru.LOBBY_KINDS]
         return "\n".join(rows) or ("아직 작업 채널이 없어" if dev else "아직 대화방이 없어")
     if name == "open_chat":
         slug, title = str(args.get("name") or ""), str(args.get("title") or "").strip()
         if not _SLUG.fullmatch(slug):
-            raise ms.SessionError("방 이름은 영문 소문자·숫자·하이픈만 (예: wedding-prep)")
+            raise mst.SessionError("방 이름은 영문 소문자·숫자·하이픈만 (예: wedding-prep)")
         if not title or len(title) > 80:
-            raise ms.SessionError("제목이 필요해(80자 이내)")
+            raise mst.SessionError("제목이 필요해(80자 이내)")
         if re.search(r"[@<>\n\r`]", title):
-            raise ms.SessionError("제목에 @ < > ` 줄바꿈은 쓸 수 없어")
+            raise mst.SessionError("제목에 @ < > ` 줄바꿈은 쓸 수 없어")
         if dev:
             # 서비스 자동 실행은 수 분 걸려 도구 호출이 끊긴다 — 세션 안에서 marina start
             r = ms.cmd_new(project, slug, start=False, title=title)
             try:
-                ms.Discord(ms.read_token(cfg)).send_message(str(r["channelId"]),
+                ms.Discord(mst.read_token(cfg)).send_message(str(r["channelId"]),
                     f"🛠 **'{title}' 작업 채널이야.** 워크트리: `{r['root']}`\n"
                     "• 여기서 지시하면 돼. 서비스가 필요하면 'marina start 해줘' 라고 해.")
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
             return f"열었어: {title} → {r['url']}"
         r = mrw.cmd_new_chat(slug, title=title, project=project)
         return f"열었어: {title} → {r['url']}" + (f"\n(참고: {r['warning']})" if r.get("warning") else "")
-    raise ms.SessionError(f"없는 도구: {name}")
+    raise mst.SessionError(f"없는 도구: {name}")
 
 
 _CHAT_TOOLS_MCP = [
@@ -364,7 +368,7 @@ def _put_members(dc: "Discord", tid: str, uids: list[str], tried: list[str]) -> 
         try:
             dc._req("PUT", f"/channels/{tid}/thread-members/{uid}")
             n += 1
-        except ms.SessionError:
+        except mst.SessionError:
             pass
     return n
 
@@ -378,14 +382,14 @@ def _join_thread(dc: "Discord", sd: Any, channel: str, tid: str, members: int = 
     Leave Thread 를 누른 사람을 부를 때마다 다시 끌어오지 않게(리뷰 S-1)."""
     import marina_session as ms
     tried: list[str] = []
-    asker = ms.asker_id(dc, sd, channel)
+    asker = mth.asker_id(dc, sd, channel)
     joined = _put_members(dc, tid, [asker] if asker else [], tried)      # 열어 달라고 한 사람은 늘 1순위
     if members <= 1:
         # 허용 목록이 있으면 그게 명시적 명단이다 — 관측(최근 발화자)은 그게 없거나,
         # 낡아서 한 명도 못 넣었을 때만 쓴다(리뷰 S-3·S-6)
-        joined += _put_members(dc, tid, ms.room_people(sd, channel), tried)
+        joined += _put_members(dc, tid, mth.room_people(sd, channel), tried)
         if joined == 0:
-            joined += _put_members(dc, tid, ms.recent_room_people(dc, channel), tried)
+            joined += _put_members(dc, tid, mth.recent_room_people(dc, channel), tried)
     if joined:
         return f"방 사람 {joined}명이 들어가 있어(사이드바에 보인다). "
     if members > 1:
@@ -399,21 +403,21 @@ def _join_thread(dc: "Discord", sd: Any, channel: str, tid: str, members: int = 
 def _open_thread(rec: dict[str, Any], args: dict[str, Any]) -> str:
     """이 방에 이름 붙인 주제 스레드를 만든다. 진행 스레드(_progress)와 달리 머리 메시지가 없고 접히지 않는다."""
     import marina_session as ms
-    if rec.get("kind") not in ms.CHAT_KINDS:
-        raise ms.SessionError("open_thread 는 대화방 전용이야")
+    if rec.get("kind") not in mru.CHAT_KINDS:
+        raise mst.SessionError("open_thread 는 대화방 전용이야")
     flat = re.sub(r"\s+", " ", str(args.get("name") or ""))      # 줄바꿈·탭은 공백으로(Cc 라서 먼저 지우면 단어가 붙는다)
     name = "".join(c for c in flat if unicodedata.category(c) not in ("Cc", "Cf")).strip()
     if not name:
-        raise ms.SessionError("스레드 이름이 필요해")
+        raise mst.SessionError("스레드 이름이 필요해")
     if len(name) > 90:
-        raise ms.SessionError("스레드 이름은 90자까지야")
+        raise mst.SessionError("스레드 이름은 90자까지야")
     if re.search(r"[<>@`]", name):                      # 줄바꿈은 위에서 이미 공백으로 바뀐다
-        raise ms.SessionError("스레드 이름에 @ < > ` 는 쓸 수 없어")
+        raise mst.SessionError("스레드 이름에 @ < > ` 는 쓸 수 없어")
     cfg = ms.load_config()
     sd = str(rec.get("stateDir") or "/nonexistent")
     link = f"https://discord.com/channels/{cfg['guildId']}/"
     dc = ms.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
-    same = [t for t, v in ms.room_threads(sd).items() if str(v.get("name") or "") == name]
+    same = [t for t, v in mth.room_threads(sd).items() if str(v.get("name") or "") == name]
     if same:      # 봇은 스레드를 지울 수 없다(Manage Threads 없음) — 같은 이름을 또 만들면 영구히 쌓인다
         try:      # 사람이 손으로 지웠을 수도 있다 — 그때만 장부에서 빼고 새로 만든다(리뷰 I-3·S7)
             info = dc._req("GET", f"/channels/{same[-1]}")
@@ -422,18 +426,18 @@ def _open_thread(rec: dict[str, Any], args: dict[str, Any]) -> str:
                                 int((info or {}).get("member_count") or 0))
             return (f"'{name}' 스레드는 이미 있어 (id {same[-1]})\n{link}{same[-1]}\n"
                     + note + "reply 의 chat_id 를 이 id 로 보내면 돼.")
-        except ms.DiscordError as exc:
+        except mst.DiscordError as exc:
             if exc.code != 404:
                 raise
-            ms.forget_room_threads(sd, same, keep_named=False)
+            mth.forget_room_threads(sd, same, keep_named=False)
     try:
         tid = str(dc._req("POST", f"/channels/{rec['channelId']}/threads",
                           {"name": name, "type": 11, "auto_archive_duration": TOPIC_ARCHIVE_MINS})["id"])
-    except ms.DiscordError as exc:
+    except mst.DiscordError as exc:
         if exc.code == 403:
-            raise ms.SessionError("스레드를 만들 권한이 없어 — 봇 역할에 '공개 스레드 만들기'가 필요해") from None
+            raise mst.SessionError("스레드를 만들 권한이 없어 — 봇 역할에 '공개 스레드 만들기'가 필요해") from None
         raise
-    ms.remember_room_thread(sd, tid, name)      # 훅·깨우기가 이 스레드 글을 이 방 지시로 보게(쓰기 실패는 안 터진다 —
+    mth.remember_room_thread(sd, tid, name)      # 훅·깨우기가 이 스레드 글을 이 방 지시로 보게(쓰기 실패는 안 터진다 —
                                              # 여기서 터지면 세션이 방금 만든 id 를 잃고 또 만든다, 리뷰 I-E)
     note = _join_thread(dc, sd, str(rec["channelId"]), tid)
     return (f"'{name}' 스레드를 열었어 (id {tid})\n{link}{tid}\n"
@@ -445,21 +449,21 @@ def _open_thread(rec: dict[str, Any], args: dict[str, Any]) -> str:
 def _ask_terminal(rec: dict[str, Any], args: dict[str, Any]) -> str:
     """사람이 직접 실행할 명령을 [터미널에서 열기] 링크 버튼으로 채널에 보낸다. 대시보드·runtime 없이 discord 플러그인(marina_termbridge)이 혼자 한다."""
     import marina_session as ms
-    if rec.get("kind") in ms.CHAT_KINDS:
-        raise ms.SessionError("ask_terminal 은 개발 세션 전용이야")
+    if rec.get("kind") in mru.CHAT_KINDS:
+        raise mst.SessionError("ask_terminal 은 개발 세션 전용이야")
     command, why = str(args.get("command") or ""), str(args.get("why") or "").strip()
     if not command.strip():
-        raise ms.SessionError("command 가 필요해")
+        raise mst.SessionError("command 가 필요해")
     import marina_termbridge as tb
     import marina_view as mv
     ask_human = "이 명령은 맥 앞에서 직접 실행해 달라고 형에게 reply 로 부탁해(명령 원문을 같이 적어)"
     cfg = ms.load_config()
     if mv.term_url(cfg, "x") is None:      # 공개 주소(view.publicBase)가 없으면 폰에서 열 링크를 못 만든다 — 터미널도 안 띄운다
-        raise ms.SessionError(f"터미널 링크를 만들지 못했어(view.publicBase 가 설정돼 있지 않아) — {ask_human}")
+        raise mst.SessionError(f"터미널 링크를 만들지 못했어(view.publicBase 가 설정돼 있지 않아) — {ask_human}")
     try:
         token = tb.create(str(rec["root"]), command, why, str(rec.get("channelId") or ""))   # 개행·제어 문자·1500자 초과는 여기서 거부
     except ValueError as exc:
-        raise ms.SessionError(f"터미널을 만들지 못했어({str(exc)[:200]}) — {ask_human}")
+        raise mst.SessionError(f"터미널을 만들지 못했어({str(exc)[:200]}) — {ask_human}")
     url = str(mv.term_url(cfg, token))
     # 보이는 명령 = 실제 명령: 자르지 않고, 명령 안의 백틱보다 긴 울타리로 감싼다
     fence = "`" * max(3, max((len(m) for m in re.findall(r"`+", command)), default=0) + 1)
@@ -467,12 +471,12 @@ def _ask_terminal(rec: dict[str, Any], args: dict[str, Any]) -> str:
     esc_why = re.sub(r"([\\`*_~|>#\[\]()])", r"\\\1", why.replace("@", ""))[:300]   # 마크다운 링크·서식이 렌더되지 않게
     head = ("🖥 " + esc_why + "\n") if why else "🖥 터미널에서 직접 실행해 줘\n"
     try:
-        ms.Discord(ms.read_token(cfg))._req("POST", f"/channels/{rec['channelId']}/messages", {
+        ms.Discord(mst.read_token(cfg))._req("POST", f"/channels/{rec['channelId']}/messages", {
             "content": f"{head}{fence}\n{command}\n{fence}", "allowed_mentions": {"parse": []},
             "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "터미널에서 열기", "url": url}]}]})
     except Exception as exc:        # 버튼을 못 보내도 세션이 막히지 않게 — 같은 안내로(떠 있던 터미널은 치운다)
         tb.revoke(token)
-        raise ms.SessionError(f"터미널 버튼을 못 보냈어({str(exc)[:200]}) — {ask_human}")
+        raise mst.SessionError(f"터미널 버튼을 못 보냈어({str(exc)[:200]}) — {ask_human}")
     return "버튼 보냈어 — 명령이 끝나면 알림이 와. 결과는 형이 넘겨 줄 때까지 기다려."
 
 
@@ -483,7 +487,7 @@ def prune_previews(max_age: float = PREVIEW_KEEP_S) -> int:
     """개발 방 미리보기 그림은 디스코드 첨부로 올라가면(사본이 디스코드에) 다 쓴 중간 파일 — 1시간 지난 것은 지운다.
     정리 없이 1001장·511MB 가 쌓였다(형 2026-11-09 "파일로 던지고 지우면"). 새 미리보기를 만들 때마다 전체를 한 번 훑는다."""
     import marina_session as ms
-    base = ms.marina_home() / "share-previews"
+    base = mst.marina_home() / "share-previews"
     cut, n = time.time() - max_age, 0
     try:
         dirs = list(base.iterdir())
@@ -504,7 +508,7 @@ def _dev_preview_dir(rec: dict[str, Any]) -> Path:
     """개발 세션 미리보기 폴더 — 워크트리 밖(git add 로 딸려 가지 않게) + 상태 폴더 밖(공식 Discord 플러그인이 자기 상태 폴더 안
     파일 첨부를 'refusing to send channel state' 로 거부한다, 2026-10-05 실측)."""
     import marina_session as ms
-    return ms.marina_home() / "share-previews" / f"{rec.get('project')}-{rec.get('task')}"
+    return mst.marina_home() / "share-previews" / f"{rec.get('project')}-{rec.get('task')}"
 
 
 def chat_tool(name: str, args: dict[str, Any]) -> str:
@@ -522,43 +526,43 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
         if not rec or not rec.get("channelId"):
-            raise ms.SessionError("이 세션의 기록을 찾지 못했어")
+            raise mst.SessionError("이 세션의 기록을 찾지 못했어")
         return _ask_terminal(rec, args)
     if name == "take_attachment":
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
         if not rec:
-            raise ms.SessionError("이 세션의 기록을 찾지 못했어")
+            raise mst.SessionError("이 세션의 기록을 찾지 못했어")
         return _take_attachment(rec, args)
     if name in ("remind_at", "remind_list", "remind_cancel"):
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
         if not rec or not rec.get("channelId"):
-            raise ms.SessionError("이 세션의 기록을 찾지 못했어")
+            raise mst.SessionError("이 세션의 기록을 찾지 못했어")
         if rec.get("kind") != "chat":
-            raise ms.SessionError("알림 예약은 대화방 전용이야")
+            raise mst.SessionError("알림 예약은 대화방 전용이야")
         return {"remind_at": mrm._remind_at, "remind_list": mrm._remind_list, "remind_cancel": mrm._remind_cancel}[name](rec, args)
     if name == "open_thread":
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
         if not rec or not rec.get("channelId"):
-            raise ms.SessionError("이 세션의 기록을 찾지 못했어")
+            raise mst.SessionError("이 세션의 기록을 찾지 못했어")
         return _open_thread(rec, args)
     if name == "progress":
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
         if not rec or not rec.get("channelId"):
-            raise ms.SessionError("이 세션의 기록을 찾지 못했어")
+            raise mst.SessionError("이 세션의 기록을 찾지 못했어")
         return ms._progress(rec, args)
     if name in ("make_image", "make_pdf"):
         return _make_image(args) if name == "make_image" else _make_pdf(args)
     if name != "share_file":
-        raise ms.SessionError(f"없는 도구: {name}")
+        raise mst.SessionError(f"없는 도구: {name}")
     import marina_share
     rec, path, serve_root, block = _shared_target(args)
     root = Path(os.path.realpath(str(rec["root"])))
     files, notes = [path], []
-    if rec.get("kind") not in ms.CHAT_KINDS:
+    if rec.get("kind") not in mru.CHAT_KINDS:
         prune_previews()
     cfg = ms.load_config()
     view_url = ""
@@ -579,7 +583,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
         if path.suffix.lower() in (".html", ".htm"):
             # 개발 세션은 레포 밖(상태 폴더)에 — 워크트리에 두면 git add 로 커밋에 딸려 간다(리뷰)
             # 채팅방 미리보기는 아직 방 폴더 밖(맨 위)이라 다른 방이 읽을 수 있다 — make_image·make_pdf 는 rooms/<방>/ 안으로 옮겼다(별건)
-            outdir = root / "미리보기" if rec.get("kind") in ms.CHAT_KINDS else _dev_preview_dir(rec)
+            outdir = root / "미리보기" if rec.get("kind") in mru.CHAT_KINDS else _dev_preview_dir(rec)
             prev, why = marina_share.render_html(path, serve_root, outdir, block=block)
             if not prev:
                 notes.append(f"미리보기를 만들지 못했어({why}) — HTML 파일만 보내")
@@ -588,7 +592,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
                 if why:
                     notes.append(why)
         if path.suffix.lower() in (".md", ".markdown"):
-            outdir = root / "미리보기" if rec.get("kind") in ms.CHAT_KINDS else _dev_preview_dir(rec)
+            outdir = root / "미리보기" if rec.get("kind") in mru.CHAT_KINDS else _dev_preview_dir(rec)
             imgs, why = marina_share.render_md(path, serve_root, outdir, block=block)
             if not imgs:
                 notes.append(f"미리보기를 만들지 못했어({why}) — md 파일만 보내")
@@ -599,7 +603,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
     title = str(args.get("title") or path.stem).replace("@", "").replace("\n", " ")[:80]
     try:
         arch = str(marina_engine.engine_of(rec).config_holder(cfg, rec).get("archiveChannelId") or "")
-    except ms.SessionError:      # 프로젝트 설정이 없는 방 — 자료실 없이 간다
+    except mst.SessionError:      # 프로젝트 설정이 없는 방 — 자료실 없이 간다
         arch = ""
     if arch:
         room = str(rec.get("title") or rec.get("task")).replace("@", "")
@@ -611,13 +615,13 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
         origin = (f" · [원문 보기](<https://discord.com/channels/{cfg['guildId']}/{och}/{mid}>)"
                   if re.fullmatch(r"\d{5,25}", mid) else "")
         try:
-            marina_share.upload_message(ms.Discord(ms.read_token(cfg)).base, ms.read_token(cfg), arch,
+            marina_share.upload_message(ms.Discord(mst.read_token(cfg)).base, mst.read_token(cfg), arch,
                                         f"📎 [{room}] {title}\n원래 방: <#{rec.get('channelId')}>{origin}" + (f"\n열어보기: <{view_url}>" if view_url else ""),
                                         [f for f in files if f not in big])
             notes.append("#자료실 에도 올렸어")
         except Exception as exc:
             notes.append(f"#자료실 올리기 실패: {exc}")
-    if rec.get("kind") not in ms.CHAT_KINDS and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN:
+    if rec.get("kind") not in mru.CHAT_KINDS and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN:
         _remember_share(Path(str(rec.get("stateDir") or "/nonexistent")), files)
     return "reply 의 files 로 첨부할 파일:\n" + "\n".join(str(f) for f in files) + \
         ("\n" + "\n".join(notes) if notes else "")
@@ -656,7 +660,7 @@ def _remember_share(sd: Path, files: list) -> None:
         prev = []
     merged = list(dict.fromkeys(prev + [str(f) for f in files]))
     try:
-        ms._write_json(sd / _SHARE_PENDING, {"files": merged, "ts": time.time()})
+        mst._write_json(sd / _SHARE_PENDING, {"files": merged, "ts": time.time()})
     except OSError:
         pass
 

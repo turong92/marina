@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import json
 import re
+import marina_room_store as mst
+import marina_room_launch as mla
 
 
 ACCOUNT_TOKEN_ENV = "MARINA_ACCOUNT_TOKEN_FILE"
@@ -15,14 +17,14 @@ _ACCOUNT_NAME = re.compile(r"^[a-z0-9]{1,16}$")
 
 def accounts_dir() -> Path:
     import marina_session as ms
-    return ms.marina_home() / "accounts"
+    return mst.marina_home() / "accounts"
 
 
 def accounts() -> list[str]:
     """쓸 수 있는 계정: a + 토큰 파일이 있는 이름들."""
     import marina_session as ms
-    names = sorted(f.stem for f in accounts_dir().glob("*.token") if _ACCOUNT_NAME.match(f.stem) and f.stem != ms.ACCOUNT_DEFAULT)
-    return [ms.ACCOUNT_DEFAULT] + names
+    names = sorted(f.stem for f in accounts_dir().glob("*.token") if _ACCOUNT_NAME.match(f.stem) and f.stem != mla.ACCOUNT_DEFAULT)
+    return [mla.ACCOUNT_DEFAULT] + names
 
 
 def account_label(name: str) -> str:
@@ -39,7 +41,7 @@ def failover_order(cur: str) -> list[str]:
     """cur 가 바닥일 때 넘어갈 계정 순서 — accounts/order 에 적힌 순서가 먼저, 안 적힌 계정은 이름 순으로 그 뒤
     (형 2026-11-17 "A 토큰 다 쓰면 B 쓰지말고 C로"). 쓸 수 없는 계정(토큰 없음)은 뺀다."""
     import marina_session as ms
-    have = [n for n in accounts() if n == ms.ACCOUNT_DEFAULT or ms.account_token_file(n) is not None]
+    have = [n for n in accounts() if n == mla.ACCOUNT_DEFAULT or ms.account_token_file(n) is not None]
     try:
         want = (accounts_dir() / "order").read_text(encoding="utf-8").split()
     except OSError:
@@ -52,7 +54,7 @@ def failover_order(cur: str) -> list[str]:
 def account_token_file(name: str) -> "Path | None":
     """토큰 계정이면 그 파일, a·토큰이 없는 이름이면 None(→ 키체인 로그인 = a 로 뜬다)."""
     import marina_session as ms
-    if name == ms.ACCOUNT_DEFAULT or not _ACCOUNT_NAME.match(name or ""):
+    if name == mla.ACCOUNT_DEFAULT or not _ACCOUNT_NAME.match(name or ""):
         return None
     f = accounts_dir() / f"{name}.token"
     try:
@@ -71,7 +73,7 @@ def _read_name(f: Path) -> str:
 
 def default_account() -> str:
     import marina_session as ms
-    return _read_name(accounts_dir() / "default") or ms.ACCOUNT_DEFAULT
+    return _read_name(accounts_dir() / "default") or mla.ACCOUNT_DEFAULT
 
 
 def _project_accounts() -> dict[str, str]:
@@ -91,7 +93,7 @@ def set_project_account(project: str, name: str) -> None:
     d = _project_accounts()
     d[project] = _check_account(name)
     accounts_dir().mkdir(parents=True, exist_ok=True)
-    ms._write_json(accounts_dir() / "projects.json", d)
+    mst._write_json(accounts_dir() / "projects.json", d)
 
 
 def _project_of(sdir: Path) -> str:
@@ -136,7 +138,7 @@ def _last_account(sdir: Path) -> str:
 def _check_account(name: str) -> str:
     import marina_session as ms
     if name not in accounts():
-        raise ms.SessionError(f"없는 계정이야: {name} (있는 것: {', '.join(accounts())})")
+        raise mst.SessionError(f"없는 계정이야: {name} (있는 것: {', '.join(accounts())})")
     return name
 
 
@@ -180,7 +182,7 @@ def account_origin(sdir: Path, chat: bool = False) -> str:
         return ""
     if keep in accounts():
         return keep
-    return project_account(_project_of(Path(sdir))) or (ms.ACCOUNT_DEFAULT if chat else default_account())
+    return project_account(_project_of(Path(sdir))) or (mla.ACCOUNT_DEFAULT if chat else default_account())
 
 
 def restore_account(sdir: Path) -> None:
@@ -203,4 +205,4 @@ def set_default_account(name: str) -> None:
 def running_account(sdir: "Path | None") -> str:
     """지금 떠 있는 세션이 실제로 쓰는 계정(띄울 때 적은 것). 기록이 없으면 a."""
     import marina_session as ms
-    return (_read_name(Path(sdir) / "account-running") if sdir else "") or ms.ACCOUNT_DEFAULT
+    return (_read_name(Path(sdir) / "account-running") if sdir else "") or mla.ACCOUNT_DEFAULT

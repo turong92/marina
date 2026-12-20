@@ -51,3 +51,7 @@ marina_discord_slash
 marina_discord_meters
 marina_discord_panel
 marina_discord_cli
+marina_room_rules
+marina_room_store
+marina_room_threads
+marina_room_launch

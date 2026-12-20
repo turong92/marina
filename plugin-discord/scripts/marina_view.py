@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import marina_termbridge as tb
+import marina_room_threads as mth
 
 DEFAULT_PORT = 3905
 MAX_BYTES = 50 * 1024 * 1024
@@ -231,7 +232,7 @@ def redact_log(text: str) -> str:
 
 def _chat_roots() -> list[str]:
     import marina_session as ms
-    return ms.chat_roots()
+    return mth.chat_roots()
 
 
 def locate(root: str, token_rel: str, sub: str) -> Optional[Path]:

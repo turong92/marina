@@ -9,6 +9,8 @@ import re
 import sys
 import time
 import marina_engine
+import marina_room_store as mst
+import marina_room_threads as mth
 
 
 THREAD_KINDS = ("진행", "조사", "역할", "리드")      # 인덱스 = 순위. 스레드 이름은 '종류 · 내용', 종류는 올라가기만 한다
@@ -40,7 +42,7 @@ def _write_kinds(sd: Path, mid: str, entry: dict[str, Any]) -> None:
     d = _kinds(sd)
     d.pop(mid, None)
     d[mid] = entry
-    ms._write_json(sd / "threads-kind.json", dict(list(d.items())[-50:]))
+    mst._write_json(sd / "threads-kind.json", dict(list(d.items())[-50:]))
 
 
 def _thread_kind(sd: Path, mid: str, text: str) -> tuple[int, str]:
@@ -75,7 +77,7 @@ def _maybe_rename(dc: "Discord", sd: Path, mid: str, tid: str, rank: int, name: 
 def _forum_posts() -> dict[str, Any]:
     import marina_session as ms
     try:
-        d = json.loads((ms.marina_home() / mdr.FORUM_POSTS).read_text(encoding="utf-8"))
+        d = json.loads((mst.marina_home() / mdr.FORUM_POSTS).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return d if isinstance(d, dict) else {}
@@ -87,11 +89,11 @@ def _update_forum_posts(change: Any) -> None:
     import marina_hooks_activity as mha
     import marina_hooks_stop as mhs
     import marina_session as ms
-    lockf = mhs._wait_lock(ms.marina_home() / "forum-posts.lock")
+    lockf = mhs._wait_lock(mst.marina_home() / "forum-posts.lock")
     try:
         posts = _forum_posts()
         if change(posts) is not False:
-            ms._write_json(ms.marina_home() / mdr.FORUM_POSTS, posts)
+            mst._write_json(mst.marina_home() / mdr.FORUM_POSTS, posts)
     finally:
         if lockf:
             lockf.close()
@@ -128,7 +130,7 @@ def _create_forum_post(dc: "Discord", cfg: dict[str, Any], rec: dict[str, Any], 
         fid, tags = mdr.ensure_forum(dc, cfg, rec)
         try:
             body = str((dc._req("GET", f"/channels/{room}/messages/{mid}") or {}).get("content") or "").strip()
-        except ms.SessionError:
+        except mst.SessionError:
             body = ""                       # 지워졌거나 스레드에서 온 글 — 진행 줄로 대신한다
         lines = [ln.strip() for ln in (body or text).splitlines() if ln.strip()] or [text]
         title = f"[{rec.get('task')}] {' '.join(lines[0].split())}"[:100]
@@ -138,16 +140,16 @@ def _create_forum_post(dc: "Discord", cfg: dict[str, Any], rec: dict[str, Any], 
             "applied_tags": [tags["진행중"]] if "진행중" in tags else [],
             "message": {"content": first, "flags": 4096, "allowed_mentions": {"parse": []}}})
         tid = str(made["id"])
-    except (ms.SessionError, KeyError, TypeError, OSError):      # 진행이 사라지는 것보다 옛 스레드가 낫다 — 쓰기 실패도 같이
+    except (mst.SessionError, KeyError, TypeError, OSError):      # 진행이 사라지는 것보다 옛 스레드가 낫다 — 쓰기 실패도 같이
         return ""
     remember_forum_post(tid, {"ref": f"{rec.get('project')}/{rec.get('task')}", "mid": mid, "channelId": room,
-                              "sessionId": ms._live_sid(rec)})         # 이 지시를 받은 대화 — 나중에 이 글에 덧붙이면 그 대화로 돌아간다
+                              "sessionId": mth._live_sid(rec)})         # 이 지시를 받은 대화 — 나중에 이 글에 덧붙이면 그 대화로 돌아간다
     try:
         dc._req("POST", f"/channels/{room}/messages", {
             "content": f"📋 진행 → <#{tid}>", "flags": 4096,
             "message_reference": {"message_id": mid, "fail_if_not_exists": False},
             "allowed_mentions": {"parse": [], "replied_user": False}})
-    except ms.SessionError:
+    except mst.SessionError:
         pass                                # 링크 답은 있으면 좋은 것 — 글은 이미 만들어졌다
     return tid
 
@@ -194,7 +196,7 @@ def _archive_forum(dc: "Discord", cfg: dict[str, Any], holder: dict[str, Any], s
     made = dc.create_forum(guild, f"{src.get('name') or mdr.FORUM_CHANNEL.format('')}-완료",
                            str(src.get("parent_id") or holder.get("categoryId") or ""), FORUM_ARCHIVE_TOPIC, ("완료",))
     holder["forumArchiveChannelId"] = str(made["id"])
-    ms.save_config(cfg)
+    mst.save_config(cfg)
     return str(made["id"])
 
 
@@ -214,7 +216,7 @@ def _archive_body(dc: "Discord", tid: str) -> str:
         first = dc._req("GET", f"/channels/{tid}/messages/{tid}")
         if isinstance(first, dict) and first.get("content"):
             rows.append(first)
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     rows = sorted({str(r["id"]): r for r in rows}.values(), key=lambda r: int(r["id"]))
     text = "\n\n".join(str(r.get("content") or "").strip() for r in rows if str(r.get("content") or "").strip())
@@ -237,10 +239,10 @@ def _forget_instruction(entry: dict[str, Any], tid: str) -> None:
         threads = json.loads((sd / "threads.json").read_text(encoding="utf-8"))
         if str(threads.get(mid)) == tid:
             del threads[mid]
-            ms._write_json(sd / "threads.json", threads)
+            mst._write_json(sd / "threads.json", threads)
         live = _read_live(sd)
         if live.pop(mid, None) is not None:
-            ms._write_json(sd / PROGRESS_LIVE, live)
+            mst._write_json(sd / PROGRESS_LIVE, live)
     except (OSError, ValueError, AttributeError):
         pass
 
@@ -273,7 +275,7 @@ def move_done_posts(now: "float | None" = None, limit: int = ARCHIVE_BATCH) -> l
     if blocked[0]:
         return []
     cfg = ms.load_config()
-    dc = ms.Discord(ms.read_token(cfg))
+    dc = ms.Discord(mst.read_token(cfg))
     moved: list[str] = []
     failed = 0
 
@@ -292,7 +294,7 @@ def move_done_posts(now: "float | None" = None, limit: int = ARCHIVE_BATCH) -> l
             if not copied:
                 try:
                     src = dc._req("GET", f"/channels/{tid}") or {}
-                except ms.DiscordError as exc:
+                except mst.DiscordError as exc:
                     if exc.code != 404:
                         raise
                     forget_forum_post(tid)          # 원본이 이미 없다 — 장부만 정리
@@ -316,12 +318,12 @@ def move_done_posts(now: "float | None" = None, limit: int = ARCHIVE_BATCH) -> l
                 try:
                     dc._req("DELETE", f"/channels/{copied}")
                     _update_forum_posts(lambda p, t=tid: p[t].pop("copiedTo", None) and None if t in p else False)
-                except ms.SessionError:
+                except mst.SessionError:
                     pass
                 continue
             try:
                 dc._req("DELETE", f"/channels/{tid}")
-            except ms.DiscordError as exc:
+            except mst.DiscordError as exc:
                 if exc.code == 403:         # 스레드 관리 권한이 없다 — 원본은 두고 하루 쉰다
                     _update_forum_posts(lambda p, t=tid: p[t].__setitem__("deniedAt", now) if t in p else False)
                     sys.stderr.write(f"move_done_posts: {tid} 삭제 권한 없음(403) — 복사본 {copied} 은 남는다\n")
@@ -331,10 +333,10 @@ def move_done_posts(now: "float | None" = None, limit: int = ARCHIVE_BATCH) -> l
             forget_forum_post(tid)
             _forget_instruction(entry, tid)
             moved.append(tid)
-        except ms.DiscordError as exc:                 # 이 글만 안 된다 — 뒤 글은 계속(세 번 연달아 안 되면 그만)
+        except mst.DiscordError as exc:                 # 이 글만 안 된다 — 뒤 글은 계속(세 번 연달아 안 되면 그만)
             failed += 1
             sys.stderr.write(f"move_done_posts: {tid} 실패: {exc!r}\n")
-        except (ms.SessionError, KeyError, TypeError, ValueError, OSError) as exc:    # 연결 자체가 안 된다
+        except (mst.SessionError, KeyError, TypeError, ValueError, OSError) as exc:    # 연결 자체가 안 된다
             sys.stderr.write(f"move_done_posts: {tid} 실패: {exc!r}\n")
             break
     return moved
@@ -383,7 +385,7 @@ def _progress_patch(dc: "Discord", e: dict[str, Any], content: str) -> str:
         try:
             dc._req("PATCH", path, {"content": content, "allowed_mentions": {"parse": []}})
             return "ok"
-        except ms.DiscordError as exc:
+        except mst.DiscordError as exc:
             if exc.code == 404:
                 return "gone"
             if exc.code == 403:
@@ -392,9 +394,9 @@ def _progress_patch(dc: "Discord", e: dict[str, Any], content: str) -> str:
                 return "error"
             try:
                 dc._req("PATCH", f"/channels/{e['tid']}", {"archived": False})
-            except ms.SessionError:
+            except mst.SessionError:
                 return "error"
-        except ms.SessionError:
+        except mst.SessionError:
             return "error"
     return "error"
 
@@ -425,7 +427,7 @@ def _progress_line(dc: "Discord", sd: Path, project: str, tid: str, mid: str, te
             e["msg"] = str((made or {}).get("id") or "")
         live.pop(mid, None)
         live[mid] = e
-        ms._write_json(sd / PROGRESS_LIVE, dict(list(live.items())[-PROGRESS_LIVE_MAX:]))
+        mst._write_json(sd / PROGRESS_LIVE, dict(list(live.items())[-PROGRESS_LIVE_MAX:]))
     finally:
         if lockf:
             lockf.close()
@@ -449,11 +451,11 @@ def finish_progress(sd: Path, mid: str) -> None:
             return
         try:
             dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(e.get("project") or ""))))
-        except (ms.SessionError, KeyError, OSError):
+        except (mst.SessionError, KeyError, OSError):
             return
         if _progress_patch(dc, e, _progress_text(e, done=True)) != "error":
             e["done"] = True
-            ms._write_json(sd / PROGRESS_LIVE, live)
+            mst._write_json(sd / PROGRESS_LIVE, live)
     finally:
         if lockf:
             lockf.close()
@@ -465,9 +467,9 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     import marina_session as ms
     mid, text = str(args.get("message_id") or ""), str(args.get("text") or "").strip()
     if not re.fullmatch(r"\d{1,25}|M\d+", mid):
-        raise ms.SessionError("message_id 는 지시 메시지의 숫자 ID 여야 해")
+        raise mst.SessionError("message_id 는 지시 메시지의 숫자 ID 여야 해")
     if not text:
-        raise ms.SessionError("text 가 비었어")
+        raise mst.SessionError("text 가 비었어")
     cfg = ms.load_config()
     dc = ms.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
     tf = Path(str(rec["stateDir"])) / "threads.json"
@@ -487,7 +489,7 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
             try:
                 tid = str(dc._req("POST", f"/channels/{rec['channelId']}/messages/{mid}/threads",
                                   {"name": name, "auto_archive_duration": 60})["id"])
-            except ms.DiscordError as exc:
+            except mst.DiscordError as exc:
                 if exc.code == 403:
                     return ("스레드를 만들 권한이 없어(봇 역할에 '공개 스레드 만들기' 필요) — "
                             "이번엔 채널에 진행 메시지 하나를 reply 로 보내고 edit_message 로 갱신해")
@@ -509,7 +511,7 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     try:
         arch = json.loads(af.read_text(encoding="utf-8"))
         if mid in arch:
-            ms._write_json(af, [m for m in arch if m != mid])
+            mst._write_json(af, [m for m in arch if m != mid])
     except (OSError, ValueError, TypeError):
         pass
     return f"스레드에 남겼어(thread {tid}). 끝나면 결과는 채널에 reply 로."
@@ -530,7 +532,7 @@ def set_post_state(dc: "Discord", tid: str, tag: str = "", archived: "bool | Non
             rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(entry.get("channelId"))), None)
             holder = marina_engine.engine_of(rec).config_holder(cfg, rec or {})
             tag_id = (holder.get("forumTags") or {}).get(tag)
-        except (ms.SessionError, KeyError, AttributeError):
+        except (mst.SessionError, KeyError, AttributeError):
             tag_id = None
         if tag_id:
             body["applied_tags"] = [tag_id]
@@ -540,16 +542,16 @@ def set_post_state(dc: "Discord", tid: str, tag: str = "", archived: "bool | Non
         return False
     try:
         dc._req("PATCH", f"/channels/{tid}", body)
-    except ms.DiscordError as exc:
+    except mst.DiscordError as exc:
         if exc.code != 400 or archived is not None or "applied_tags" not in body:
             return False
         # 이미 닫힌 글은 태그만 고칠 수 없다(50083) — 열면서 달고 도로 닫는다
         try:
             dc._req("PATCH", f"/channels/{tid}", dict(body, archived=False))
             dc._req("PATCH", f"/channels/{tid}", {"archived": True})
-        except ms.SessionError:
+        except mst.SessionError:
             return False
-    except ms.SessionError:
+    except mst.SessionError:
         return False
     if tag and "applied_tags" in body:
         def mark(posts: dict[str, Any]) -> "bool | None":
@@ -592,11 +594,11 @@ def complete_post(dc: "Discord", sd: Path, mid: str, text: str) -> bool:
         try:
             dc._req("POST", f"/channels/{tid}/messages",
                     {"content": ("✅ " if i == 0 else "") + text[i:i + 1900], "flags": 4096, "allowed_mentions": {"parse": []}})
-        except ms.SessionError:
+        except mst.SessionError:
             break
     finish_progress(sd, mid)                # 닫기 전에 — 닫힌 스레드의 진행 메시지는 못 고친다(50083)
     ok = set_post_state(dc, tid, "완료", archived=True)
     if ok:
         afile = sd / "threads-archived.json"
-        ms._write_json(afile, sorted(set(_json_list(afile)) | {mid})[-200:])
+        mst._write_json(afile, sorted(set(_json_list(afile)) | {mid})[-200:])
     return ok

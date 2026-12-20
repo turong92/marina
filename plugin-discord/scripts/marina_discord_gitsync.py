@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_session as ms
+import marina_room_store as mst
 
 
 def _git_env() -> dict[str, str]:
@@ -74,7 +75,7 @@ def _pid_alive(pid: int) -> bool:
 def cleanup_orphan_worktrees(roots: "list[Path] | set[Path]") -> None:
     """봇이 계산 도중 죽어 남은 임시 워크트리 — sync-wt 아래 것 중 폴더 이름의 pid(<pid>-<시각>)가 죽은 것만 remove --force 한다.
     그 밖의 워크트리(형의 것·살아 있는 프로세스의 임시)는 건드리지 않는다(맨 prune 도 안 한다)."""
-    base = ms.marina_home() / SYNC_WT
+    base = mst.marina_home() / SYNC_WT
     prefix = os.path.realpath(str(base)) + os.sep
 
     def dead(path: str) -> bool:
@@ -178,7 +179,7 @@ def sync_to_origin(root: Path, guard: "Any" = None, lock: "Any" = None) -> "dict
         if _ignored_overlap(root, base):
             return res("ignored")
         head0, tree0 = _out(root, "rev-parse", "HEAD"), _out(root, "write-tree")
-        tmp = ms.marina_home() / SYNC_WT / f"{os.getpid()}-{time.time_ns()}"
+        tmp = mst.marina_home() / SYNC_WT / f"{os.getpid()}-{time.time_ns()}"
         tmp.parent.mkdir(parents=True, exist_ok=True)
         if _git(root, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tmp), head0, timeout=120.0).returncode:
             return None
