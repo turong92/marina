@@ -143,7 +143,8 @@ check(ms.agent_mod(crec) is mc and ms.agent_mod(grec) is mg, "agent_mod 코덱�
 import importlib
 import marina_engine as me
 
-check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check"), f"REQUIRED: {me.REQUIRED}")
+check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
+                      "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after"), f"REQUIRED: {me.REQUIRED}")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)
@@ -151,7 +152,7 @@ for ename, modname in me.ENGINES.items():
         check(hasattr(m, req), f"{modname} 에 {req} 없음")
     check(getattr(m, "NAME", None) == ename, f"{modname}.NAME {getattr(m, 'NAME', None)!r} != {ename!r}")
     check(isinstance(getattr(m, "PROC_NAMES", None), tuple) and m.PROC_NAMES, f"{modname}.PROC_NAMES 가 비어 있음")
-    for fn in ("argv", "launch", "env", "install", "boot_check"):
+    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after"):
         check(callable(getattr(m, fn, None)), f"{modname}.{fn} 호출 불가")
 
 # engine_name: rec.engine → kind(codex·gemini) → "claude". engine_of 는 None 을 돌려주지 않는다
@@ -195,6 +196,11 @@ for resume in (False, True):
     check(ms.session_launch(rec_sid, resume, "hi") == ms._claude_launch(rec_sid, resume, "hi"), f"session_launch 클로드 resume={resume}")
     check(mc.argv(crec, first="hi", resume=resume) == mc.codex_argv(crec, resume, "hi"), f"코덱스 argv resume={resume}")
     check(mg.argv(grec, first="hi", resume=resume) == mg.gemini_argv(grec, resume, "hi"), f"제미나이 argv resume={resume}")
+
+# 상태 묶음 — 화면 캡처 옵션(제미나이만 색 코드 빼기)·셸 수·턴 하한이 옮기기 전 분기와 같다
+check((ec.CAPTURE_ARGS, mc.CAPTURE_ARGS, mg.CAPTURE_ARGS) == (("-e",), ("-e",), ()), "CAPTURE_ARGS")
+check(mg.shells("x") == 0 and ec.born_after("x") == 0.0, "제미나이 셸 0 · 클로드 born_after 0")
+check(ec.input_holds_text("", "hi") is not True and mc.input_holds_text("", "hi") is False and mg.input_holds_text("", "hi") is False, "input_holds_text 호출 꼴")
 
 # env — 갈아타기 전 호출부(codex_env·gemini_env·session_env·chat_env)와 같은 값
 sdir_dev.mkdir()

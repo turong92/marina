@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import marina_engine
 import marina_session as ms
 
 _MANAGE = 1 << 4
@@ -274,19 +275,7 @@ def _hook_asking(rec: dict[str, Any]) -> bool:
 
 def _room_busy(rec: dict[str, Any]) -> tuple[bool, bool]:
     """(켜짐, 작업 중) — 코덱스·제미나이 방은 화면 또는 기록의 열린 턴 중 하나라도 바쁨이면 바쁨. 클로드 방은 `_pane_busy`."""
-    name = str(rec.get("tmux") or "")
-    marina_codex = ms.agent_mod(rec)          # 이름은 그대로 — 모듈마다 같은 이름(rollout_of·pane_busy·turn_busy)을 둔다
-    if not marina_codex:
-        return _pane_busy(name)
-    if not ms.tmux_alive(name):
-        return False, False
-    try:      # 코덱스 쪽 예외(rollout 이 archive 로 옮겨지는 경합 등)가 snapshot 으로 올라가 클로드 #상태까지 깨뜨리지 않게
-        ro = marina_codex.rollout_of(rec)
-        # 이 tmux 가 뜬 뒤 시작한 턴만 친다 — 재시작으로 끊겨 열린 채 남은 옛 턴이 30분 바쁨으로 보이면 이어받기가 막힌다
-        return True, marina_codex.pane_busy(name) or bool(ro and marina_codex.turn_busy(ro, after=_session_born(name)))
-    except Exception as exc:
-        _log(f"codex busy {rec.get('task')}: {type(exc).__name__}: {exc}")
-        return True, False
+    return marina_engine.engine_of(rec).busy(rec)
 
 
 def _ctx_percent(rec: dict[str, Any]) -> float | None:
@@ -432,11 +421,6 @@ def _pane_shells(name: str) -> int:
     # 입력창 바로 위(턴 끝 줄 '… · 1 shell still running')부터 아래 상태 줄까지만 — 대화 본문의 같은 글자는 무시
     near = lines[max(0, box - 4):]
     return max([int(m.group(1)) for ln in near for m in _SHELLS.finditer(ln)] + [0])
-
-
-def marina_codex_terms(name: str) -> int:
-    import marina_codex
-    return marina_codex.background_terminals(name)
 
 
 def _session_born(name: str) -> float:
@@ -3345,12 +3329,12 @@ def _restart_blockers(rec: dict[str, Any]) -> list[str]:
     turn = num("turn-at")
     if (turn > num("stopped-at") and time.time() - turn < 600) or _room_busy(rec)[1]:
         out.append("작업 중")
-    if _turn_in_progress(tr, _session_born(name) if ms.agent_mod(rec) else 0.0):                        # 화면·turn-at 이 놓친 긴 턴(2026-10-07 사고)
+    if _turn_in_progress(tr, marina_engine.engine_of(rec).born_after(name)):                        # 화면·turn-at 이 놓친 긴 턴(2026-10-07 사고)
         out.append("턴 진행 중")
     t = live_tasks(rec) if alive else []
     if t:
         out.append(f"백그라운드 {len(t)}")
-    shells = (0 if ms.is_gemini(rec) else marina_codex_terms(name) if ms.is_codex(rec) else _pane_shells(name)) if alive else 0     # 기록(끝 2MB)이 놓친 셸도 — 화면에 N shell 이 보이면 그것으로 막는다
+    shells = marina_engine.engine_of(rec).shells(name) if alive else 0     # 기록(끝 2MB)이 놓친 셸도 — 화면에 N shell 이 보이면 그것으로 막는다
     if shells > 0:
         out.append(f"백그라운드 셸 {shells}")
     if alive:
@@ -4247,9 +4231,8 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
         rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(channel)), {})
         sd = Path(str(rec.get("stateDir") or ms.marina_home()))
         lockf = open(sd / "slash.lock", "w")
-        codex = ms.agent_mod(rec)         # 코덱스·제미나이 방은 화면·입력창 판정만 그 엔진 것(S2)
-        if codex:
-            marina_codex = codex
+        eng = marina_engine.engine_of(rec)        # 화면·입력창 판정은 방 엔진 것
+        codex = ms.agent_mod(rec)         # 바쁨 판정만 rec 의 tmux 가 아닌 넘겨받은 tmux 로 보는 클로드 길이 따로 있다
 
         while True:
             try:
@@ -4268,7 +4251,7 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
             ms.tmux_leave_mode(tmux)
             if busy and busy_after > 0 and time.time() - waited_from >= busy_after:
                 busy = False                 # 빈 입력창(❯ 뒤 공백 — 권한·선택 창 '❯ 1. Yes' 는 아님)에만 친다
-            if not busy and (marina_codex.input_empty(tmux) if codex else _input_empty(tmux)):
+            if not busy and eng.input_empty(tmux):
                 if guard is not None and not guard():
                     _log(f"type {tmux}: 정할 때와 달라져 포기 {cmd[:40]!r}")
                     return False             # 치기 직전 마지막 확인(사람이 말했거나 터미널로 봄)
@@ -4278,9 +4261,9 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
                 ms._tmux("send-keys", "-t", tmux, "Enter")
                 typed = True
                 time.sleep(1.5)
-                after = ms._tmux("capture-pane", "-p", *(() if ms.is_gemini(rec) else ("-e",)), "-t", tmux).stdout or ""
+                after = ms._tmux("capture-pane", "-p", *eng.CAPTURE_ARGS, "-t", tmux).stdout or ""
                 for _ in range(3):                       # Enter 가 붙여넣기 줄바꿈으로 먹히면 글이 입력창에 남는다 — 남아 있는 동안 Enter 를 다시(최대 3번)
-                    if (marina_codex.input_holds_text(after) if codex else input_holds(after, cmd)) is not True:
+                    if eng.input_holds_text(after, cmd) is not True:
                         break
                     ms._tmux("send-keys", "-t", tmux, "Enter")
                     _log(f"type {tmux}: 입력창에 남아 Enter 다시")

@@ -21,3 +21,12 @@
 - **키워드 전용**: 세 엔진 모듈의 `argv(rec, *, first, resume, new_sid)`·`launch(rec, *, resume, first)`. 호출부(`session_launch`, 코덱스·제미나이 launch, 클로드 argv)는 키워드. `codex_argv`·`gemini_argv` 원 시그니처는 그대로.
 - **시험**: `test-engine-contract.sh` 클로드 argv 를 고정 스냅샷으로(개발·채팅·로비) + 기록(transcript) 있는 방 resume(`--resume SID`·기록 폴더 launch)·비resume 추가. 새 파일·시험 개수 증가 없음(상한 450 그대로).
 - 함정: 로비·개발 resume 이라도 기록 파일이 없으면 `--resume` 이 아니라 `--session-id` 로 새로 뜬다(현 동작, 스냅샷에 박음).
+
+## E2b — 상태 묶음을 어댑터로 (refactor(engine))
+- **REQUIRED 에 7개 추가**: `CAPTURE_ARGS`(클로드·코덱스 `("-e",)`, 제미나이 `()`) · `busy(rec)->(켜짐,작업중)` · `input_empty(tmux)` · `selecting(tmux)` · `input_holds_text(screen, text="")` · `shells(tmux)` · `born_after(tmux)`. **편차**: 설계의 `state(rec)->dict` 한 장이 아니라 지금 호출부 꼴 그대로(E1 boot_check 와 같은 이유). state 한 장은 E4(board).
+- **옮긴 곳**: bot `_room_busy`(→`engine_of(rec).busy`, 코덱스·제미나이 본문은 `marina_engine.tui_busy` 한 벌), 작업 중 판정 `shells`·`_turn_in_progress` 하한, 슬래시 타자(`type` 함수)의 `input_empty`·`input_holds_text`·캡처 옵션, idle `input_empty`·`selecting`. 죽은 `marina_codex_terms` 삭제.
+- **시험 갈아 끼우기 유지**: 클로드 어댑터는 `mb._pane_busy`·`mb._input_empty`·`mb._pane_shells`·`mi._selecting`·`mb.input_holds` 를 **부를 때** 찾아 부른다(지연 import) → `mb._room_busy`·`mb._pane_busy`·`mb._input_empty`·`mi._selecting`·`mb._session_born` 패치가 그대로 먹는다. 시험 패치는 옮기지 않았다. bot 은 `import marina_engine` 최상단(순환 없음).
+- **일부러 남김**: 타자 함수의 `alive, busy = _room_busy(rec) if codex else _pane_busy(tmux)` — 클로드 길은 rec 가 `{}` 일 수 있고 넘겨받은 tmux 로 본다(시험도 `mb._pane_busy(name)` 로 가짜). idle `_holding`·`_work_stale`·bot 의 `agent_mod` 진위 분기(방 종류 게이트)는 상태가 아니라 다음 묶음.
+- 지표(`is_codex(|is_gemini(|agent_mod(` 수) 전→후: bot 20→16 · idle 4→4 · wake 7→7 · session 26→26.
+- 시험: contract(새 이름 검사·CAPTURE_ARGS·shells 추가)·py39·idle-stale·account·say·reply-slash·compact-flush PASS. run-affected 결과는 아래.
+- run-affected(마지막 수정 뒤 끝까지): PASS=63 FAIL=3 (선택 66) — discord-idle·new-task·wake, 모두 이미 깨진 목록 안(새 실패 0).

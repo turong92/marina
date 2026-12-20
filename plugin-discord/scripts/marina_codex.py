@@ -747,8 +747,8 @@ def type_text(tmux: str, text: str) -> None:
     ms._tmux("send-keys", "-t", tmux, "Enter")
 
 
-def input_holds_text(screen: str) -> bool:
-    """입력창(마지막 › 줄, -e 캡처)에 글이 남아 있나 — 흐린 안내문이거나 비었으면 False."""
+def input_holds_text(screen: str, text: str = "") -> bool:
+    """(text 는 클로드와 호출 꼴을 맞추려는 자리 — 안 쓴다) 입력창(마지막 › 줄, -e 캡처)에 글이 남아 있나 — 흐린 안내문이거나 비었으면 False."""
     for line in reversed(screen.splitlines()):
         m = PANE_INPUT_RE.match(line)
         if m:
@@ -948,3 +948,21 @@ def adopt_after_start(rec: dict[str, Any], started: float) -> None:
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
     subprocess.Popen([sys.executable, "-c", code, str(rec.get("stateDir") or ""), str(started)], env=env,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+# ── 상태 묶음(marina_engine.REQUIRED) — 호출부가 쓰던 꼴 그대로 ──
+CAPTURE_ARGS = ("-e",)
+
+
+def busy(rec: dict[str, Any]) -> "tuple[bool, bool]":
+    import marina_engine
+    return marina_engine.tui_busy(sys.modules[__name__], rec)
+
+
+def shells(tmux: str) -> int:
+    return background_terminals(tmux)
+
+
+def born_after(tmux: str) -> float:
+    import marina_discord_bot as mb          # 시험이 mb._session_born 을 갈아 끼우므로 부를 때 찾는다
+    return mb._session_born(tmux)

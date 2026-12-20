@@ -9,6 +9,7 @@ import re
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
@@ -266,8 +267,8 @@ def clean_screen(raw: str) -> str:
     return "\n".join(out) + ("\n" if raw.endswith("\n") else "")
 
 
-def input_holds_text(screen: str) -> bool:
-    """마지막 `────` 두 줄 사이 `> ` 줄에 글이 남아 있나(placeholder 가 있다면 그것도 글로 본다 — 실측 못 함)."""
+def input_holds_text(screen: str, text: str = "") -> bool:
+    """(text 는 클로드와 호출 꼴을 맞추려는 자리 — 안 쓴다) 마지막 `────` 두 줄 사이 `> ` 줄에 글이 남아 있나(placeholder 가 있다면 그것도 글로 본다 — 실측 못 함)."""
     lines = screen.splitlines()
     seps = [i for i, ln in enumerate(lines) if ln.startswith("────")]
     if len(seps) < 2:
@@ -483,3 +484,21 @@ def unanswered_mid(rec: "dict[str, Any]", transcript: Path) -> str:
     """코덱스와 같은 판정(replied.json 대조) — 받은 지시 id 만 transcript 에서 읽는다."""
     import marina_codex
     return marina_codex.unanswered_from(rec, inbound_ids(transcript, ms.room_chans(rec)))
+
+
+# ── 상태 묶음(marina_engine.REQUIRED) — 호출부가 쓰던 꼴 그대로 ──
+CAPTURE_ARGS = ()
+
+
+def busy(rec: "Dict[str, Any]") -> "Tuple[bool, bool]":
+    import marina_engine
+    return marina_engine.tui_busy(sys.modules[__name__], rec)
+
+
+def shells(tmux: str) -> int:
+    return 0          # 제미나이는 셸 수를 세지 않는다(옮기기 전과 같다)
+
+
+def born_after(tmux: str) -> float:
+    import marina_discord_bot as mb          # 시험이 mb._session_born 을 갈아 끼우므로 부를 때 찾는다
+    return mb._session_born(tmux)

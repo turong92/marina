@@ -19,6 +19,7 @@ from typing import Any
 
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine
 import marina_discord_wake as mw
 
 IDLE_DEFAULT_HOURS = 2.0          # 형 결정 ①
@@ -158,10 +159,11 @@ def _verdict(rec: dict[str, Any], after: float, now: float, full: bool = True) -
         out.append("작업 폴더가 없음(내리면 못 깨운다)")
     if _attached(name):
         out.append("터미널로 보는 중")
-    codex = ms.agent_mod(rec)             # 코덱스·제미나이 방은 화면 판정을 그 엔진 모듈에서
-    if not (codex.input_empty(name) if codex else mb._input_empty(name)):
+    eng = marina_engine.engine_of(rec)    # 화면 판정은 방 엔진 모듈에서
+    codex = ms.agent_mod(rec)
+    if not eng.input_empty(name):
         out.append("입력창이 비어 있지 않음")
-    if (codex.selecting(name) if codex else _selecting(name)):
+    if eng.selecting(name):
         out.append("선택·계획 승인 창이 떠 있음")
     if out and not full:
         return out

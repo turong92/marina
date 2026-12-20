@@ -36,6 +36,38 @@ def install(rec: Dict[str, Any], sdir: Path) -> None:
                       room=str(rec.get("channelId") or ""))
 
 
+CAPTURE_ARGS = ("-e",)          # 화면 캡처에 색 코드(-e) — 입력창 판정이 흐린 안내문을 색으로 가른다
+
+
+def busy(rec: Dict[str, Any]) -> Tuple[bool, bool]:
+    import marina_discord_bot as mb          # 시험이 mb._pane_busy 를 갈아 끼우므로 부를 때 찾는다
+    return mb._pane_busy(str(rec.get("tmux") or ""))
+
+
+def input_empty(tmux: str) -> bool:
+    import marina_discord_bot as mb
+    return mb._input_empty(tmux)
+
+
+def selecting(tmux: str) -> bool:
+    import marina_discord_idle as mi
+    return mi._selecting(tmux)
+
+
+def input_holds_text(screen: str, text: str = "") -> Any:
+    import marina_discord_bot as mb
+    return mb.input_holds(screen, text)
+
+
+def shells(tmux: str) -> int:
+    import marina_discord_bot as mb
+    return mb._pane_shells(tmux)
+
+
+def born_after(tmux: str) -> float:
+    return 0.0                  # 클로드는 기록이 세션별이라 뜬 시각으로 거르지 않는다
+
+
 def boot_check(tmux: str, timeout: Any = None) -> str:
     """막는 화면 검사는 클로드엔 없다(지금 흐름과 같음) — 코덱스·제미나이처럼 \"\"=통과, 문구=막힘."""
     return ""

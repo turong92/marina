@@ -9,7 +9,11 @@ from typing import Any, Optional
 ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}
 
 # 엔진 모듈이 반드시 가져야 하는 이름 — 계약 시험(plugin/tests/test-engine-contract.sh)이 세 모듈을 이걸로 검사한다
-REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check")
+# 상태 묶음(E2b): 지금 호출부가 쓰는 꼴을 그대로 둔다 — busy(rec)->(켜짐, 작업 중) · input_empty·selecting(tmux 이름) ·
+# input_holds_text(화면, 친 글) · shells(tmux 이름)->백그라운드 셸 수 · born_after(tmux 이름)->이 시각 뒤 시작한 턴만 친다 ·
+# CAPTURE_ARGS = 화면 캡처에 덧붙일 tmux 옵션(색 코드 -e). 설계의 state(rec)->dict 한 장은 E4(board)에서.
+REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
+            "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after")
 
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:
@@ -24,3 +28,20 @@ def engine_name(rec: Optional[dict[str, Any]]) -> str:
 def engine_of(rec: Optional[dict[str, Any]]) -> Any:
     """방의 엔진 모듈 — None 을 돌려주지 않는다(클로드도 모듈이다)."""
     return importlib.import_module(ENGINES[engine_name(rec)])
+
+
+def tui_busy(mod: Any, rec: dict[str, Any]) -> "tuple[bool, bool]":
+    """(켜짐, 작업 중) — 코덱스·제미나이처럼 tmux 안 TUI 방은 화면 또는 기록의 열린 턴 중 하나라도 바쁨이면 바쁨.
+    mod 는 그 엔진 모듈(rollout_of·pane_busy·turn_busy 를 같은 이름으로 둔다)."""
+    import marina_discord_bot as mb
+    import marina_session as ms
+    name = str(rec.get("tmux") or "")
+    if not ms.tmux_alive(name):
+        return False, False
+    try:      # 엔진 쪽 예외(rollout 이 archive 로 옮겨지는 경합 등)가 snapshot 으로 올라가 클로드 #상태까지 깨뜨리지 않게
+        ro = mod.rollout_of(rec)
+        # 이 tmux 가 뜬 뒤 시작한 턴만 친다 — 재시작으로 끊겨 열린 채 남은 옛 턴이 30분 바쁨으로 보이면 이어받기가 막힌다
+        return True, mod.pane_busy(name) or bool(ro and mod.turn_busy(ro, after=mb._session_born(name)))
+    except Exception as exc:
+        mb._log(f"codex busy {rec.get('task')}: {type(exc).__name__}: {exc}")
+        return True, False
