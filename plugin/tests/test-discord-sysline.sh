@@ -9,6 +9,7 @@ set -euo pipefail
 
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
 import marina_discord_bot as mb
+import marina_discord_boxes as mbx
 fails = []
 def check(c, m):
     if not c: fails.append(m)
@@ -67,8 +68,8 @@ check(set(s) == {"cpu", "ncpu", "memUsed", "memLevel", "memTotal", "swapUsed", "
 check(sys.platform != "darwin" or (s["memTotal"] and s["memTotal"] > 1 << 30), f"맥이면 메모리 전체(hw.memsize): {s}")
 check(all(v is None or isinstance(v, (int, float)) for k, v in s.items() if k != "heavy"), f"숫자 또는 None: {s}")
 # 원격 박스(형 2026-11-05 "디스코드 상태에 윈도우도") — 설정 statusBoxes 의 ssh 별칭을 뒤에서 읽어 아랫줄에 붙인다
-check(mb.parse_box("CPU=12.5 MEM=40.2 HEAVY=1\n") == {"cpu": 12.5, "mem": 40.2, "heavy": 1}, mb.parse_box("CPU=12.5 MEM=40.2 HEAVY=1\n"))
-check(mb.parse_box("garbage") is None and mb.parse_box("") is None, "못 읽으면 None")
+check(mbx.parse_box("CPU=12.5 MEM=40.2 HEAVY=1\n") == {"cpu": 12.5, "mem": 40.2, "heavy": 1}, mbx.parse_box("CPU=12.5 MEM=40.2 HEAVY=1\n"))
+check(mbx.parse_box("garbage") is None and mbx.parse_box("") is None, "못 읽으면 None")
 up = {"name": "윈도우", "up": True, "cpu": 12.5, "mem": 40.2, "heavy": 1}
 check(mb.box_text(up) == "윈도우 CPU 🟢 13% · 메모리 🟢 40% · 🧪 1", mb.box_text(up))
 check(mb.box_text(dict(up, cpu=95.0, mem=85.0, heavy=0)) == "윈도우 CPU 🔴 95% · 메모리 🟡 85%", mb.box_text(dict(up, cpu=95.0, mem=85.0, heavy=0)))
@@ -79,11 +80,11 @@ check(line.split("\n")[:2] == ["### 🖥 맥", line.split("\n")[1]] and line.spl
 check("윈도우" not in mb.footer({"diskFree": G, "boxes": []}), "박스가 없으면 안 그린다")
 # WSL 박스면 윈도우 본체 값도(형 2026-11-09 "윈도우도 상태 창에 리소스 바 그래프") — 맥처럼 제목 + CPU·메모리·스왑 바
 wout = "CPU=3.0 MEM=31.0 HEAVY=1\nWIN CPU=97 N=16 MT=32660360 MF=5288288 PT=6912 PU=544\n"
-wb = mb.parse_box(wout)
+wb = mbx.parse_box(wout)
 check(wb == {"cpu": 3.0, "mem": 31.0, "heavy": 1, "win": {"cpu": 97.0, "ncpu": 16, "memTotal": 32660360 * 1024.0,
                                                          "memFree": 5288288 * 1024.0, "swapTotal": 6912 * (1 << 20) * 1.0,
                                                          "swapUsed": 544 * (1 << 20) * 1.0}}, str(wb))
-check("win" not in mb.parse_box("CPU=1 MEM=2 HEAVY=0\nWIN CPU= N=16"), "윈도우 줄이 깨지면 WSL 값만")
+check("win" not in mbx.parse_box("CPU=1 MEM=2 HEAVY=0\nWIN CPU= N=16"), "윈도우 줄이 깨지면 WSL 값만")
 wl = mb.box_lines(dict(wb, name="윈도우", up=True))
 check(wl[0] == "### 🪟 윈도우" and wl[1].startswith("CPU 🔴 97% `") and "16코어" in wl[1], str(wl))
 check(wl[2].startswith("메모리 🟡 26.1 / 31.1GB (84%) `"), str(wl))
@@ -94,34 +95,34 @@ check(mb.box_lines(up) == ["-# " + mb.box_text(up)] and mb.box_lines({"name": "�
 wf = mb.footer({"diskFree": G, "boxes": [dict(wb, name="윈도우", up=True)], "resources": "R"})
 check(wf.split("\n")[-6:] == wl + ["R"], wf)
 # 낭비 경보(2026-11-09): 윈도우가 바쁘면 가장 바쁜 프로세스 이름을 — 코어 단위 값을 전체 대비 %로
-tb = mb.parse_box("CPU=3.0 MEM=31.0 HEAVY=0\nWIN CPU=95 N=16 MT=32660360 MF=5288288 PT=6912 PU=544 TOP=qemu-system-x86_64-headless:1488\n")
+tb = mbx.parse_box("CPU=3.0 MEM=31.0 HEAVY=0\nWIN CPU=95 N=16 MT=32660360 MF=5288288 PT=6912 PU=544 TOP=qemu-system-x86_64-headless:1488\n")
 check(tb["win"]["top"] == ("qemu-system-x86_64-headless", 1488.0), str(tb))
 tl = mb.box_lines(dict(tb, name="윈도우", up=True))
 check(any(l == "-# 🔥 가장 바쁜 것: qemu-system-x86_64-headless 93%" for l in tl), str(tl))
-quiet = mb.parse_box("CPU=3.0 MEM=31.0 HEAVY=0\nWIN CPU=12 N=16 MT=32660360 MF=5288288 PT=6912 PU=544 TOP=chrome:150\n")
+quiet = mbx.parse_box("CPU=3.0 MEM=31.0 HEAVY=0\nWIN CPU=12 N=16 MT=32660360 MF=5288288 PT=6912 PU=544 TOP=chrome:150\n")
 check(not any("🔥" in l for l in mb.box_lines(dict(quiet, name="윈도우", up=True))), "한가하면 안 띄운다")
-check("top" not in mb.parse_box(wout)["win"], "TOP 이 없는 옛 출력도 읽는다")
+check("top" not in mbx.parse_box(wout)["win"], "TOP 이 없는 옛 출력도 읽는다")
 calls = []
-mb._box_probe = lambda ssh: calls.append(ssh) or "CPU=1 MEM=2 HEAVY=0"
-check(mb.box_stats({}) == [] and calls == [], "설정이 없으면 ssh 를 안 부른다")
-first = mb.box_stats({"statusBoxes": [{"name": "윈도우", "ssh": "win-x"}]}, wait=True)
+mbx._box_probe = lambda ssh: calls.append(ssh) or "CPU=1 MEM=2 HEAVY=0"
+check(mbx.box_stats({}) == [] and calls == [], "설정이 없으면 ssh 를 안 부른다")
+first = mbx.box_stats({"statusBoxes": [{"name": "윈도우", "ssh": "win-x"}]}, wait=True)
 hf = Path(os.environ["MARINA_HOME"], "remote-health", "ssh_win-x.json")
 check(hf.is_file() and json.loads(hf.read_text())["up"] is True, "붙으면 런타임 접속 기록에 남긴다(순간 끊김 판단용)")
 check(first == [{"name": "윈도우", "up": True, "cpu": 1.0, "mem": 2.0, "heavy": 0}] and calls == ["win-x"], f"읽기: {first} {calls}")
-mb._box_probe = lambda ssh: None
-mb._BOX_CACHE.clear()
-check(mb.box_stats({"statusBoxes": [{"name": "윈도우", "ssh": "win-x"}]}, wait=True) == [{"name": "윈도우", "up": False}], "연결 실패 = 꺼짐")
+mbx._box_probe = lambda ssh: None
+mbx._BOX_CACHE.clear()
+check(mbx.box_stats({"statusBoxes": [{"name": "윈도우", "ssh": "win-x"}]}, wait=True) == [{"name": "윈도우", "up": False}], "연결 실패 = 꺼짐")
 import time as _t
-mb._BOX_CACHE["win-y"] = (_t.time() - 3600, {"name": "옛", "up": True, "cpu": 95.0, "mem": 1.0, "heavy": 2})
-mb._BOX_BUSY.add("win-y")      # 새로 읽는 중이라 쳐도
-check(mb.box_stats({"statusBoxes": [{"name": "옛", "ssh": "win-y"}]}) == [], "묵은 값(3분↑)은 안 그린다")
+mbx._BOX_CACHE["win-y"] = (_t.time() - 3600, {"name": "옛", "up": True, "cpu": 95.0, "mem": 1.0, "heavy": 2})
+mbx._BOX_BUSY.add("win-y")      # 새로 읽는 중이라 쳐도
+check(mbx.box_stats({"statusBoxes": [{"name": "옛", "ssh": "win-y"}]}) == [], "묵은 값(3분↑)은 안 그린다")
 # 맥미니로 옮긴 뒤(형 2026-12-15) — 봇이 도는 기계 이름을 설정(statusHostName)으로, 맥 박스(맥북)도 같은 줄 꼴로 읽는다
 check(mb.footer({"diskFree": G, "hostName": "맥미니"}).split("\n")[0] == "### 🖥 맥미니", "기계 이름을 제목으로")
 check(mb.footer({"diskFree": G}).split("\n")[0] == "### 🖥 맥", "이름이 없으면 옛 제목")
 import subprocess
 if sys.platform == "darwin":       # 맥 박스: /proc/stat 이 없으면 ps·vm_stat 로 같은 줄을 낸다
-    out = subprocess.run(["bash", "-c", mb._BOX_SCRIPT], capture_output=True, text=True, timeout=30).stdout
-    mv = mb.parse_box(out)
+    out = subprocess.run(["bash", "-c", mbx._BOX_SCRIPT], capture_output=True, text=True, timeout=30).stdout
+    mv = mbx.parse_box(out)
     check(mv is not None and 0 <= mv["cpu"] <= 100 and 0 < mv["mem"] <= 100 and "win" not in mv, f"맥 박스 읽기: {out!r} → {mv}")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); raise SystemExit(1)
