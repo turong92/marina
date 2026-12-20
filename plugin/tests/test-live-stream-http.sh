@@ -33,11 +33,10 @@ trap cleanup EXIT
 MARINA_MOBILE_TOKEN=secret MARINA_CONTROL_PORT=$PORT MARINA_CONTROL_HOST=127.0.0.1 \
   MARINA_HOME="$MARINA_HOME" python3 "$CTRL" >"$TMP/daemon.log" 2>&1 & SRV=$!
 b="http://127.0.0.1:$PORT"
-for _ in $(seq 1 100); do
-  curl -sf "$b/mobile?token=secret" >/dev/null 2>&1 && break
-  sleep 0.1
-done
-curl -sf "$b/mobile?token=secret" >/dev/null || { echo "FAIL: 데몬이 안 떴다"; tail -5 "$TMP/daemon.log"; exit 1; }
+# /mobile 화면은 보관됐다 — 토큰 없는 API 가 403 이면 데몬이 뜬 것이다.
+up() { [[ "$(curl -s -o /dev/null -w '%{http_code}' "$b/mobile/api/state" || true)" == "403" ]]; }
+for _ in $(seq 1 100); do up && break; sleep 0.1; done
+up || { echo "FAIL: 데몬이 안 떴다"; tail -5 "$TMP/daemon.log"; exit 1; }
 
 # ① 정적 자산 — **인증 없이** 받아져야 한다. 서비스워커 등록이 실패하면 알림이 원천 불가.
 for asset in sw.js manifest.webmanifest icon.png; do
