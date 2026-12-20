@@ -339,6 +339,9 @@ def _pane_ask_one(rec: dict[str, Any], names: "set[str] | None", now: float) -> 
     if not _MENU_MARK.search("\n".join(lines[-4:])) or "Do you want to " in "\n".join(box[-12:]):   # 권한 창은 pane_perm 몫
         _MENU_SEEN.pop(name, None)
         _menu_close(sd, ch, "터미널에서 처리됨")
+        st = ask._load(sd)
+        if st and not ask.hook_alive(st):
+            ask.done(sd, ch, "지나간 질문")           # 터미널 Esc 취소는 PostToolUse 가 안 온다 — 남은 question.json 이 핑·압축을 계속 막지 않게
         return
     screen = "\n".join(lines)
     sig = hashlib.sha1("\n".join(l for l in box if not l.lstrip().startswith(("❯", "›"))).encode("utf-8", "replace")).hexdigest()[:16]

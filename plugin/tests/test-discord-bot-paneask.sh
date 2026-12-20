@@ -120,6 +120,14 @@ marina_discord_panes.pane_ask_tick(now=t0 + 60001); marina_discord_panes.pane_as
 pane("────\\n 정말 지울까?\\n ❯ 지우기\\n   두기\\n Enter to confirm · Esc to cancel\\n")
 marina_discord_panes.pane_ask_tick(now=t0 + 60300); marina_discord_panes.pane_ask_tick(now=t0 + 60300 + marina_discord_panes.PANE_MENU_ALERT + 1)
 check(len(posts()) == n + 2 and "정말 지울까" in json.dumps(posts()[-1]["b"], ensure_ascii=False), "이어 뜬 창도 알린다")
+# (리뷰 Important) 터미널에서 Esc 로 취소하면 PostToolUse 가 안 와 question.json 이 남는다 → 선택창이 없고 훅도 죽었으면 거둔다(핑·압축을 계속 막지 않게)
+import os
+pane(IDLE); ms._write_json(sd / "question.json", {"questions": Q["questions"], "answers": [None], "msg": "9", "hookPid": os.getpid()})
+marina_discord_panes.pane_ask_tick(now=t0 + 70000)
+check(ask._load(sd) is not None, "훅이 살아 있으면(Discord 답 대기) 선택창이 없어 보여도 안 거둔다")
+ms._write_json(sd / "question.json", {"questions": Q["questions"], "answers": [None], "msg": "9"})
+marina_discord_panes.pane_ask_tick(now=t0 + 70001)
+check(ask._load(sd) is None, "선택창이 없고 훅도 죽은 지난 질문은 거둔다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
