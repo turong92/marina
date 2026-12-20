@@ -14,6 +14,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panes
 import marina_discord_roles
 import marina_engine_claude
 import marina_board
@@ -359,7 +360,7 @@ for r_ in ("proj/feat/a", "proj/feat/b"):
     ms.cmd_start(r_)
 ran = []
 mb.panel_tick = lambda last, now: last; marina_board.snapshot = lambda full=False: {"anyBusy": False, "sessions": []}
-mb.typing_tick = lambda *a, **k: ran.append("typing"); mb.pane_perm_tick = lambda: ran.append("perm"); marina_discord_roles.role_events_tick = lambda: ran.append("role")
+mb.typing_tick = lambda *a, **k: ran.append("typing"); marina_discord_panes.pane_perm_tick = lambda: ran.append("perm"); marina_discord_roles.role_events_tick = lambda: ran.append("role")
 marina_discord_roles.agent_words_tick = lambda *a, **k: {}; mb.should_render = lambda *a, **k: False; ms.reconcile_gone = lambda now: []
 loop = mb.Loop(); loop.proc = type("P", (), {"poll": lambda self: None})()
 loop.idler = mi.Idler(started=0.0)

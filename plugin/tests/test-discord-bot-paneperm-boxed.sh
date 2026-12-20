@@ -15,6 +15,7 @@ import json, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panes
 fd, mh = Path(sys.argv[1]), Path(sys.argv[2])
 c = json.loads((mh / "discord.json").read_text())
 c.setdefault("projects", {}).setdefault("proj", {})["allow"] = ["U1"]
@@ -44,7 +45,7 @@ def posts():
     log = fd / "log.jsonl"
     rows = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
     return [x for x in rows if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages"]
-mb.pane_perm_tick()
+marina_discord_panes.pane_perm_tick()
 ps = posts()
 assert len(ps) == 1, f"카드 한 장: {len(ps)}"
 body = ps[0]["b"]; title = body["content"].splitlines()[0]
@@ -53,15 +54,15 @@ assert "dangerous removal" in body["content"], f"설명이 보여야 한다: {bo
 assert "python3 - <<EOF" in body["content"], f"명령 첫 줄이 보여야 한다: {body['content']!r}"
 assert body.get("components"), f"평범한 Yes/No 창이라 버튼이 달려야 한다: {body}"
 assert "<@" not in body["content"], "처음 카드는 형을 부르지 않는다"
-mb.pane_perm_tick()
+marina_discord_panes.pane_perm_tick()
 assert len(posts()) == 1, "같은 창이면 다시 안 올린다"
 sd = Path(rec["stateDir"])
-f = next(sd.glob("perm-*.json")); d = json.loads(f.read_text()); d["at"] -= mb.PANE_PERM_NUDGE + 5; f.write_text(json.dumps(d))
-mb.pane_perm_tick()
+f = next(sd.glob("perm-*.json")); d = json.loads(f.read_text()); d["at"] -= marina_discord_panes.PANE_PERM_NUDGE + 5; f.write_text(json.dumps(d))
+marina_discord_panes.pane_perm_tick()
 ps = posts()
 assert len(ps) == 2, f"10분 넘으면 한 번 부른다: {len(ps)}"
 assert "<@U1>" in ps[1]["b"]["content"] and ps[1]["b"]["allowed_mentions"].get("users") == ["U1"], f"형 멘션: {ps[1]['b']}"
-mb.pane_perm_tick()
+marina_discord_panes.pane_perm_tick()
 assert len(posts()) == 2, "두 번은 안 부른다"
 print("PASS")
 PY

@@ -17,6 +17,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_wake as mw
 import marina_discord_bot as mb
+import marina_discord_panes
 import marina_codex as mc
 fails = []
 def check(c, m):
@@ -68,7 +69,7 @@ sent = []
 mw.room_send = lambda ref, msg, sender_ref=None, notice=False: (sent.append((ref, msg, sender_ref, notice)), "delivered")[1]
 mc.rate_windows = lambda *a, **k: []
 mb._dc = lambda cfg: type("D", (), {"_req": lambda self, *a, **k: {"id": "1"}, "send_message": lambda self, *a, **k: {"id": "1"}})()
-mb.codex_error_tick(now)
+marina_discord_panes.codex_error_tick(now)
 for th in threading.enumerate():
     if th is not threading.current_thread() and th.name.startswith("room-bounce"): th.join(5)
 check(sorted(r for r, *_ in sent) == ["proj/feat/a", "proj/feat/b"], f"보낸 방 둘 다에 알림: {sent}")
@@ -94,7 +95,7 @@ def slow(ref, msg, sender_ref=None, notice=False):
     if active[0] > 1: overlap[0] = True
     time.sleep(0.2); active[0] -= 1; sent.append(ref); return "delivered"
 mw.room_send = slow
-mb._room_bounce("proj/feat/b", "proj/feat/c", "x", "글1"); mb._room_bounce("proj/feat/b", "proj/feat/a", "x", "글2")
+marina_discord_panes._room_bounce("proj/feat/b", "proj/feat/c", "x", "글1"); marina_discord_panes._room_bounce("proj/feat/b", "proj/feat/a", "x", "글2")
 for th in threading.enumerate():
     if th is not threading.current_thread() and th.name.startswith("room-bounce"): th.join(5)
 check(len(sent) == 2 and not overlap[0], f"차례로 둘 다: {sent} overlap={overlap[0]}")
@@ -103,7 +104,7 @@ sent.clear(); posted = []
 mb._dc = lambda cfg: type("D", (), {"send_message": lambda self, ch, t: posted.append((ch, t)),
                                     "_req": lambda self, m, p, b=None: {"id": "777"}})()
 ms.tmux_alive = lambda t: False
-mb._room_bounce("proj/feat/b", "proj/feat/c", "x", "글3", wait=True)
+marina_discord_panes._room_bounce("proj/feat/b", "proj/feat/c", "x", "글3", wait=True)
 thb = [k for k, v in ms._forum_posts().items() if v.get("kind") == "room" and v.get("channelId") == ms.find_session("proj/feat/b")["channelId"]]
 check(not sent and posted and posted[0][0] in thb and "글3" in posted[0][1], f"잠든 방은 그 방의 방끼리 글에만: {sent} {posted} {thb}")
 ms.tmux_alive = lambda t: True
@@ -117,7 +118,7 @@ class Gone404:
         self.sent.append((ch, t))
 g = Gone404(); mb._dc = lambda cfg: g
 ms.tmux_alive = lambda t: False
-mb._room_bounce("proj/feat/b", "proj/feat/c", "x", "글4", wait=True)
+marina_discord_panes._room_bounce("proj/feat/b", "proj/feat/c", "x", "글4", wait=True)
 check(g.sent and g.sent[0][0] == "888" and "글4" in g.sent[0][1], f"지운 글이면 (포럼을 못 쓰는 환경에선 옛 스레드로) 새로 열어 남김: {g.sent}")
 ms.tmux_alive = lambda t: True
 # (리뷰 I2) 상태 폴더가 없으면 스레드를 만들지 않는다(장부를 못 써 매번 새로 만들게 된다)

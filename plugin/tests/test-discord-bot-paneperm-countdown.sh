@@ -14,6 +14,7 @@ import json, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panes
 fd = Path(sys.argv[1])
 rec = ms.find_session("proj/feat/a"); ch = rec["channelId"]
 base = ms._tmux_base()
@@ -29,8 +30,8 @@ def posts():
     log = fd / "log.jsonl"
     rows = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
     return [x for x in rows if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages"]
-pane(prompt("0:55")); first = mb._pane_prompt(rec["tmux"]); mb.pane_perm_tick()
-pane(prompt("0:46")); second = mb._pane_prompt(rec["tmux"]); mb.pane_perm_tick()
+pane(prompt("0:55")); first = marina_discord_panes._pane_prompt(rec["tmux"]); marina_discord_panes.pane_perm_tick()
+pane(prompt("0:46")); second = marina_discord_panes._pane_prompt(rec["tmux"]); marina_discord_panes.pane_perm_tick()
 assert first and second and first[0] == second[0], "초읽기만 다르면 서명이 같아야 한다"
 assert len(posts()) == 1, f"같은 창은 카드 한 장: {len(posts())}"
 assert "automatically block" not in posts()[0]["b"]["content"], "제목에 초읽기 줄이 들어가면 안 된다"

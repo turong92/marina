@@ -14,6 +14,7 @@ import json, subprocess, sys, time, unicodedata
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panes
 fd, mh = Path(sys.argv[1]), Path(sys.argv[2])
 rec = ms.find_session("proj/feat/a"); ch = rec["channelId"]
 base = ms._tmux_base()
@@ -46,7 +47,7 @@ def posts():
     log = fd / "log.jsonl"
     rs = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
     return [x for x in rs if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages"]
-mb.pane_perm_tick()
+marina_discord_panes.pane_perm_tick()
 ps = posts()
 assert len(ps) == 1, f"카드 한 장: {len(ps)}"
 body = ps[0]["b"]
