@@ -83,9 +83,9 @@ check(row["ctx"] == want, f"ctx = rollout 계산값: {row['ctx']} != {want}")
 append(ro, ev("task_complete", turn_id="t1"))
 row = next(r for r in marina_board.snapshot()["sessions"] if r["channelId"] == str(ch))
 check(row["busy"] is False, f"complete 뒤엔 쉼: {row}")
-check(mb._turn_in_progress(ro) is False, "_turn_in_progress: complete 뒤엔 아님")
+check(mb._turn_in_progress(rec, ro) is False, "_turn_in_progress: complete 뒤엔 아님")
 append(ro, ev("task_started", turn_id="t2"))
-check(mb._turn_in_progress(ro) is True, "_turn_in_progress: started 뒤엔 진행 중")
+check(mb._turn_in_progress(rec, ro) is True, "_turn_in_progress: started 뒤엔 진행 중")
 append(ro, ev("turn_aborted", turn_id="t2", reason="interrupted"))
 
 # 2) 정지 — 일하는 화면(Working … esc to interrupt)이면 Esc 가 가고 ⏹️ 가 달린다

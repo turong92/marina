@@ -143,7 +143,7 @@ import marina_engine as me
 
 check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
                       "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
-                      "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "HAS_SUBAGENTS", "orphan_waits",
+                      "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "HAS_SUBAGENTS", "orphan_waits", "turn_busy",
                       "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target",
                       "HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE", "MENTION_BOT_CHANNEL_GUARD", "HAS_OWN_HUB", "is_dev_room", "config_holder",
                       "room_token_file", "tmux_account", "after_start", "adopt_live_session", "has_unanswered", "unanswered_on_resume", "promote_headless"), f"REQUIRED: {me.REQUIRED}")
@@ -162,9 +162,9 @@ _EXTRA = {
     "marina_codex": "BUSY_STALE_S BUSY_TAIL CODEX_RULES DEFAULT_ACCOUNT DEFAULT_CATEGORY INBOUND_TAIL KIND LIVE_TIMEOUT_S LIVE_TTL_S PANE_BLOCKING PANE_BUSY_RE PANE_CONFIRM "
                     "PANE_INPUT_RE PANE_QUEUED PANE_TAIL RATE_TAIL RATE_TTL_S TURN_ERR_TAIL adopt_timing background_terminals codex_argv codex_cfg codex_env codex_home discover_sid "
                     "find_rollout hook_args hook_start inbound_ids inbound_pairs is_codex_payload is_room last_turn_error live_rate_limits mcp_args pane_busy rate_windows "
-                    "room_from_env rules_args sessions_root shell_env_args trust_args turn_busy turn_error_raw turn_from_terminal",
+                    "room_from_env rules_args sessions_root shell_env_args trust_args turn_error_raw turn_from_terminal",
     "marina_gemini": "BUSY_STALE_S GCP_USD_PER_IMAGE GEMINI_RULES KIND PANE_BLOCKING QUEUED_HINT QUEUED_LINE TAIL TTL USD_KRW brain_root claude_windows clean_screen context_percent "
-                     "gemini_argv gemini_env images_today inbound_ids inbound_pairs install_rules pane_busy parse_usage rate_windows screen_busy screen_idle turn_busy",
+                     "gemini_argv gemini_env images_today inbound_ids inbound_pairs install_rules pane_busy parse_usage rate_windows screen_busy screen_idle",
 }
 for modname, extra in _EXTRA.items():
     _tree = ast.parse(Path(importlib.import_module(modname).__file__).read_text(encoding="utf-8"))

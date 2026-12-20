@@ -27,6 +27,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_wake as mw
 import marina_discord_bot as mb
+import marina_engine_claude
 FD = Path(os.environ["FD"])
 fails = []
 def check(c, m):
@@ -378,7 +379,7 @@ ms.tmux_alive = lambda t: True
 ms.tmux_leave_mode = lambda t: None
 os.environ["MARINA_ENTER_DELAY"] = "0"
 mb._input_empty = lambda t: True
-mb._pane_busy = lambda t: (True, bool(pane.enters))      # 친 뒤엔 계속 바쁨 — 기다리는 구현이면 timeout 까지 돈다
+marina_engine_claude._pane_busy = lambda t: (True, bool(pane.enters))      # 친 뒤엔 계속 바쁨 — 기다리는 구현이면 timeout 까지 돈다
 t0 = time.time()
 r = mb.run_slash("t", "[마리나] 글", "1003", "", poll=0.05, settle=0, timeout=4, return_after_type=True)
 check(r is True and pane.enters >= 1, f"쳤으면 True: {r} enters={pane.enters}")
@@ -401,7 +402,7 @@ ms.tmux_alive = lambda t: True
 ms.tmux_leave_mode = lambda t: None
 os.environ["MARINA_ENTER_DELAY"] = "0"
 mb._input_empty = lambda t: True
-mb._pane_busy = lambda t: (True, True)                    # 끝내 안 쉰다
+marina_engine_claude._pane_busy = lambda t: (True, True)                    # 끝내 안 쉰다
 pane = Pane(); ms._tmux = pane
 r = mb.run_slash("t", "[마리나 · a 방에서] 글", "1003", "", poll=0.05, settle=0, timeout=3, return_after_type=True, busy_after=0.2)
 check(r is True and pane.typed == ["[마리나 · a 방에서] 글"] and pane.enters >= 1, f"busy_after 뒤엔 바빠도 친다: {r} {pane.typed}")

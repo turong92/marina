@@ -23,7 +23,7 @@ ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": 
 REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
             "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
             "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid",
-            "HAS_SUBAGENTS", "orphan_waits",
+            "HAS_SUBAGENTS", "orphan_waits", "turn_busy",
             "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target",
             "HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE", "MENTION_BOT_CHANNEL_GUARD", "HAS_OWN_HUB", "is_dev_room", "config_holder",
             "room_token_file", "tmux_account", "after_start", "adopt_live_session", "has_unanswered", "unanswered_on_resume", "promote_headless")

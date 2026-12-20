@@ -10,6 +10,7 @@ import os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 import marina_board_agents
 import marina_discord_idle as mi
 import marina_discord_wake as mw
@@ -56,7 +57,7 @@ mi.last_activity = lambda r: now - 10 * 3600
 check(mi._verdict(rec, 6 * 3600, now) == BG, "기준이 더 길면 그 기준으로")
 # 문구가 바뀌어 정규식이 빗나가지 않게 — 진짜 restart_blockers 의 셸 문구로(리뷰 S4)
 mb.restart_blockers = real_rb
-mb._pane_shells = lambda name: 1
+marina_engine_claude._pane_shells = lambda name: 1
 mb._room_busy = lambda r: (True, False)
 mb._turn_in_progress = lambda *a: False
 marina_board_agents.live_tasks = lambda r: []
@@ -65,7 +66,7 @@ mb._pending_wakeup = lambda *a: 0
 mb._pending_crons = lambda *a: False
 mb._live_monitors = lambda *a: False
 mb._session_born = lambda n: 0.0
-mb._pane_permission = lambda n: False
+marina_engine_claude._pane_permission = lambda n: False
 ms._tmux = lambda *a: type("R", (), {"stdout": "", "returncode": 0})()
 rec["stateDir"] = str(home / "sd"); (home / "sd").mkdir()
 check(mi._verdict(rec, 2 * 3600, now) == [], f"실제 문구 '백그라운드 셸 1' 도 빠진다: {mi._verdict(rec, 2 * 3600, now)}")

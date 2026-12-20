@@ -16,6 +16,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 import marina_discord_idle as mi
 fails = []
 def check(c, m):
@@ -37,7 +38,7 @@ mb.restart_status = lambda: None
 mi._work_stale = lambda *a: False
 mi._attached = lambda name: False
 mi._selecting = lambda n: False
-mb._pane_busy = lambda n: (False, False)
+marina_engine_claude._pane_busy = lambda n: (False, False)
 mb._ctx_percent = lambda r: 90.0                   # HARD(45%↑): 쉬는 틈에 즉시 압축 — flush 가 끼는 가장 흔한 길
 cfg = {}
 K = mi.Idler(started=0.0)
@@ -75,9 +76,9 @@ check(keep_json().get("continueAfter") is not None, f"② HARD 였으면 이어�
 check(ks(H0 + 5 * MIN) == [] and ks(H0 + 10 * MIN) == [], "④ 압축까지 한 구간엔 더 안 친다")
 # 바쁘면 안 친다 · 터미널로 보면 안 친다
 reset_room(); ks(H0 + 30); touch(H0 + 195)
-mb._pane_busy = lambda n: (True, True)
+marina_engine_claude._pane_busy = lambda n: (True, True)
 check(ks(H0 + 200) == [], "② 방이 아직 돌면 compact 도 안 친다")
-mb._pane_busy = lambda n: (False, False); mi._attached = lambda n: True
+marina_engine_claude._pane_busy = lambda n: (False, False); mi._attached = lambda n: True
 check(ks(H0 + 270) == [], "② 터미널로 보는 중이면 안 친다")
 mi._attached = lambda n: False
 check(ks(H0 + 340) == [ms.COMPACT_KEEP_TEXT], "② 비켜 주면 15분 안에 compact")

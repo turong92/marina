@@ -39,6 +39,7 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
 import sys
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 import marina_discord_wake as mw
 mw.SAY_CHECK_GAP = 0      # 확인 재시도 사이 대기 없이
 fails = []
@@ -143,7 +144,7 @@ class FakePane:
 import importlib
 real_run_slash = importlib.reload(mb).run_slash
 mw.mb = mb
-mb._pane_busy = lambda t: (True, False)
+marina_engine_claude._pane_busy = lambda t: (True, False)
 mb._input_empty = lambda t: True
 ms.tmux_leave_mode = lambda t: None
 mb.time.sleep = lambda s: None

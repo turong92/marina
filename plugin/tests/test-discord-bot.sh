@@ -16,6 +16,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 import marina_board
 fd, mh = Path(sys.argv[1]), Path(sys.argv[2])
 fails = []
@@ -74,7 +75,7 @@ subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf '✽ Forming… (7s · thinking)\\n← discord · u: 안녕\\n────\\n❯ \\n────\\n'; exec cat -v"], check=True)
 time.sleep(0.5)
-check(mb._pane_busy(rec["tmux"]) == (True, True), "알림 줄은 건너뛰고 표시 줄을 본다")
+check(marina_engine_claude._pane_busy(rec["tmux"]) == (True, True), "알림 줄은 건너뛰고 표시 줄을 본다")
 # (실사용 11-30 웨딩) 답 끝난 뒤 자동 압축이 돌면 '작업 중 · 지난 지시'로 보여 형이 '답변 중?'이라 했다 — 압축 중으로 따로 보인다
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",

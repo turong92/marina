@@ -14,6 +14,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 import marina_board
 import marina_board_agents
 import marina_discord_idle as mi
@@ -120,10 +121,10 @@ root_a = Path(a["root"]); root_a.rename(str(root_a) + ".gone")
 check(any("작업 폴더" in w for w in mi.verdict(a, A, later)), "폴더가 없으면 안 내린다")
 Path(str(root_a) + ".gone").rename(root_a)
 # B1 화면의 'N shell' 은 기록 판정과 별개로 직접 막는다(기록 끝 2MB 밖에서 띄운 셸)
-real_ps = mb._pane_shells
-mb._pane_shells = lambda name: 2
+real_ps = marina_engine_claude._pane_shells
+marina_engine_claude._pane_shells = lambda name: 2
 check("백그라운드 셸 2" in mi.verdict(a, A, later), f"화면에 셸이 보이면 막는다: {mi.verdict(a, A, later)}")
-mb._pane_shells = real_ps
+marina_engine_claude._pane_shells = real_ps
 # B2 CronCreate 예약: 세션이 뜬 뒤 만들고 CronDelete 가 안 따른 것은 막는다
 import datetime
 def iso(t): return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat().replace("+00:00", "Z")

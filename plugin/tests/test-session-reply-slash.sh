@@ -14,6 +14,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 fd = Path(sys.argv[1])
 fails = []
 def check(cond, msg):
@@ -116,10 +117,10 @@ subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c", "prin
 time.sleep(0.5)
 states = iter([True, False, True, True, False])   # 일하는 중 → 쉼(여기서 친다) → 압축 중 → 끝
 seen_at_type = []
-real_busy = mb._pane_busy
+real_busy = marina_engine_claude._pane_busy
 def fake_busy(name):
     v = next(states, False); seen_at_type.append(v); return (True, v)
-mb._pane_busy = fake_busy
+marina_engine_claude._pane_busy = fake_busy
 n = len(log())
 mb.run_slash(rec["tmux"], "/compact", ch, "5002", poll=0.05, settle=0)
 time.sleep(0.3)
@@ -138,7 +139,7 @@ subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n'; exec cat -v"], check=True)
 time.sleep(0.5)
-mb._pane_busy = lambda name: (True, False)
+marina_engine_claude._pane_busy = lambda name: (True, False)
 n = len(log())
 mb.run_slash(rec["tmux"], "/compact", ch, "5003", poll=0.05, settle=0, timeout=0.5)
 time.sleep(0.3)
@@ -165,7 +166,7 @@ ts = [threading.Thread(target=mb.run_slash, args=(rec["tmux"], c, ch, m), kwargs
 ms._tmux = orig_tmux
 check(not overlap[0], "두 대기자가 동시에 치지 않는다")
 # (실사용 원인) tmux 창이 보기 모드(run-shell 출력·스크롤)면 친 키가 Claude 가 아니라 보기 모드로 간다 — 먼저 빠져나온다
-mb._pane_busy = real_busy
+marina_engine_claude._pane_busy = real_busy
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c", "printf '✻ Worked\\n────\\n❯ \\n────\\n'; exec cat -v"], check=True)
 time.sleep(0.5)

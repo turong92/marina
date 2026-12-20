@@ -15,6 +15,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 import marina_board
 import marina_board_agents
 fails = []
@@ -69,7 +70,7 @@ def txt(cs):
 t = txt(mb.render(snap))
 check("### 🔧 작업 중 1" in t and "🔐" in t and "### 💤 대기 0" in t, f"작업 중 칸에 🔐: {t}")
 pane("────\\n Edit file\\n Do you want to make this edit to a.py?\\n ❯ 1. Yes\\n   2. No\\n")
-check(mb._pane_permission(rec["tmux"]), "(리뷰 I1) Edit 권한 창도")
+check(marina_engine_claude._pane_permission(rec["tmux"]), "(리뷰 I1) Edit 권한 창도")
 pane("✻ Worked for 3s\\n────\\n❯ \\n────\\n")
 me = next(s for s in marina_board.snapshot()["sessions"] if s["ref"] == "proj/feat/a")
 check(not me.get("permission"), f"평소엔 아님: {me}")

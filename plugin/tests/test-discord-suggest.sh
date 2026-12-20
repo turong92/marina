@@ -14,6 +14,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 fd = Path(sys.argv[1])
 fails = []
 def check(cond, msg):
@@ -93,7 +94,7 @@ check(not spawned, "턴 끝에 추천 버튼 안 단다")
 check("[Discord 추천 버튼]" in " ".join(ms.CHANNEL_RULES.splitlines()), "규칙: 추천 버튼 입력은 Discord 로 답")
 # (실사용) 누른 추천을 2분 안에 못 쳤으면(세션이 계속 바쁨) 조용히 사라지지 않고 버튼이 '⚠️ 다시' 로 살아난다
 os.environ["MARINA_TYPE_TIMEOUT"] = "0.3"
-mb._pane_busy = lambda name: (True, True)
+marina_engine_claude._pane_busy = lambda name: (True, True)
 n = len(log())
 mb.main(["type", rec["tmux"], "[Discord 추천 버튼] 둘다해", ch, "", "R9"])
 pat = [x for x in log()[n:] if x["m"] == "PATCH" and x["p"].endswith("/messages/R9")]
@@ -108,7 +109,7 @@ subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c", "prin
 time.sleep(0.5)
 os.environ["MARINA_TYPE_TIMEOUT"] = "5"      # 기다림(3초) 뒤 치고, 그 턴이 끝나기 전에 시간이 다 됨
 seq = iter([False] + [True] * 100000)
-mb._pane_busy = lambda name: (True, next(seq))
+marina_engine_claude._pane_busy = lambda name: (True, next(seq))
 n = len(log())
 mb.main(["type", rec["tmux"], "[Discord 추천 버튼] 커밋해", ch, "", "R10"])
 check(not any(x["m"] == "PATCH" and x["p"].endswith("/messages/R10") for x in log()[n:]) and not (sd / "suggest.json").exists(),

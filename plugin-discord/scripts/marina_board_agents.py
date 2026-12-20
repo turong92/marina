@@ -5,6 +5,7 @@ from typing import Any
 from pathlib import Path
 import datetime
 import json
+import marina_engine_claude
 import marina_session as ms
 import os
 import re
@@ -171,10 +172,10 @@ def live_tasks(rec: dict[str, Any]) -> list[dict[str, Any]]:
     import marina_discord_bot as mb
     tr = mb._session_transcript(rec)
     if not tr:
-        return _mark_agents(None, mb._pane_team(str(rec.get("tmux") or "")))
+        return _mark_agents(None, marina_engine_claude._pane_team(str(rec.get("tmux") or "")))
     started, done = _scan_tasks(tr)
     tasks = [t for i, t in started.items() if i not in done]
-    n = mb._pane_shells(str(rec.get("tmux") or ""))
+    n = marina_engine_claude._pane_shells(str(rec.get("tmux") or ""))
     shells = [t for t in tasks if t["kind"] == "shell"]
     keep = {t["id"] for t in (shells[-n:] if n else [])}
     born = mb._session_born(str(rec.get("tmux") or ""))
@@ -190,7 +191,7 @@ def live_tasks(rec: dict[str, Any]) -> list[dict[str, Any]]:
     out = [t for t in tasks if t["id"] in keep]
     seen = {t["id"] for t in out}
     out += [t for t in _recent_agents(tr, born) if t["id"] not in seen and t["id"] not in done]
-    return _mark_agents(tr, out + mb._pane_team(str(rec.get("tmux") or "")))
+    return _mark_agents(tr, out + marina_engine_claude._pane_team(str(rec.get("tmux") or "")))
 
 
 AGENT_FRESH = 300.0      # 빌드·긴 도구 호출로 몇 분 조용한 에이전트도 — 끝난 것은 끝남 알림으로 뺀다(리뷰 I2)

@@ -7,6 +7,7 @@ import datetime
 import json
 import marina_board_agents
 import marina_discord_boxes
+import marina_engine_claude
 import marina_engine
 import marina_session as ms
 import os
@@ -123,7 +124,7 @@ def snapshot(full: bool = True) -> dict[str, Any]:
         alive, busy = mb._room_busy(rec)
         if busy and mb._hook_asking(rec):        # 질문 훅이 Discord 답을 기다리는 중 — 화면은 '훅 실행 중'이지만 일하는 게 아니다
             busy = False
-        bg = alive and (mb._pane_shells(str(rec.get("tmux") or "")) > 0 or bool(marina_board_agents._working(marina_board_agents.live_tasks(rec)))
+        bg = alive and (marina_engine_claude._pane_shells(str(rec.get("tmux") or "")) > 0 or bool(marina_board_agents._working(marina_board_agents.live_tasks(rec)))
                         or (not busy and marina_board_agents._has_recent_agents(rec)))
         sdir = Path(str(rec.get("stateDir") or "/nonexistent"))
         act = ms._activity_state(sdir)
@@ -133,11 +134,11 @@ def snapshot(full: bool = True) -> dict[str, Any]:
                      "ctx": mb._ctx_percent(rec) if alive and full else None,
                      "tasks": marina_board_agents.live_tasks(rec) if alive and full else [],
                      "asking": alive and full and (Path(str(rec.get("stateDir") or "/nonexistent")) / "question.json").exists(),
-                     "permission": alive and full and mb._pane_permission(str(rec.get("tmux") or "")),
+                     "permission": alive and full and marina_engine_claude._pane_permission(str(rec.get("tmux") or "")),
                      "account": _row_account(rec, alive), "codex": marina_engine.engine_of(rec).HAS_OWN_HUB,
                      **(_turn_info(act, sdir) if busy and full else {})})
         # (실사용 11-30) 답을 다 한 뒤 자동 압축이 돌면 지난 지시가 붙은 '작업 중'으로 보여 '아직 답변 중?'으로 읽혔다
-        if busy and full and marina_engine.engine_of(rec).WATCHES_PANE and "Compacting conversation" in mb._status_line(str(rec.get("tmux") or "")):
+        if busy and full and marina_engine.engine_of(rec).WATCHES_PANE and "Compacting conversation" in marina_engine_claude._status_line(str(rec.get("tmux") or "")):
             rows[-1].update(emoji="🗜", ask="", doing="대화 압축 중")
     if not full:
         # 뒤에서 도는 일(셸·팀 에이전트)도 '바쁨'으로 쳐서 #상태를 30초마다 — 끝나면 바로 보이게(입력 중 표시는 busy·도는 에이전트만)

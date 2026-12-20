@@ -45,8 +45,7 @@ CAPTURE_ARGS = ("-e",)          # 화면 캡처에 색 코드(-e) — 입력창 
 
 
 def busy(rec: Dict[str, Any]) -> Tuple[bool, bool]:
-    import marina_discord_bot as mb          # 시험이 mb._pane_busy 를 갈아 끼우므로 부를 때 찾는다
-    return mb._pane_busy(str(rec.get("tmux") or ""))
+    return _pane_busy(str(rec.get("tmux") or ""))
 
 
 def input_empty(tmux: str) -> bool:
@@ -65,8 +64,7 @@ def input_holds_text(screen: str, text: str = "") -> Any:
 
 
 def shells(tmux: str) -> int:
-    import marina_discord_bot as mb
-    return mb._pane_shells(tmux)
+    return _pane_shells(tmux)
 
 
 def born_after(tmux: str) -> float:
@@ -113,8 +111,37 @@ def transcript_of(rec: Dict[str, Any]) -> Any:
 
 
 def ctx_percent(rec: Dict[str, Any]) -> Any:
-    import marina_discord_bot as mb
-    return mb._claude_ctx_percent(rec)
+    return _claude_ctx_percent(rec)
+
+
+_TURN_STALE = 1800.0         # 마지막 줄이 이보다 오래됐으면(Esc·오류로 끝난 턴) 진행 중으로 안 본다
+_TURN_END = ("stop_hook_summary", "turn_duration")
+
+
+def turn_busy(transcript: Optional[Path], now: Optional[float] = None, after: float = 0.0) -> bool:
+    """작업 기록으로 본 턴 진행 중 — 마지막 의미 있는 줄이 턴 끝 표시(system stop_hook_summary·turn_duration)나
+    Esc 표시가 아니고 user(tool_result 포함)·assistant 면 진행 중. 그 줄이 30분 넘게 오래됐으면 아님.
+    attachment·queue-operation·bridge_status 등은 건너뛴다. 읽기 실패는 예외로 올린다(코덱스·제미나이와 같은 이름·인자)."""
+    import marina_board_agents
+    if not transcript:
+        return False
+    for raw in reversed(marina_board_agents._tail_text(transcript, 300_000).splitlines()):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue                                  # 끝에서 자른 첫 줄 등
+        if not isinstance(row, dict):
+            continue
+        kind = row.get("type")
+        if kind == "system" and row.get("subtype") in _TURN_END:
+            return False
+        if kind not in ("user", "assistant"):
+            continue
+        if kind == "user" and "[Request interrupted by user" in raw:
+            return False
+        at = marina_board_agents._row_time(row) or transcript.stat().st_mtime
+        return time.time() - at < _TURN_STALE
+    return False
 
 
 def unanswered_mid(rec: Dict[str, Any], transcript: Path) -> str:
@@ -726,3 +753,99 @@ def _room_mcp_names(room_dir: "Path | None") -> list[str]:
         return []
     names = data.get("mcpServers") if isinstance(data, dict) else None
     return [n for n in (names or {}) if isinstance(n, str)]
+
+
+_SPINNER = re.compile(r"^\S\s+\S.*…\s*\((?:\d|esc to interrupt)")
+
+
+def _status_line(name: str) -> str:
+    """입력창(❯) 바로 위의 표시 줄('✢ Schlepping… (5m 41s · …)'). 화면 전체를 찾으면 대화 내용에 같은 글자가 있을 때 틀린다 —
+    입력창 바로 위 블록만 본다(실측). 도는 표시 줄이 아니면 ''."""
+    import marina_session as ms
+    lines = (ms._tmux("capture-pane", "-p", "-t", name).stdout or "").rstrip().splitlines()
+    box = max((i for i, l in enumerate(lines) if l.startswith("❯")), default=-1)
+    # 입력창 위로 올라가며 빈 줄·구분선·들여쓴 줄(⎿ 팁·할 일 목록 등, 길이 무관)을 건너뛴 첫 줄이 표시 줄이다(리뷰 M1)
+    for line in reversed(lines[:max(box, 0)]):
+        if not line.strip() or line.lstrip().startswith(("─", "←")) or line[:1].isspace():
+            continue                          # '← discord · …' = 막 받은 메시지 알림 줄(실사용: 이걸 표시 줄로 봐서 일하는 세션을 쉰다고 봄)
+        return line if _SPINNER.search(line) else ""
+    return ""
+
+
+def _pane_busy(name: str) -> tuple[bool, bool]:
+    """(켜짐, 작업 중). 작업 중 = 입력창 바로 위에 돌아가는 표시 줄이 있음(`_status_line`)."""
+    import marina_session as ms
+    if not ms.tmux_alive(name):
+        return False, False
+    return True, bool(_status_line(name))
+
+
+def _claude_ctx_percent(rec: dict[str, Any]) -> float | None:
+    import marina_discord_bot as mb
+    path = mb._session_transcript(rec)      # sessionId 없는 새 방은 방 폴더의 가장 최근 기록으로
+    if path and not rec.get("sessionId"):
+        # 같은 폴더에서 사람이 연 다른 세션일 수 있다 — 이 세션이 뜨기 전에 끝난 기록은 이 방 것이 아니다
+        try:
+            if path.stat().st_mtime < mb._session_born(str(rec.get("tmux") or "")):
+                return None
+        except OSError:
+            return None
+    if not path:
+        return None
+    try:
+        import marina_discord_usage
+        return marina_discord_usage.context_percent(path)
+    except Exception:
+        return None
+
+
+_SHELLS = re.compile(r"(?:· |\b)(\d+) shells?\b")
+
+
+def _pane_shells(name: str) -> int:
+    """화면 아래쪽(입력창 근처)에 하네스가 띄우는 'N shell(s)' — 지금 실제로 도는 백그라운드 셸 수."""
+    import marina_session as ms
+    if not ms.tmux_alive(name):
+        return 0
+    lines = (ms._tmux("capture-pane", "-p", "-t", name).stdout or "").rstrip().splitlines()
+    box = max((i for i, l in enumerate(lines) if l.startswith("❯")), default=-1)
+    if box < 0:
+        return 0
+    # 입력창 바로 위(턴 끝 줄 '… · 1 shell still running')부터 아래 상태 줄까지만 — 대화 본문의 같은 글자는 무시
+    near = lines[max(0, box - 4):]
+    return max([int(m.group(1)) for ln in near for m in _SHELLS.finditer(ln)] + [0])
+
+
+_PERM = re.compile(r"^\s*❯\s*1\.\s")
+
+
+def _pane_permission(name: str) -> bool:
+    """터미널 권한 창(Do you want to proceed? / ❯ 1. Yes)에서 멈춤 — 서브에이전트 것은 PermissionRequest 버튼이 안 와서
+    형이 모른 채 '대기'로 보였다(실사용 2026-10-04)."""
+    import marina_session as ms
+    if not name or not ms.tmux_alive(name):
+        return False
+    lines = (ms._tmux("capture-pane", "-p", "-t", name).stdout or "").rstrip().splitlines()[-12:]
+    return any("Do you want to " in l for l in lines) and any(_PERM.match(l) for l in lines)
+
+
+_TEAM = re.compile(r"^\s*[◯◐◑◒◓●○]\s+(\S+)\s+(.*)$")
+
+
+def _pane_team(name: str) -> list[dict[str, Any]]:
+    """화면 아래 에이전트 목록(⏺ main 아래) = SendMessage 로 맡긴 팀 에이전트(기록엔 백그라운드로 안 남는다, 실사용)."""
+    import marina_session as ms
+    if not name or not ms.tmux_alive(name):
+        return []
+    lines = (ms._tmux("capture-pane", "-p", "-t", name).stdout or "").rstrip().splitlines()[-12:]
+    try:
+        i = next(k for k, l in enumerate(lines) if l.strip() == "⏺ main")
+    except StopIteration:
+        return []
+    out = []
+    for l in lines[i + 1:]:
+        m = _TEAM.match(l)
+        if m:
+            # 상태 문구 뒤엔 칸 맞춤 공백이 길게 붙는다 — 접어서 80자로. "pane" = 화면에서만 본 것(보기 목록의 중복 제거용 표시, 개수엔 영향 없음)
+            out.append({"id": m.group(1), "kind": "agent", "desc": " ".join(m.group(2).split())[:120], "pane": True})
+    return out

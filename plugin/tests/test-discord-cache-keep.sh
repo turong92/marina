@@ -15,6 +15,7 @@ import datetime, json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine_claude
 import marina_discord_idle as mi
 import marina_discord_wake as mw
 fails = []
@@ -213,10 +214,10 @@ fresh(); ks(H0 + 51 * MIN, success=False); K = mi.Idler(started=0.0)
 check(ks(H0 + 53 * MIN) == [], "데몬이 다시 떠도 못 친 기록으로 4분 쉰다")
 check(ks(H0 + 55.5 * MIN) == [ms.COMPACT_KEEP_TEXT], "그 뒤 다시 시도")
 # 방이 턴을 도는 중(입력창 위 돌아가는 표시 줄)이면 띄우지도 않는다 — 도는 방은 캐시를 스스로 쓰고, 쳐도 쉬는 순간이 안 와 헛시도(형 2026-11-06)
-fresh(); real_busy = mb._pane_busy
-mb._pane_busy = lambda n: (True, True)
+fresh(); real_busy = marina_engine_claude._pane_busy
+marina_engine_claude._pane_busy = lambda n: (True, True)
 check(ks(H0 + 55 * MIN) == [] and "want" not in json.loads((sd / "keep.json").read_text() if (sd / "keep.json").exists() else "{}"), "도는 방엔 시도하지 않는다")
-mb._pane_busy = real_busy
+marina_engine_claude._pane_busy = real_busy
 check(ks(H0 + 56.5 * MIN) == [ms.COMPACT_KEEP_TEXT], f"쉬면 다시 대상: {typed}")
 # 안전 재시작 대기 중엔 건너뛴다
 fresh(); mb.restart_status = lambda: {"pid": 1, "remaining": ["x"]}
@@ -261,7 +262,7 @@ mb._ctx_percent = lambda r: ctx[0]
 def reset_room():
     (sd / "turn-at").write_text(str(T0)); (sd / "stopped-at").write_text(str(H0)); tr.write_text(base)
     (sd / "keep.json").unlink(missing_ok=True)
-    mb._pane_busy = real_busy; mi._selecting = lambda n: False; attached[0] = False; blockers[0] = []
+    marina_engine_claude._pane_busy = real_busy; mi._selecting = lambda n: False; attached[0] = False; blockers[0] = []
     global K; K = mi.Idler(started=0.0)
 def keep_json(): return json.loads((sd / "keep.json").read_text()) if (sd / "keep.json").exists() else {}
 reset_room(); ctx[0] = 90.0; blockers[0] = ["백그라운드 셸 1"]
@@ -273,9 +274,9 @@ check(ks(H0 + 6 * MIN) == [], "같은 대화 구간엔 다시 압축하지 않�
 tr.write_text(base + row({"type": "system", "subtype": "compact_boundary", "timestamp": iso(cont_at - 5)}))
 check(ks(H0 + 7 * MIN) == [], "압축 시도 전에 생긴 옛 경계는 압축 끝으로 안 친다")
 tr.write_text(base + row({"type": "system", "subtype": "compact_boundary", "timestamp": iso(cont_at + 20)}))
-mb._pane_busy = lambda n: (True, True)
+marina_engine_claude._pane_busy = lambda n: (True, True)
 check(ks(H0 + 8 * MIN) == [], "경계가 생겨도 방이 아직 돌면(압축 중·턴 중) 이어서를 안 친다")
-mb._pane_busy = real_busy
+marina_engine_claude._pane_busy = real_busy
 check(ks(H0 + 9 * MIN) == [ms.CONTINUE_TEXT], f"압축 끝(경계)+쉼 → 이어서 한 줄: {typed}")
 check("continueAfter" not in keep_json() or keep_json().get("continueAfter") is None, "이어서를 친 뒤 표시를 지운다")
 check(ks(H0 + 10 * MIN) == [] and ks(H0 + 11 * MIN) == [], "이어서는 한 번만")
@@ -298,7 +299,7 @@ check(ks(H0 + 55 * MIN) == [ms.COMPACT_KEEP_TEXT] and keep_json().get("continueA
 reset_room(); ctx[0] = 20.0
 check(ks(H0 + 3 * MIN) == [] and ks(H0 + 20 * MIN) == [] and ks(H0 + 55 * MIN) == [ms.COMPACT_KEEP_TEXT], "30% 미만은 기존 50분 규칙")
 # 건너뛰는 경우: 바쁜 방·터미널 보는 중·선택 창·같은 구간·코덱스
-reset_room(); ctx[0] = 90.0; mb._pane_busy = lambda n: (True, True)
+reset_room(); ctx[0] = 90.0; marina_engine_claude._pane_busy = lambda n: (True, True)
 check(ks(H0 + 30) == [], "HARD: 턴 도는 방엔 안 한다")
 reset_room(); ctx[0] = 90.0; attached[0] = True
 check(ks(H0 + 30) == [], "HARD: 형이 터미널로 보는 중이면 안 한다")
@@ -345,9 +346,9 @@ t = after_hard()
 (sd / "turn-at").write_text(str(t + 5))        # 압축 뒤 사람이 말했다
 check(ks(t + 5 * MIN) == [] and keep_json().get("continueAfter") is None, "I3: 압축 뒤 사람이 말했으면 이어서 없이 표시만 지운다")
 t = after_hard(False)
-mb._pane_busy = lambda n: (True, True)
+marina_engine_claude._pane_busy = lambda n: (True, True)
 check(ks(t + 31 * MIN) == [] and keep_json().get("continueAfter") is None, "I3: 만료는 경계가 있든 없든(방이 계속 돌아도) 표시를 지운다")
-mb._pane_busy = real_busy
+marina_engine_claude._pane_busy = real_busy
 t = after_hard()
 check(ks(t + 5 * MIN) == [ms.CONTINUE_TEXT], "이어서를 친다")
 check(K.keep_spawned.get("proj/feat/a") == t + 5 * MIN, "I2: 이어서를 띄울 때도 keep_spawned 를 갱신한다")

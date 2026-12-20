@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_session as ms
+import marina_engine_claude
 import marina_board_agents
 import marina_discord_bot as mb
 import marina_engine
@@ -363,7 +364,7 @@ class Idler:
                     continue
                 if _attached(name):
                     continue                                   # 형이 터미널로 보는 중 — 끼어들지 않는다
-                if mb._pane_busy(name)[1]:
+                if marina_engine_claude._pane_busy(name)[1]:
                     continue                                   # 턴을 도는 중 — 캐시를 스스로 쓰고, 띄워도 쉬는 순간이 안 와 헛시도만 한다(형 2026-11-06)
                 extra: dict[str, Any] = {}
                 if renews and piece_done(rec, now):
@@ -417,7 +418,7 @@ class Idler:
         if not _compacted(compacted_for, last):
             _keep_save(rec, continueAfter=None)
             return
-        if _attached(name) or mb._pane_busy(name)[1] or _selecting(name):
+        if _attached(name) or marina_engine_claude._pane_busy(name)[1] or _selecting(name):
             return
         _keep_save(rec, continueAfter=None, want={"action": "continue", "last": last, "at": now})      # want: 입력 직전 확인(keep_guard)·keep_done 이 쓴다
         self.keep_spawned[ref] = now
