@@ -244,6 +244,7 @@ _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 
 def lobby_tool(name: str, args: dict[str, Any]) -> str:
     """로비 MCP 도구 실행. 실패는 SessionError(사용자에게 그대로 보일 문장)."""
+    import marina_room_new as mrw
     import marina_session as ms
     cfg = ms.load_config()
     link = "https://discord.com/channels/" + str(cfg["guildId"]) + "/{}"
@@ -267,13 +268,13 @@ def lobby_tool(name: str, args: dict[str, Any]) -> str:
             # 서비스 자동 실행은 수 분 걸려 도구 호출이 끊긴다 — 세션 안에서 marina start
             r = ms.cmd_new(project, slug, start=False, title=title)
             try:
-                mdr.Discord(ms.read_token(cfg)).send_message(str(r["channelId"]),
+                ms.Discord(ms.read_token(cfg)).send_message(str(r["channelId"]),
                     f"🛠 **'{title}' 작업 채널이야.** 워크트리: `{r['root']}`\n"
                     "• 여기서 지시하면 돼. 서비스가 필요하면 'marina start 해줘' 라고 해.")
             except ms.SessionError:
                 pass
             return f"열었어: {title} → {r['url']}"
-        r = ms.cmd_new_chat(slug, title=title, project=project)
+        r = mrw.cmd_new_chat(slug, title=title, project=project)
         return f"열었어: {title} → {r['url']}" + (f"\n(참고: {r['warning']})" if r.get("warning") else "")
     raise ms.SessionError(f"없는 도구: {name}")
 
@@ -411,7 +412,7 @@ def _open_thread(rec: dict[str, Any], args: dict[str, Any]) -> str:
     cfg = ms.load_config()
     sd = str(rec.get("stateDir") or "/nonexistent")
     link = f"https://discord.com/channels/{cfg['guildId']}/"
-    dc = mdr.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
+    dc = ms.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
     same = [t for t, v in ms.room_threads(sd).items() if str(v.get("name") or "") == name]
     if same:      # 봇은 스레드를 지울 수 없다(Manage Threads 없음) — 같은 이름을 또 만들면 영구히 쌓인다
         try:      # 사람이 손으로 지웠을 수도 있다 — 그때만 장부에서 빼고 새로 만든다(리뷰 I-3·S7)
@@ -466,7 +467,7 @@ def _ask_terminal(rec: dict[str, Any], args: dict[str, Any]) -> str:
     esc_why = re.sub(r"([\\`*_~|>#\[\]()])", r"\\\1", why.replace("@", ""))[:300]   # 마크다운 링크·서식이 렌더되지 않게
     head = ("🖥 " + esc_why + "\n") if why else "🖥 터미널에서 직접 실행해 줘\n"
     try:
-        mdr.Discord(ms.read_token(cfg))._req("POST", f"/channels/{rec['channelId']}/messages", {
+        ms.Discord(ms.read_token(cfg))._req("POST", f"/channels/{rec['channelId']}/messages", {
             "content": f"{head}{fence}\n{command}\n{fence}", "allowed_mentions": {"parse": []},
             "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "터미널에서 열기", "url": url}]}]})
     except Exception as exc:        # 버튼을 못 보내도 세션이 막히지 않게 — 같은 안내로(떠 있던 터미널은 치운다)
@@ -610,7 +611,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
         origin = (f" · [원문 보기](<https://discord.com/channels/{cfg['guildId']}/{och}/{mid}>)"
                   if re.fullmatch(r"\d{5,25}", mid) else "")
         try:
-            marina_share.upload_message(mdr.Discord(ms.read_token(cfg)).base, ms.read_token(cfg), arch,
+            marina_share.upload_message(ms.Discord(ms.read_token(cfg)).base, ms.read_token(cfg), arch,
                                         f"📎 [{room}] {title}\n원래 방: <#{rec.get('channelId')}>{origin}" + (f"\n열어보기: <{view_url}>" if view_url else ""),
                                         [f for f in files if f not in big])
             notes.append("#자료실 에도 올렸어")

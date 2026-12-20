@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
-import marina_daemon as mdm
-import marina_discord_rest as mdr
 import marina_engine_claude as mec
 import marina_forum as mfo
 import marina_guards as mgd
@@ -24,7 +22,7 @@ def hook_stop(payload: dict[str, Any]) -> None:
     """턴 끝: 이번 턴에 읽은 지시들의 진행 표시(👀·도구 이모지·🛑)를 전부 뗀다. 끝났다는 표시는 답장이 한다(✅ 없음, 형 결정 B).
     백그라운드 알림으로 이어서 일한 턴(새 메시지 없음)이 단 이모지도 여기서 뗀다."""
     import marina_session as ms
-    mdm._ensure_daemon_quiet()
+    ms._ensure_daemon_quiet()
     items = ms.load_sessions()
     s = _hook_target(payload, items)
     if not s:
@@ -45,7 +43,7 @@ def hook_stop(payload: dict[str, Any]) -> None:
     ids = mec.inbound_messages(tr, ms.room_chans(s))
     sd = Path(str(s.get("stateDir") or "/nonexistent"))
     cfg = ms.load_config()
-    dc = mdr.Discord(ms.read_token(cfg))
+    dc = ms.Discord(ms.read_token(cfg))
     # 진행 훅(분리 실행)이 반응을 다는 중이면 끝나길 기다린 뒤 읽는다 — 안 그러면 🔧 가 남는다(실사용).
     # 최대 3초: Stop 훅 제한 15초 안에 반응 정리·스레드 접기까지 끝내야 한다(리뷰 I5)
     lockf = _wait_lock(sd / "activity.lock")
@@ -220,5 +218,5 @@ def hook_reply_done(payload: dict[str, Any]) -> None:
     mid = str(inp.get("reply_to") or "") or (mgd._inferred_reply_to(s, payload) if s.get("kind") not in ms.CHAT_KINDS else "")
     if not mid:
         return
-    mfo.complete_post(mdr.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(s.get("project") or "")))),
+    mfo.complete_post(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(s.get("project") or "")))),
                   Path(str(s["stateDir"])), mid, str(inp.get("text") or ""))

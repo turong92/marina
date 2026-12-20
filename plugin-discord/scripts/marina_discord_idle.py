@@ -28,6 +28,7 @@ from marina_discord_gitsync import (
 )
 import marina_discord_wake as mw
 import marina_hooks_turn as mht
+import marina_room_life as mrl
 
 IDLE_DEFAULT_HOURS = 2.0          # 형 결정 ①
 IDLE_MIN_HOURS = 2.0              # 프롬프트 캐시(최장 1시간)보다 충분히 길게 — 캐시가 살아 있는 방은 안 내린다
@@ -490,7 +491,7 @@ class Idler:
     @staticmethod
     def _stop_docker(rec: dict[str, Any], sd: Path, ref: str) -> None:
         try:
-            names = ms.stop_room_docker(rec, sd)
+            names = mrl.stop_room_docker(rec, sd)
             if names:
                 mb._log(f"idle {ref}: 도커 {', '.join(names)} 멈춤(방이 다시 뜰 때 켠다)")
         except Exception as exc:
@@ -517,7 +518,7 @@ class Idler:
             res = json.loads(out[-1]) if out else {}
             if res.get("removed"):
                 try:                          # 폴더가 없는데 "marina start 로 켜라" 안내가 방이 뜰 때 나가면 틀리다
-                    (Path(str(rec.get("stateDir") or "/nonexistent")) / ms.IDLE_DOCKER_FILE).unlink(missing_ok=True)
+                    (Path(str(rec.get("stateDir") or "/nonexistent")) / mrl.IDLE_DOCKER_FILE).unlink(missing_ok=True)
                 except OSError:
                     pass
                 mb._log(f"idle {ref}: 작업 폴더 치움(보관본: {res.get('archived') or '없음'})")

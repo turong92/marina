@@ -273,7 +273,7 @@ def move_done_posts(now: "float | None" = None, limit: int = ARCHIVE_BATCH) -> l
     if blocked[0]:
         return []
     cfg = ms.load_config()
-    dc = mdr.Discord(ms.read_token(cfg))
+    dc = ms.Discord(ms.read_token(cfg))
     moved: list[str] = []
     failed = 0
 
@@ -448,7 +448,7 @@ def finish_progress(sd: Path, mid: str) -> None:
         if not isinstance(e, dict) or e.get("done") or not e.get("msg"):
             return
         try:
-            dc = mdr.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(e.get("project") or ""))))
+            dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(e.get("project") or ""))))
         except (ms.SessionError, KeyError, OSError):
             return
         if _progress_patch(dc, e, _progress_text(e, done=True)) != "error":
@@ -469,7 +469,7 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     if not text:
         raise ms.SessionError("text 가 비었어")
     cfg = ms.load_config()
-    dc = mdr.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
+    dc = ms.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
     tf = Path(str(rec["stateDir"])) / "threads.json"
     try:
         threads = json.loads(tf.read_text(encoding="utf-8"))

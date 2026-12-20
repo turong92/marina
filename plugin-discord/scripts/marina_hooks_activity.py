@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
-import marina_discord_rest as mdr
 import marina_engine_claude as mec
 import json
 import os
@@ -170,7 +169,7 @@ def adopt_prompt_threads(rec: dict[str, Any], sd: Path, prompt: str, chans: set[
     got: set[str] = set()
     for cid in unknown:
         try:
-            info = mdr.Discord(ms.read_token(ms.load_config()))._req("GET", f"/channels/{cid}")
+            info = ms.Discord(ms.read_token(ms.load_config()))._req("GET", f"/channels/{cid}")
         except ms.SessionError:
             continue
         if str(info.get("parent_id") or "") == ch and int(info.get("type") or 0) in _THREAD_TYPES:
@@ -224,7 +223,7 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
     if not prompt and ms._turn_from_terminal(Path(str(payload.get("transcript_path") or "/nonexistent")), ms.room_chans(s)):
         return
     if prompt:
-        mht.clear_suggest(sd, ch, mdr.Discord(ms.read_token(ms.load_config())))    # 새 지시 — 지난 추천 버튼은 바로 뗀다
+        mht.clear_suggest(sd, ch, ms.Discord(ms.read_token(ms.load_config())))    # 새 지시 — 지난 추천 버튼은 바로 뗀다
         if (sd / "question.json").exists():                          # 취소돼 PostToolUse 가 안 온 질문도 정리(리뷰 C2)
             import marina_discord_ask
             marina_discord_ask.done(sd, ch, "지나간 질문")
@@ -258,7 +257,7 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
     except OSError:
         pass
     stamp.touch()
-    dc = mdr.Discord(ms.read_token(ms.load_config()))
+    dc = ms.Discord(ms.read_token(ms.load_config()))
 
     def cof(m: str) -> str:      # 그 글이 있는 채널 — 이번 턴에 읽은 것, 없으면 지난번에 적어 둔 것
         return str(where.get(m) or (st.get("chans") or {}).get(m) or ch)

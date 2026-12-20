@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
-import marina_daemon as mdm
-import marina_discord_rest as mdr
 import marina_guards as mgd
 import marina_hooks_activity as mha
 import json
@@ -153,7 +151,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     f, ans = sd / f"perm-{token}.json", sd / f"perm-{token}.answer"
     text = (f"🔐 **권한 요청** — `{tool}` {label}" + (f": {what}" if what else "")
             + f"\n-# {int(wait // 60) or 1}분 안에 안 누르면 터미널 권한 창으로 넘어가")
-    dc = mdr.Discord(ms.read_token(ms.load_config()))
+    dc = ms.Discord(ms.read_token(ms.load_config()))
     ms._write_json(f, {"token": token, "msg": ""})      # 버튼보다 먼저 — 빨리 눌러도 '없는 요청'이 안 되게(리뷰 I3)
     msg, answer = "", ""
     import signal
@@ -455,7 +453,7 @@ def _renew_gate(payload: dict[str, Any]) -> "dict[str, Any] | None":
 def _hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
     """받은 순간: Discord 로 온 '/compact' 는 마리나가 세션이 쉬는 순간 입력창에 직접 친다. Claude 에겐 짧게 답만 하라고."""
     import marina_session as ms
-    mdm._ensure_daemon_quiet()          # 지시를 받는 순간 봇이 있어야 🛑·typing 이 된다(리뷰 I3)
+    ms._ensure_daemon_quiet()          # 지시를 받는 순간 봇이 있어야 🛑·typing 이 된다(리뷰 I3)
     s = ms._session_from_env()
     if s and s.get("stateDir") and is_keep_prompt(str(payload.get("prompt") or "")):
         if str(payload.get("prompt")).startswith(KEEPALIVE_MARK):

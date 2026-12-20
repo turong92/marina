@@ -42,3 +42,6 @@ marina_guards
 marina_hooks_turn
 marina_hooks_stop
 marina_hooks_activity
+marina_room_new
+marina_room_life
+marina_room_view
