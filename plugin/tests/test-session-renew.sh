@@ -697,9 +697,9 @@ def usage_full(a_wk, b_wk, a_five=10.0, b_five=10.0, drop_b=False):
     if not drop_b: ws["b"] = w(b_five, b_wk, t + 3600, t + 2 * 86400)
     (accd / "state.json").write_text(json.dumps({"at": t, "freeAt": {}, "windows": ws}))
     return t
-def route_cards(): return [x for x in log() if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages" and "mq:" in json.dumps(x["b"])]
+def route_cards(): return [x for x in log() if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages" and "mq:" in json.dumps(x["b"]) and "코덱스" in json.dumps(x["b"], ensure_ascii=False)]
 def reset_ask():
-    for n in ("route-ask-until", "question.json", "question-done-at"): (sd / n).unlink(missing_ok=True)
+    for n in ("route-ask-until", "route-ask.json", "question.json", "question-done-at"): (sd / n).unlink(missing_ok=True)
 def renew_once():
     global rec
     rec = fresh(); seed(*hist, trig)
@@ -711,10 +711,25 @@ reset_ask(); t8 = usage_full(95.0, 93.0); n0 = len(route_cards())
 r = renew_once()
 cards = route_cards()[n0:]
 check(r == "renewed" and len(cards) == 1 and "코덱스" in json.dumps(cards[0]["b"], ensure_ascii=False), f"all-busy: 세션 뜨고 카드 한 번: {r} {len(cards)}")
-st8 = json.loads((sd / "question.json").read_text()) if (sd / "question.json").exists() else {}
-check(st8.get("route") is True, f"질문 상태에 route 표시: {st8}")
+st8 = json.loads((sd / "route-ask.json").read_text()) if (sd / "route-ask.json").exists() else {}
+check(st8.get("route") is True and st8.get("msg") == "m-sent" and not (sd / "question.json").exists(), f"전용 파일에만 적힌다(question.json 없음): {st8}")
 until = float((sd / "route-ask-until").read_text()) if (sd / "route-ask-until").exists() else 0
 check(abs(until - (t8 + 2 * 86400)) < 5, f"가장 먼저 풀리는 창(b 주간)까지: {until - t8}")
+# 8a) (M11) 카드가 떠 있는 동안 — 바쁨 판정·질문 정리·UserPromptSubmit 이 건드리지 않고, 진짜 질문과 서로 안 지운다
+import marina_discord_panes as mpn
+real_ar = marina_board_agents._agents_running; marina_board_agents._agents_running = lambda r: []
+check("질문" not in mr._busy_reason({"stateDir": str(sd), "tmux": "nope-tmux"}), "route 카드는 '질문 카드가 떠 있음' 으로 안 잡힌다")
+marina_board_agents._agents_running = real_ar
+mpn.pane_ask_tick(now=time.time() + 999)
+check((sd / "route-ask.json").exists(), "봇 pane_ask_tick 이 route 카드를 안 닫는다")
+os.environ["DISCORD_STATE_DIR"] = str(sd)
+try: ms.hook_prompt({"prompt": "x"})
+except Exception: pass
+check((sd / "route-ask.json").exists(), "UserPromptSubmit 훅이 route 카드를 안 닫는다")
+ask.post_question(str(sd), ch, {"questions": [{"question": "진짜?", "header": "h", "multiSelect": False, "options": [{"label": "A"}, {"label": "B"}]}]}, started=time.time())
+check((sd / "route-ask.json").exists() and (sd / "question.json").exists(), "진짜 질문이 와도 route 카드는 그대로, 둘이 따로")
+ask.done(sd, ch, "x")
+check((sd / "route-ask.json").exists() and not (sd / "question.json").exists(), "진짜 질문을 닫아도 route 카드는 남는다")
 # 8b) 답 '예' — 키를 치지 않고(drive 없음) room-events 한 줄 + 확인 글, 카드 정리
 spawned_drive = []; ask._spawn_drive = lambda *a: spawned_drive.append(a)
 e0 = len(events())
@@ -748,11 +763,13 @@ reset_ask(); ms.set_account(sd, "a"); n1 = len(route_cards()); rec = fresh(); se
 check(r == "renewed" and len(route_cards()) == n1, "고정 방은 안 묻는다")
 # 12) 디스코드 오류여도 세션은 뜬다(로그 한 줄)
 reset_ask(); usage_full(95.0, 93.0)
-real_pq = ask.post_question
+real_dc = ask._dc
 def boom(*a, **k): raise ms.SessionError("디스코드 오류")
-ask.post_question = boom
-r = renew_once(); ask.post_question = real_pq
-check(r == "renewed", f"묻기 실패여도 renewed: {r}")
+ask._dc = boom
+r = renew_once(); ask._dc = real_dc
+check(r == "renewed" and not (sd / "route-ask-until").exists() and not (sd / "route-ask.json").exists(), f"묻기 실패여도 renewed, 게시 못 했으면 until 도 안 적는다(M1): {r}")
+n1 = len(route_cards()); r = renew_once()
+check(r == "renewed" and len(route_cards()) == n1 + 1, "실패 뒤 다음 새 세션에서 다시 묻는다")
 # 13) 새 방 첫 기동(cmd_new)도 같은 길 — 새 채널에 카드
 reset_ask(); usage_full(95.0, 93.0)
 mrn.mla.marina_start = lambda wt: ""; ms.tmux_start = lambda *a, **k: None

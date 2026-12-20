@@ -270,25 +270,23 @@ def all_busy_until(now: float, state: "dict | None" = None) -> "float | None":
     return min(frees)
 
 
-def route_ask_due(sdir: Path, now: float) -> bool:
-    """'코덱스로 할까?' 를 이 방에 지금 물을 차례인가 — 진짜 all-busy 이고, 방 고정·잠시 옮김이 아니고, 아직 until 전이 아닐 때 True.
-    True 를 돌려주며 route-ask-until(다시 묻기 전까지의 시각)을 적는다."""
+def route_ask_until(sdir: Path, now: float) -> "float | None":
+    """'코덱스로 할까?' 를 이 방에 지금 물을 차례면 다시 묻기 전까지의 시각, 아니면 None — 진짜 all-busy 이고, 방 고정·잠시 옮김이 아니고,
+    아직 route-ask-until 전이 아닐 때. 파일은 안 쓴다(게시에 성공한 뒤 route_ask_mark 로 적는다)."""
     sdir = Path(sdir)
     if _read_name(sdir / "account") or (sdir / ACCOUNT_ORIGIN).exists():
-        return False
+        return None
     try:
         if now < float((sdir / ROUTE_ASK_FILE).read_text(encoding="utf-8").strip()):
-            return False
+            return None
     except (OSError, ValueError):
         pass
     until = all_busy_until(now)
-    if until is None:
-        return False
-    try:
-        (sdir / ROUTE_ASK_FILE).write_text(f"{max(until, now + 60)}\n", encoding="utf-8")
-    except OSError:
-        return False
-    return True
+    return None if until is None else max(until, now + 60)
+
+
+def route_ask_mark(sdir: Path, until: float) -> None:
+    (Path(sdir) / ROUTE_ASK_FILE).write_text(f"{until}\n", encoding="utf-8")
 
 
 def pick_account(sdir: "Path | None", now: float, state: "dict | None" = None) -> tuple[str, str]:

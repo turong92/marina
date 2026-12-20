@@ -137,46 +137,56 @@ def _done_after(sd: Path, t: float) -> bool:
         return False
 
 
+ROUTE_STATE = "route-ask.json"      # 세션 라우팅 카드 전용 — question.json 을 안 쓴다(질문 대기·정리·바쁨 판정이 이 카드를 못 보게)
 ROUTE_QUESTION = {"question": "클로드 계정이 전부 한도 가까이 찼어(90%↑). 코덱스로 할까?", "header": "코덱스로?", "multiSelect": False,
                   "options": [{"label": "예, 코덱스로"}, {"label": "아니오, 기다리기"}]}
 
 
 def route_ask(sdir: Path, ch: str, ref: str) -> None:
-    """세션 라우팅: 클로드 계정이 진짜 다 찼으면(marina_accounts.route_ask_due) 이 방에 '코덱스로 할까?' 버튼을 올린다 — 기존 질문 카드(mq:)를 route 표시로.
-    지시·세션은 이 카드와 상관없이 이미 뜬다. 실패는 로그 한 줄. 진짜 AskUserQuestion 이 떠 있으면 건드리지 않는다."""
+    """세션 라우팅: 클로드 계정이 진짜 다 찼으면(marina_accounts.route_ask_until) 이 방에 '코덱스로 할까?' 버튼(mq: 카드 모양)을 올린다.
+    상태는 route-ask.json 에만, 다시 묻기 전까지의 시각(route-ask-until)은 게시에 성공한 뒤에만 적는다. 지시·세션은 이미 떴다. 실패는 로그 한 줄."""
     import marina_accounts as mac
+    sd = Path(sdir)
     try:
-        cur = _load(Path(sdir))
-        if cur and not cur.get("route") and any(a is None for a in cur.get("answers") or []):
+        until = mac.route_ask_until(sd, time.time())
+        if until is None:
             return
-        if mac.route_ask_due(Path(sdir), time.time()):
-            post_question(str(sdir), str(ch), {"questions": [ROUTE_QUESTION]}, route=True)
+        st: dict[str, Any] = {"questions": [ROUTE_QUESTION], "answers": [None], "route": True, "msg": ""}
+        r = _dc()._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st), "allowed_mentions": {"parse": []}})
+        st["msg"] = str(r.get("id") or "")
+        mst._write_json(sd / ROUTE_STATE, st)
+        mac.route_ask_mark(sd, until)
     except Exception as exc:
         import marina_discord_bot as mb
         mb._log(f"route-ask {ref}: 못 물음 {type(exc).__name__}: {str(exc)[:200]}")
 
 
-def _route_answered(sd: Path, ch: str, ref: str, picks: list[int]) -> str:
-    """'코덱스로 할까?' 답 — room-events 에 한 줄 남기고 카드를 정리한다. 넘기기 본체는 아직 없다(형이 정할 것)."""
+def _route_answer(sd: Path, ch: str, ref: str, st: dict[str, Any], qi: int, picks: list[int] | None, text: str | None, message: str) -> str:
+    """'코덱스로 할까?' 카드의 답 — room-events 에 한 줄 남기고 카드를 정리한다. 세션엔 키를 안 친다. 넘기기 본체는 아직 없다(형이 정할 것)."""
     import marina_discord_roomsend as mrs
-    yes = picks == [0]
+    if str(st.get("msg")) != str(message):
+        return "지난 질문이야 — 지금 질문 메시지에서 골라 줘"
+    if qi != 0 or text is not None or not picks or picks[0] not in (0, 1):
+        return "고를 수 없는 선택지야"
+    (sd / ROUTE_STATE).unlink(missing_ok=True)
+    yes = picks[0] == 0
     mrs.append_room_event(mst.marina_home(), {"ts": time.time(), "type": "route-ask", "from": ref, "answer": "yes" if yes else "wait"})
-    done(sd, ch)
+    try:
+        _dc()._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, dict(st, answers=[picks]), "답함")})
+    except mst.SessionError:
+        pass
     return "기록함 — 코덱스로 넘기기는 아직 없어 지금 계정으로 계속합니다" if yes else "알았어 — 풀릴 때까지 기다릴게"
 
 
 def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float | None = None,
-                  hook_pid: int | None = None, route: bool = False) -> bool:
-    """질문 카드를 올린다. 상태를 새로 썼으면 True(이 카드가 지금 질문을 맡음). hook_pid = 답을 기다리는 훅(있으면 키를 치지 않는다).
-    route = 세션 라우팅의 '코덱스로 할까?' 카드(기타 입력 없음, 답해도 세션에 키를 치지 않는다)."""
+                  hook_pid: int | None = None) -> bool:
+    """질문 카드를 올린다. 상태를 새로 썼으면 True(이 카드가 지금 질문을 맡음). hook_pid = 답을 기다리는 훅(있으면 키를 치지 않는다)."""
     sd = Path(sdir)
     started = time.time() if started is None else started
     qs = [q for q in (tool_input.get("questions") or []) if isinstance(q, dict)][:5]
     if not qs:
         return False
     st = {"questions": qs, "answers": [None] * len(qs), "msg": "", "tid": mfo.current_post(sd), "hookPid": hook_pid}   # tid = 답 필요를 단 포럼 글
-    if route:
-        st["route"] = True
     dc = _dc()
     r = dc._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st),
                                                       "allowed_mentions": {"parse": []}})
@@ -188,7 +198,7 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
         dup = bool(cur and cur.get("msg") and cur["questions"][:1] == qs[:1])
         # 한 턴에 질문을 연달아 띄우면 터미널은 앞 것부터 묻는다 — 앞 카드를 덮으면 그 버튼이 '지난 질문'으로 튕긴다(실사용 11-29).
         # 뒤 카드는 접어 두고, 앞 질문이 끝나면 봇(pane_ask)이 기록에서 뒤 질문을 다시 올린다
-        queued = bool(cur and cur.get("msg") and not cur.get("route") and not dup and any(a is None for a in cur.get("answers") or []))
+        queued = bool(cur and cur.get("msg") and not dup and any(a is None for a in cur.get("answers") or []))
         if not (_done_after(sd, started) or dup or queued):
             mst._write_json(sd / STATE, st)
     finally:
@@ -295,6 +305,12 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
     if not mb._allowed(rec, channel, user, dc):
         return "답할 권한이 없어"
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
+    try:
+        rst = json.loads((sd / ROUTE_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rst = None
+    if isinstance(rst, dict) and message and str(rst.get("msg")) == str(message):      # 세션 라우팅 카드 — 진짜 질문과 따로
+        return _route_answer(sd, channel, f"{rec.get('project')}/{rec.get('task')}", rst, qi, picks, text, message)
     lockf = mhs._wait_lock(sd / "question.lock", timeout=5.0)
     try:
         st = _load(sd)
@@ -329,8 +345,6 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
     finally:
         if lockf:
             lockf.close()
-    if complete and st.get("route"):           # 세션 라우팅 카드 — 세션에 키를 치지 않는다
-        return _route_answered(sd, channel, f"{rec.get('project')}/{rec.get('task')}", st["answers"][0] if isinstance(st["answers"][0], list) else [])
     if complete:
         if hook_alive(st):                     # 훅이 기다리고 있다 — 훅이 답을 넣는다(선택창이 안 떠 있다)
             return "다 골랐어 — 세션에 입력할게"      # bot.ts 가 이 문구만 조용히 넘긴다(다르면 채널에 공개로 뜬다)
