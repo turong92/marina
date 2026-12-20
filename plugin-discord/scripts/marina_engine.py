@@ -56,37 +56,3 @@ def engine_of(rec: Optional[dict[str, Any]]) -> Any:
     """방의 엔진 모듈 — None 을 돌려주지 않는다(클로드도 모듈이다)."""
     return engine_by_name(engine_name(rec))
 
-
-def tui_busy(mod: Any, rec: dict[str, Any]) -> "tuple[bool, bool]":
-    """(켜짐, 작업 중) — 코덱스·제미나이처럼 tmux 안 TUI 방은 화면 또는 기록의 열린 턴 중 하나라도 바쁨이면 바쁨.
-    mod 는 그 엔진 모듈(rollout_of·pane_busy·turn_busy 를 같은 이름으로 둔다)."""
-    import marina_discord_bot as mb
-    import marina_session as ms
-    name = str(rec.get("tmux") or "")
-    if not ms.tmux_alive(name):
-        return False, False
-    try:      # 엔진 쪽 예외(rollout 이 archive 로 옮겨지는 경합 등)가 snapshot 으로 올라가 클로드 #상태까지 깨뜨리지 않게
-        ro = mod.rollout_of(rec)
-        # 이 tmux 가 뜬 뒤 시작한 턴만 친다 — 재시작으로 끊겨 열린 채 남은 옛 턴이 30분 바쁨으로 보이면 이어받기가 막힌다
-        return True, mod.pane_busy(name) or bool(ro and mod.turn_busy(ro, after=mb._session_born(name)))
-    except Exception as exc:
-        mb._log(f"codex busy {rec.get('task')}: {type(exc).__name__}: {exc}")
-        return True, False
-
-
-def tui_put_text(mod: Any, rec: dict[str, Any], name: str, text: str) -> str:
-    """코덱스·제미나이처럼 tmux 안 TUI 방에 글 한 줄을 입력창으로 넣는다 — 채널 플러그인이 없어서다. 바빠도 넣는다(steer).
-    방 잠금 안에서 불린다. mod 는 그 엔진 모듈(selecting·input_empty·type_and_confirm·queued_count·_screen 을 같은 이름으로 둔다)."""
-    import re
-    import marina_discord_bot as mb
-    import marina_session as ms
-    tmux = str(rec.get("tmux") or "")
-    if mod.selecting(tmux):
-        raise ms.SessionError(f"{name}: 선택·확인 창이 떠 있어 글을 못 넣었어")
-    if not mod.input_empty(tmux):
-        raise ms.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
-    busy = mb._room_busy(rec)[1]
-    mark = re.split(r'["\\]', text, 1)[0][:90]      # 확인 표식 = 머리말+글 앞부분(따옴표·역슬래시 앞까지 — rollout JSON 에선 이스케이프된다). 보낸 방만으론 이전 대기 글과 구분이 안 된다
-    if not mod.type_and_confirm(rec, tmux, text, mark):
-        raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
-    return "queued" if busy or mod.queued_count(mod._screen(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열

@@ -285,7 +285,7 @@ def boot_check(tmux: str, timeout: "Optional[float]" = None) -> str:
     deadline = time.time() + wait
     sent = False
     while True:
-        screen = _screen(tmux)
+        screen = screen_of(tmux)
         if screen_idle(screen) or screen_busy(screen):      # 입력창이 떠 있으면 문구는 지난 대화일 뿐이다
             _deliver_pending_first(tmux)
             return ""
@@ -407,21 +407,21 @@ def inbound_ids(transcript: Path, channel: Any) -> "list[str]":
 rollout_of = _transcript_raw          # 코덱스의 rollout_of 와 같은 이름
 
 
-def _screen(tmux: str) -> str:
+def screen_of(tmux: str) -> str:
     return clean_screen(ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or "")
 
 
 def pane_busy(tmux: str) -> bool:
-    return screen_busy(_screen(tmux))
+    return screen_busy(screen_of(tmux))
 
 
 def input_empty(tmux: str) -> bool:
-    screen = _screen(tmux)
+    screen = screen_of(tmux)
     return (screen_idle(screen) or screen_busy(screen)) and not input_holds_text(screen)
 
 
 def selecting(tmux: str) -> bool:
-    return any(p in _screen(tmux) for p in PANE_BLOCKING)
+    return any(p in screen_of(tmux) for p in PANE_BLOCKING)
 
 
 def queued_count(screen: str) -> int:
@@ -451,7 +451,7 @@ def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, t
     호출자가 방 잠금을 쥐고 있어야 한다."""
     tr = _transcript_raw(rec)
     offset = tr.stat().st_size if tr else 0
-    queued_before = queued_count(_screen(name))
+    queued_before = queued_count(screen_of(name))
     type_text(name, text)
     wait = float(os.environ.get("MARINA_GEMINI_CONFIRM_TIMEOUT") or 8.0) if timeout is None else timeout
     deadline, resent, last_enter, t0 = time.time() + wait, 0, time.time(), time.time()
@@ -466,7 +466,7 @@ def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, t
                         return True
             except OSError:
                 pass
-        screen = _screen(name)
+        screen = screen_of(name)
         holds = input_holds_text(screen)
         if not holds and queued_count(screen) > queued_before:
             return True
@@ -482,8 +482,7 @@ def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, t
 
 def unanswered_mid(rec: "dict[str, Any]", transcript: Path) -> str:
     """코덱스와 같은 판정(replied.json 대조) — 받은 지시 id 만 transcript 에서 읽는다."""
-    import marina_codex
-    return marina_codex.unanswered_from(rec, inbound_ids(transcript, ms.room_chans(rec)))
+    return _dd.unanswered_from(rec, inbound_ids(transcript, ms.room_chans(rec)))
 
 
 # ── 상태 묶음(marina_engine.REQUIRED) — 호출부가 쓰던 꼴 그대로 ──
@@ -494,18 +493,15 @@ PUT_IN_LOCK = True          # 말 넣기(put_text)는 방 잠금 안에서 — �
 
 
 def put_text(rec: "Dict[str, Any]", name: str, text: str) -> str:
-    import marina_engine
-    return marina_engine.tui_put_text(sys.modules[__name__], rec, name, text)
+    return _dd.tui_put_text(sys.modules[__name__], rec, name, text)
 
 
 def deliver_missed(rec: "Dict[str, Any]", cfg: "Dict[str, Any]", message: str = "", thread: str = "") -> str:
-    import marina_codex          # 제미나이도 같은 길(방 잠금·woke.json·seen_ids)을 쓴다 — 본문은 코덱스 쪽 한 벌
-    return marina_codex.deliver_missed(rec, cfg, message, thread)
+    return _dd.deliver_missed(rec, cfg, message, thread)          # 제미나이도 같은 길(방 잠금·woke.json·seen_ids) — 공통 한 벌
 
 
 def busy(rec: "Dict[str, Any]") -> "Tuple[bool, bool]":
-    import marina_engine
-    return marina_engine.tui_busy(sys.modules[__name__], rec)
+    return _dd.tui_busy(sys.modules[__name__], rec)
 
 
 def shells(tmux: str) -> int:
@@ -541,6 +537,7 @@ def orphan_waits(transcript: Path, now: float) -> "list[Dict[str, Any]]":
 
 # ── 계정·사용량·도구 묶음(marina_engine.REQUIRED) ──
 HAS_ACCOUNTS = False        # 방의 account-running("gemini")은 클로드 계정이 아니다
+import marina_discord_deliver as _dd
 import marina_discord_tools as _dt          # 제미나이 방도 코덱스와 같은 mcp-chat 도구(답·반응·고치기·이력·첨부) — 공통 한 벌
 DISCORD_TOOLS = _dt.DISCORD_TOOLS
 

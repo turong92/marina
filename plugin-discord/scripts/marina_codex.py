@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_discord_usage as du
+import marina_discord_deliver as dd
 import marina_discord_tools as dt
 import marina_session as ms
 
@@ -528,7 +529,6 @@ def discord_tool(rec: dict[str, Any], name: str, args: dict[str, Any]) -> str:
 
 PANE_INPUT_RE = re.compile(r"^\x1b\[1m(?:\x1b\[[0-9;]*m)*\u203a\x1b\[0m ?(.*)$")  # 입력창 = 마지막 ›(S2). 비었으면 흐린 안내문(ESC[2m…). 0.177 부터 › 앞에 색 코드(ESC[39m)가 더 붙는다(2026-12-15)
 PANE_QUEUED = "Messages to be submitted"                              # 바쁠 때 Enter 로 넣은 글의 대기 목록 머리(S3)
-DELIVERED_KEEP = 200
 
 
 def type_text(tmux: str, text: str) -> None:
@@ -551,7 +551,7 @@ def input_holds_text(screen: str, text: str = "") -> bool:
     return False
 
 
-def _screen(tmux: str) -> str:
+def screen_of(tmux: str) -> str:
     return ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or ""
 
 
@@ -579,7 +579,7 @@ def confirm(rollout: "Path | None", offset: int, marker: str, tmux: str = "", ti
             except OSError:
                 pass
         if tmux:
-            screen = _screen(tmux)
+            screen = screen_of(tmux)
             if PANE_QUEUED in screen and (marker in screen or (queued_count(screen) > queued_before and not input_holds_text(screen))):
                 return True
             if resent < 3 and time.time() - last_enter >= 1.5 and input_holds_text(screen):
@@ -599,7 +599,7 @@ def type_and_confirm(rec: dict[str, Any], name: str, text: str, marker: str) -> 
     ro = rollout_of(rec)
     offset = ro.stat().st_size if ro else 0
     t0 = time.time()
-    queued_before = queued_count(_screen(name))
+    queued_before = queued_count(screen_of(name))
     type_text(name, text)
     if ro is None:                        # 첫 입력 전엔 rollout 을 모른다 — 새로 생긴 것 하나를 찾아 방 기록에 적는다
         deadline = t0 + 8.0
@@ -611,46 +611,6 @@ def type_and_confirm(rec: dict[str, Any], name: str, text: str, marker: str) -> 
         if ro is not None:
             ms._record_session_id(rec, sid)
     return confirm(ro, offset, marker, tmux=name, queued_before=queued_before)
-
-
-def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", thread: str = "") -> str:
-    """살아 있는 코덱스 방에 아직 안 넣은 글을 넣는다. nothing | delivered | failed:* | busy.
-    같은 글 두 번 넣기 금지 = 방 잠금 + woke.json.delivered + rollout 의 seen_ids."""
-    import marina_discord_bot as mb
-    import marina_discord_wake as mw
-    sd, name = Path(str(rec["stateDir"])), str(rec.get("tmux") or "")
-    with ms.room_lock(sd, wait=30.0) as got:
-        if not got:
-            return "busy"
-        if not ms.tmux_alive(name):
-            return mw._wake_locked(rec, cfg, sd, str(message or ""), str(thread or ""), None)
-        now = time.time()
-        since = (mw.snowflake_ts(message) if str(message).isdigit() else now) - mw.WAKE_RECENT_S
-        dc = mb._dc(cfg)
-        try:
-            msgs, _older = mw.missed(rec, dc, since, trigger=message, thread=thread)
-        except ms.SessionError as exc:
-            mb._log(f"codex deliver {rec.get('task')}: Discord 읽기 실패 {exc}")
-            return "failed:discord"
-        done = set(mw._woke(rec).get("delivered") or [])
-        msgs = [m for m in msgs if str(m["id"]) not in done]
-        if not msgs:
-            return "nothing"
-        last = msgs[-1]
-        lch, lid = str(last.get("channel_id") or rec["channelId"]), str(last["id"])
-        text = "\n".join(mw._tag(m, str(rec["channelId"])) for m in msgs)
-        import marina_engine
-        tc = marina_engine.engine_of(rec).type_and_confirm      # 코덱스는 이 모듈 것, 제미나이는 자기 것
-        if not tc(rec, name, text, lid):
-            mb._log(f"codex deliver {rec.get('task')}: 전달 확인 실패 {lid}")
-            try:
-                dc.add_reaction(lch, lid, "\u26a0\ufe0f")
-            except ms.SessionError:
-                pass
-            return "failed:unconfirmed"
-        keep = (list(done) + [str(m["id"]) for m in msgs])[-DELIVERED_KEEP:]
-        mw._save_woke(sd, at=now, ok=True, delivered=keep)
-        return "delivered"
 
 
 # ── 상태 판정(Task 6) — 화면(S2)과 rollout 을 함께 본다 ──
@@ -698,25 +658,7 @@ def selecting(tmux: str) -> bool:
 def unanswered_mid(rec: dict[str, Any], rollout: Path) -> str:
     """받은 지시 중 아직 reply 로 답하지 않은 마지막 것의 message_id, 없으면 "".
     답했다 = replied.json.mid 가 마지막 지시이거나 그 뒤. 목록에 없는 mid 는 숫자(스노우플레이크)면 크기로 비교한다."""
-    return unanswered_from(rec, inbound_ids(rollout, ms.room_chans(rec)))
-
-
-def unanswered_from(rec: dict[str, Any], ids: "list[str]") -> str:
-    """unanswered_mid 의 판정부 — 받은 지시 id 목록으로(제미나이도 같이 쓴다)."""
-    if not ids:
-        return ""
-    last = ids[-1]
-    try:
-        replied = str(json.loads((Path(str(rec.get("stateDir") or "/nonexistent")) / "replied.json").read_text(encoding="utf-8")).get("mid") or "")
-    except (OSError, ValueError, AttributeError):
-        replied = ""
-    if not replied:
-        return last
-    if replied in ids:
-        return last if ids.index(replied) < len(ids) - 1 else ""
-    if replied.isdigit() and last.isdigit():
-        return last if int(last) > int(replied) else ""
-    return last
+    return dd.unanswered_from(rec, inbound_ids(rollout, ms.room_chans(rec)))
 
 
 def adopt_loop(state_dir: str, started: float) -> None:
@@ -752,14 +694,16 @@ CAPTURE_ARGS = ("-e",)
 PUT_IN_LOCK = True          # 말 넣기(put_text)는 방 잠금 안에서 — 채널 플러그인이 없어 입력창에 직접 넣는다
 
 
+def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", thread: str = "") -> str:
+    return dd.deliver_missed(rec, cfg, message, thread)
+
+
 def put_text(rec: dict[str, Any], name: str, text: str) -> str:
-    import marina_engine
-    return marina_engine.tui_put_text(sys.modules[__name__], rec, name, text)
+    return dd.tui_put_text(sys.modules[__name__], rec, name, text)
 
 
 def busy(rec: dict[str, Any]) -> "tuple[bool, bool]":
-    import marina_engine
-    return marina_engine.tui_busy(sys.modules[__name__], rec)
+    return dd.tui_busy(sys.modules[__name__], rec)
 
 
 def shells(tmux: str) -> int:

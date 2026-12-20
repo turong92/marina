@@ -1,0 +1,106 @@
+"""tmux 안 TUI 방(코덱스·제미나이)에 글을 넣는 흐름 — 엔진을 모르는 공통 모듈. 엔진 모듈은 입출력(화면 읽기·타자·기록 읽기)만 내놓고,
+놓친 글을 넣는 판단·같은 글 두 번 넣기 금지·바쁨 판정·끊긴 답 판정은 여기 한 벌이다."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import marina_session as ms
+
+
+DELIVERED_KEEP = 200
+
+
+def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", thread: str = "") -> str:
+    """살아 있는 코덱스 방에 아직 안 넣은 글을 넣는다. nothing | delivered | failed:* | busy.
+    같은 글 두 번 넣기 금지 = 방 잠금 + woke.json.delivered + rollout 의 seen_ids."""
+    import marina_discord_bot as mb
+    import marina_discord_wake as mw
+    sd, name = Path(str(rec["stateDir"])), str(rec.get("tmux") or "")
+    with ms.room_lock(sd, wait=30.0) as got:
+        if not got:
+            return "busy"
+        if not ms.tmux_alive(name):
+            return mw._wake_locked(rec, cfg, sd, str(message or ""), str(thread or ""), None)
+        now = time.time()
+        since = (mw.snowflake_ts(message) if str(message).isdigit() else now) - mw.WAKE_RECENT_S
+        dc = mb._dc(cfg)
+        try:
+            msgs, _older = mw.missed(rec, dc, since, trigger=message, thread=thread)
+        except ms.SessionError as exc:
+            mb._log(f"codex deliver {rec.get('task')}: Discord 읽기 실패 {exc}")
+            return "failed:discord"
+        done = set(mw._woke(rec).get("delivered") or [])
+        msgs = [m for m in msgs if str(m["id"]) not in done]
+        if not msgs:
+            return "nothing"
+        last = msgs[-1]
+        lch, lid = str(last.get("channel_id") or rec["channelId"]), str(last["id"])
+        text = "\n".join(mw._tag(m, str(rec["channelId"])) for m in msgs)
+        import marina_engine
+        tc = marina_engine.engine_of(rec).type_and_confirm      # 코덱스는 이 모듈 것, 제미나이는 자기 것
+        if not tc(rec, name, text, lid):
+            mb._log(f"codex deliver {rec.get('task')}: 전달 확인 실패 {lid}")
+            try:
+                dc.add_reaction(lch, lid, "\u26a0\ufe0f")
+            except ms.SessionError:
+                pass
+            return "failed:unconfirmed"
+        keep = (list(done) + [str(m["id"]) for m in msgs])[-DELIVERED_KEEP:]
+        mw._save_woke(sd, at=now, ok=True, delivered=keep)
+        return "delivered"
+
+
+def unanswered_from(rec: dict[str, Any], ids: "list[str]") -> str:
+    """unanswered_mid 의 판정부 — 받은 지시 id 목록으로(제미나이도 같이 쓴다)."""
+    if not ids:
+        return ""
+    last = ids[-1]
+    try:
+        replied = str(json.loads((Path(str(rec.get("stateDir") or "/nonexistent")) / "replied.json").read_text(encoding="utf-8")).get("mid") or "")
+    except (OSError, ValueError, AttributeError):
+        replied = ""
+    if not replied:
+        return last
+    if replied in ids:
+        return last if ids.index(replied) < len(ids) - 1 else ""
+    if replied.isdigit() and last.isdigit():
+        return last if int(last) > int(replied) else ""
+    return last
+
+
+def tui_busy(mod: Any, rec: dict[str, Any]) -> "tuple[bool, bool]":
+    """(켜짐, 작업 중) — 코덱스·제미나이처럼 tmux 안 TUI 방은 화면 또는 기록의 열린 턴 중 하나라도 바쁨이면 바쁨.
+    mod 는 그 엔진 모듈(rollout_of·pane_busy·turn_busy 를 같은 이름으로 둔다)."""
+    import marina_discord_bot as mb
+    import marina_session as ms
+    name = str(rec.get("tmux") or "")
+    if not ms.tmux_alive(name):
+        return False, False
+    try:      # 엔진 쪽 예외(rollout 이 archive 로 옮겨지는 경합 등)가 snapshot 으로 올라가 클로드 #상태까지 깨뜨리지 않게
+        ro = mod.rollout_of(rec)
+        # 이 tmux 가 뜬 뒤 시작한 턴만 친다 — 재시작으로 끊겨 열린 채 남은 옛 턴이 30분 바쁨으로 보이면 이어받기가 막힌다
+        return True, mod.pane_busy(name) or bool(ro and mod.turn_busy(ro, after=mb._session_born(name)))
+    except Exception as exc:
+        mb._log(f"codex busy {rec.get('task')}: {type(exc).__name__}: {exc}")
+        return True, False
+
+
+def tui_put_text(mod: Any, rec: dict[str, Any], name: str, text: str) -> str:
+    """코덱스·제미나이처럼 tmux 안 TUI 방에 글 한 줄을 입력창으로 넣는다 — 채널 플러그인이 없어서다. 바빠도 넣는다(steer).
+    방 잠금 안에서 불린다. mod 는 그 엔진 모듈(selecting·input_empty·type_and_confirm·queued_count·screen_of 을 같은 이름으로 둔다)."""
+    import re
+    import marina_discord_bot as mb
+    import marina_session as ms
+    tmux = str(rec.get("tmux") or "")
+    if mod.selecting(tmux):
+        raise ms.SessionError(f"{name}: 선택·확인 창이 떠 있어 글을 못 넣었어")
+    if not mod.input_empty(tmux):
+        raise ms.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
+    busy = mb._room_busy(rec)[1]
+    mark = re.split(r'["\\]', text, 1)[0][:90]      # 확인 표식 = 머리말+글 앞부분(따옴표·역슬래시 앞까지 — rollout JSON 에선 이스케이프된다). 보낸 방만으론 이전 대기 글과 구분이 안 된다
+    if not mod.type_and_confirm(rec, tmux, text, mark):
+        raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
+    return "queued" if busy or mod.queued_count(mod.screen_of(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열
