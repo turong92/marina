@@ -3183,13 +3183,8 @@ def adopt_live_session_id(rec: dict[str, Any]) -> str:
 
 def _hook_target(payload: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any] | None:
     """상태 폴더로 찾고, 없으면 cwd 로 짐작 — 채팅 세션은 모두 같은 폴더라 짐작하지 않는다."""
-    sdir = os.environ.get("DISCORD_STATE_DIR") or ""
-    import marina_codex
-    if marina_codex.is_codex_payload(payload):      # 코덱스 훅은 상태 폴더로만 — 데스크톱 코덱스가 클로드 방 워크트리에서 돌아도 그 방을 건드리지 않는다
-        return next((x for x in items if sdir and x.get("stateDir") == sdir and is_codex(x)), None)
-    root = Path(str(payload.get("cwd") or "/nonexistent")).resolve()
-    return next((x for x in items if sdir and x.get("stateDir") == sdir), None) \
-        or next((x for x in items if x.get("kind") not in CHAT_KINDS and not is_gemini(x) and _same_root(x, root)), None)
+    import marina_engine
+    return marina_engine.engine_of_payload(payload).hook_target(payload, items)
 
 
 def daemon_pid_path() -> Path:
@@ -5661,18 +5656,14 @@ def _dev_preview_dir(rec: dict[str, Any]) -> Path:
     return marina_home() / "share-previews" / f"{rec.get('project')}-{rec.get('task')}"
 
 
-def _codex_tool_names() -> "frozenset[str]":
-    import marina_codex
-    return marina_codex.DISCORD_TOOL_NAMES
-
-
 def chat_tool(name: str, args: dict[str, Any]) -> str:
     """채팅·개발 세션 MCP 도구. 실패는 SessionError."""
-    if name in _codex_tool_names():
-        sdir = os.environ.get("DISCORD_STATE_DIR") or ""
-        rec = next((s for s in load_sessions() if sdir and s.get("stateDir") == sdir), None)
-        import marina_engine
-        return marina_engine.engine_of(rec).discord_tool(rec, name, args)      # 코덱스 방만 받는다 — 다른 엔진은 "없는 도구"
+    import marina_engine
+    sdir = os.environ.get("DISCORD_STATE_DIR") or ""
+    rec = next((s for s in load_sessions() if sdir and s.get("stateDir") == sdir), None)
+    eng = marina_engine.engine_of(rec)
+    if name in {t["name"] for t in eng.DISCORD_TOOLS}:      # 공식 플러그인이 없는 엔진(코덱스)만 이 서버가 답·반응 도구를 받는다
+        return eng.discord_tool(rec, name, args)
     if name == "ask_terminal":
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in load_sessions() if sdir and s.get("stateDir") == sdir), None)

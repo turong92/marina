@@ -3,7 +3,8 @@ marina_session 이 이 모듈을 import 할 수도 있어 순환을 피하려고
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+import os
+from typing import Any, Dict, List, Optional, Tuple
 
 NAME = "claude"
 PROGRAM = "claude"
@@ -138,8 +139,33 @@ def account_label(rec: Dict[str, Any], account: str) -> Tuple[str, bool]:
 
 
 def usage_windows(account: str = "") -> List[Dict[str, Any]]:
-    import marina_discord_bot as mb          # 시험이 mb.claude_usage 를 갈아 끼우므로 부를 때 찾는다
-    return mb.claude_usage()
+    """기본 계정(a)은 bot 의 claude_usage, 토큰 계정은 bot account_usage 와 같은 길(토큰이 없으면 빈 목록).
+    시험이 mb.claude_usage 를 갈아 끼우므로 부를 때 찾는다."""
+    import marina_discord_bot as mb
+    import marina_session as ms
+    if not account or account == ms.ACCOUNT_DEFAULT:
+        return mb.claude_usage()
+    f = ms.account_token_file(account)
+    if f is None:
+        return []
+    try:
+        import marina_discord_usage
+        return marina_discord_usage.token_windows(account, f, ms.accounts_dir())
+    except Exception:
+        return []
+
+
+def owns_hook(payload: Dict[str, Any]) -> bool:
+    return True                 # 코덱스·제미나이가 자기 것이라 하지 않은 훅 입력은 클로드 것
+
+
+def hook_target(payload: Dict[str, Any], items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """상태 폴더로 찾고, 없으면 cwd 로 짐작 — 채팅 세션은 모두 같은 폴더라 짐작하지 않는다."""
+    import marina_session as ms
+    sdir = os.environ.get("DISCORD_STATE_DIR") or ""
+    root = Path(str(payload.get("cwd") or "/nonexistent")).resolve()
+    return next((x for x in items if sdir and x.get("stateDir") == sdir), None) \
+        or next((x for x in items if x.get("kind") not in ms.CHAT_KINDS and not ms.is_gemini(x) and ms._same_root(x, root)), None)
 
 
 def discord_tool(rec: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:

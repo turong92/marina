@@ -1008,5 +1008,15 @@ def account_label(rec: dict[str, Any], account: str) -> "tuple[str, bool]":
     return "코덱스", True       # 코덱스 계정 이름(b)을 클로드 b 계정과 헷갈리지 않게 늘 "코덱스"
 
 
+def owns_hook(payload: dict[str, Any]) -> bool:
+    return is_codex_payload(payload)
+
+
+def hook_target(payload: dict[str, Any], items: "list[dict[str, Any]]") -> "dict[str, Any] | None":
+    """코덱스 훅은 상태 폴더로만 — 데스크톱 코덱스가 클로드 방 워크트리에서 돌아도 그 방을 건드리지 않는다."""
+    sdir = os.environ.get("DISCORD_STATE_DIR") or ""
+    return next((x for x in items if sdir and x.get("stateDir") == sdir and ms.is_codex(x)), None)
+
+
 def usage_windows(account: str = "") -> "list[dict[str, Any]]":
     return rate_windows(ms.load_sessions(), account or codex_cfg(ms.load_config())["account"])

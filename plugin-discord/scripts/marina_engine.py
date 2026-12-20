@@ -1,6 +1,6 @@
 """엔진 어댑터 고르기 — 방이 어느 엔진(클로드·코덱스·제미나이)으로 도는지 정하고 그 엔진 모듈을 돌려준다.
 엔진 하나 = 모듈 하나(설계: docs/handoff/2026-12-18-engine-split-spec.md 6절). 새 엔진 = 모듈 하나 + ENGINES 한 줄.
-지금은 띄우기 묶음(REQUIRED)만 있다 — 상태·말 넣기·기록·하위 에이전트는 이어지는 단계에서 더한다. 파이썬 3.9 문법."""
+REQUIRED 는 묶음마다(띄우기·상태·말 넣기·기록·하위 에이전트·계정·훅) 아래에 적는다. 파이썬 3.9 문법."""
 from __future__ import annotations
 
 import importlib
@@ -10,8 +10,8 @@ ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": 
 
 # 엔진 모듈이 반드시 가져야 하는 이름 — 계약 시험(plugin/tests/test-engine-contract.sh)이 세 모듈을 이걸로 검사한다
 # 하위 에이전트 묶음(E2e): HAS_SUBAGENTS = subagents/ 기록이 있는 엔진인가(없으면 그 훑기를 건너뛴다) · orphan_waits(기록, 지금) = 끝난 자식 뒤로 멈춘 부모 짝 목록.
-# 계정·사용량·도구 묶음(E2f): HAS_ACCOUNTS = 클로드 계정 풀을 쓰나 · account_label(rec, 계정)->(글자, 보일까) · usage_windows(계정="")->창 목록 ·
-# DISCORD_TOOLS = 이 서버가 방 MCP 에 더할 도구 정의 · discord_tool(rec, 이름, 인자) = 그 도구 실행(없으면 SessionError).
+# 계정·사용량·도구 묶음(E2f): HAS_ACCOUNTS = 방 제목에 계정을 보일 대상인가(제미나이만 아님) · account_label(rec, 계정)->(글자, 보일까) · usage_windows(계정="")->창 목록 ·
+# owns_hook(payload) = 이 엔진 훅 입력인가 · hook_target(payload, 방 목록) = 훅이 가리키는 방. DISCORD_TOOLS = 이 서버가 방 MCP 에 더할 도구 정의 · discord_tool(rec, 이름, 인자) = 그 도구 실행(없으면 SessionError).
 # 상태 묶음(E2b): 지금 호출부가 쓰는 꼴을 그대로 둔다 — busy(rec)->(켜짐, 작업 중) · input_empty·selecting(tmux 이름) ·
 # input_holds_text(화면, 친 글) · shells(tmux 이름)->백그라운드 셸 수 · born_after(tmux 이름)->이 시각 뒤 시작한 턴만 친다 ·
 # CAPTURE_ARGS = 화면 캡처에 덧붙일 tmux 옵션(색 코드 -e). 설계의 state(rec)->dict 한 장은 E4(board)에서.
@@ -19,7 +19,7 @@ REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install",
             "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
             "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid",
             "HAS_SUBAGENTS", "orphan_waits",
-            "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool")
+            "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target")
 
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:
@@ -34,6 +34,15 @@ def engine_name(rec: Optional[dict[str, Any]]) -> str:
 def engine_by_name(name: str) -> Any:
     """엔진 이름("claude"·"codex"·"gemini")으로 모듈 — 방 기록 없이 계정·사용량 단위로 부를 때."""
     return importlib.import_module(ENGINES[name])
+
+
+def engine_of_payload(payload: dict[str, Any]) -> Any:
+    """훅 입력(payload)이 어느 엔진 것인가 — 코덱스·제미나이가 자기 것이라 하지 않으면 클로드."""
+    for name in ("codex", "gemini"):
+        mod = engine_by_name(name)
+        if mod.owns_hook(payload):
+            return mod
+    return engine_by_name("claude")
 
 
 def engine_of(rec: Optional[dict[str, Any]]) -> Any:

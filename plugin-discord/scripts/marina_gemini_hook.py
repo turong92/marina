@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_codex as mc
+import marina_engine
 import marina_gemini as mg
 import marina_session as ms
 
@@ -165,14 +166,14 @@ def _mcp_tool(name: str, args: "dict[str, Any]") -> str:
     rec = _mcp_rec()
     if rec is None:
         raise ms.SessionError(f"없는 도구: {name}")
-    if name in mc.DISCORD_TOOL_NAMES:
-        return mc.discord_tool(rec, name, args)
+    if name in {t["name"] for t in marina_engine.engine_of(rec).DISCORD_TOOLS}:
+        return marina_engine.engine_of(rec).discord_tool(rec, name, args)
     return ms.chat_tool(name, args)
 
 
 def mcp(stdin: Any = None, stdout: Any = None) -> None:
     rec = _mcp_rec()
-    tools = ms.chat_tools_for(rec) + mc.DISCORD_TOOLS if rec else []
+    tools = ms.chat_tools_for(rec) if rec else []
     ms.mcp_serve(tools, _mcp_tool, stdin, stdout)
 
 

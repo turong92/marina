@@ -146,7 +146,7 @@ import marina_engine as me
 check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
                       "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
                       "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "HAS_SUBAGENTS", "orphan_waits",
-                      "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool"), f"REQUIRED: {me.REQUIRED}")
+                      "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target"), f"REQUIRED: {me.REQUIRED}")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)
@@ -154,7 +154,7 @@ for ename, modname in me.ENGINES.items():
         check(hasattr(m, req), f"{modname} 에 {req} 없음")
     check(getattr(m, "NAME", None) == ename, f"{modname}.NAME {getattr(m, 'NAME', None)!r} != {ename!r}")
     check(isinstance(getattr(m, "PROC_NAMES", None), tuple) and m.PROC_NAMES, f"{modname}.PROC_NAMES 가 비어 있음")
-    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "orphan_waits", "account_label", "usage_windows", "discord_tool"):
+    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "orphan_waits", "account_label", "usage_windows", "discord_tool", "owns_hook", "hook_target"):
         check(callable(getattr(m, fn, None)), f"{modname}.{fn} 호출 불가")
 
 # engine_name: rec.engine → kind(codex·gemini) → "claude". engine_of 는 None 을 돌려주지 않는다
@@ -261,15 +261,42 @@ check(mc.usage_windows("c")[0]["account"] == "c" and mc.usage_windows()[0]["acco
 ms.load_config = _lc
 check(mg.usage_windows() == _w and ec.usage_windows() == _w, "제미나이·클로드 usage_windows 위임(부를 때 찾는다)")
 mc.rate_windows, mg.rate_windows, mb.claude_usage = _rc, _rg, _cu
-check(ec.DISCORD_TOOLS == [] and mg.DISCORD_TOOLS == [] and mc.DISCORD_TOOLS is mc.DISCORD_TOOLS and mc.DISCORD_TOOLS, "DISCORD_TOOLS 코덱스만")
-for _m in (ec, mg):
-    try:
-        _m.discord_tool(dev_rec, "reply", {})
-        check(False, "클로드·제미나이 discord_tool 은 거절")
-    except ms.SessionError as exc:
-        check("없는 도구: reply" in str(exc), f"거절 문구 {exc}")
+# 클로드 usage_windows 는 계정을 본다 — 기본(a)·빈 값은 claude_usage, 토큰 계정은 token_windows, 토큰 없으면 []
+import marina_discord_usage as _du
+_tf, _tw = ms.account_token_file, _du.token_windows
+ms.account_token_file = lambda n: None
+check(ec.usage_windows("b") == [], "클로드 b: 토큰 없으면 빈 목록")
+ms.account_token_file = lambda n: Path("/x/tok")
+_du.token_windows = lambda n, f, d: [{"label": "b-" + n}]
+mb.claude_usage = lambda: _w
+check(ec.usage_windows("b") == [{"label": "b-b"}] and ec.usage_windows(ms.ACCOUNT_DEFAULT) == _w and ec.usage_windows("") == _w, "클로드 usage_windows 계정별")
+ms.account_token_file, _du.token_windows, mb.claude_usage = _tf, _tw, _cu
+# DISCORD_TOOLS — 코덱스·제미나이는 같은 한 벌, 클로드는 공식 플러그인이라 없음. 제미나이 discord_tool 은 코덱스에 위임
+check(ec.DISCORD_TOOLS == [] and mc.DISCORD_TOOLS and mg.DISCORD_TOOLS is mc.DISCORD_TOOLS, "DISCORD_TOOLS")
+_dt = mc.discord_tool
+mc.discord_tool = lambda rec, name, args: f"mc:{name}"
+check(mg.discord_tool(grec, "reply", {}) == "mc:reply", "제미나이 discord_tool 은 코덱스 위임")
+mc.discord_tool = _dt
+try:
+    ec.discord_tool(dev_rec, "reply", {})
+    check(False, "클로드 discord_tool 은 거절")
+except ms.SessionError as exc:
+    check("없는 도구: reply" in str(exc), f"거절 문구 {exc}")
 check(me.engine_by_name("codex") is mc and me.engine_of(crec) is mc, "engine_by_name")
 check(ms.chat_tools_for(crec)[-len(mc.DISCORD_TOOLS):] == mc.DISCORD_TOOLS and not any(t in ms.chat_tools_for(dev_rec) for t in mc.DISCORD_TOOLS), "chat_tools_for 코덱스만 더함")
+check(ms.chat_tools_for(grec)[-len(mc.DISCORD_TOOLS):] == mc.DISCORD_TOOLS and sum(t in mc.DISCORD_TOOLS for t in ms.chat_tools_for(grec)) == len(mc.DISCORD_TOOLS), "제미나이 도구는 한 번만")
+# 훅 입력 → 엔진·방: 코덱스(rollout-*) 는 상태 폴더로만, 그 밖은 클로드 길(상태 폴더, 없으면 cwd — 제미나이·채팅 방은 제외)
+cx_pl, cl_pl = {"transcript_path": "/a/rollout-1.jsonl", "cwd": str(root)}, {"transcript_path": "/a/u.jsonl", "cwd": str(root)}
+check(me.engine_of_payload(cx_pl) is mc and me.engine_of_payload(cl_pl) is ec and me.engine_of_payload({}) is ec, "engine_of_payload")
+_old = os.environ.get("DISCORD_STATE_DIR")
+os.environ["DISCORD_STATE_DIR"] = ""
+_items = [grec, dev_rec]
+check(ec.hook_target(cl_pl, _items) is dev_rec and mc.hook_target(cx_pl, _items) is None, "cwd 짐작: 클로드만 · 제미나이 방 제외")
+os.environ["DISCORD_STATE_DIR"] = str(sd)
+check(mc.hook_target(cx_pl, [dev_rec, crec]) is crec and ms._hook_target(cx_pl, [dev_rec, crec]) is crec, "코덱스 훅: 상태 폴더 + 코덱스 방")
+check(ec.hook_target(cl_pl, [dict(dev_rec, stateDir=str(sd))])["task"] == "feat/x", "클로드 훅: 상태 폴더")
+if _old is None: del os.environ["DISCORD_STATE_DIR"]
+else: os.environ["DISCORD_STATE_DIR"] = _old
 
 # env — 갈아타기 전 호출부(codex_env·gemini_env·session_env·chat_env)와 같은 값
 sdir_dev.mkdir()
