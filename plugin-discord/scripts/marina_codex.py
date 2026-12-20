@@ -990,3 +990,11 @@ def ctx_percent(rec: dict[str, Any]) -> "float | None":
         return None
     import marina_discord_usage
     return marina_discord_usage.context_percent(ro, "codex")
+
+
+# ── 하위 에이전트 묶음(marina_engine.REQUIRED) — 코덱스는 서브에이전트 기록이 없다 ──
+HAS_SUBAGENTS = False
+
+
+def orphan_waits(transcript: Path, now: float) -> "list[dict[str, Any]]":
+    return []

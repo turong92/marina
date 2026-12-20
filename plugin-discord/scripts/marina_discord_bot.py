@@ -3981,13 +3981,14 @@ def orphan_wait_tick(now: "float | None" = None, transcript=None, busy=None, sen
     started = started or _room_started
     woke: list[str] = []
     for rec in ms.load_sessions():
-        if ms.agent_mod(rec) or str(rec.get("kind") or "").endswith("lobby"):
+        eng = marina_engine.engine_of(rec)
+        if not eng.HAS_SUBAGENTS or str(rec.get("kind") or "").endswith("lobby"):
             continue
         sd = Path(str(rec.get("stateDir") or ""))
         if not str(rec.get("stateDir") or "") or (sd / LIMIT_STALLED).is_file():
             continue                  # 한도로 멈춘 방은 limit_revive 몫 — 이 글이 들어가면 한도 표시가 지워진다(리뷰 I3)
         tr = transcript(rec)
-        waits = orphan_waits(tr, now) if tr else []
+        waits = eng.orphan_waits(tr, now) if tr else []
         if not waits:
             continue
         seen_p = sd / ORPHAN_SEEN

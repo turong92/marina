@@ -115,3 +115,12 @@ def ctx_percent(rec: Dict[str, Any]) -> Any:
 def unanswered_mid(rec: Dict[str, Any], transcript: Path) -> str:
     import marina_session as ms
     return ms.unanswered_mid(transcript, ms.room_chans(rec))
+
+
+HAS_SUBAGENTS = True        # Agent 도구로 띄운 하위 에이전트 기록(<기록>/subagents/)이 있다
+
+
+def orphan_waits(transcript: Path, now: float) -> List[Dict[str, Any]]:
+    """끝난 자식 뒤로 멈춘 부모 짝 — 스캔 본문은 아직 bot 에 있다(시험이 mb.orphan_waits 를 갈아 끼운다)."""
+    import marina_discord_bot as mb
+    return mb.orphan_waits(transcript, now)

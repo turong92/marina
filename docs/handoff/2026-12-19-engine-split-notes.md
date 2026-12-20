@@ -46,3 +46,12 @@
 - **일부러 안 옮김(동작이 달라져서)**: `resume_unanswered`(클로드는 `find_transcript(sid)` + bool `unanswered(tr)`, 폴더 최근 기록 폴백 없음 — `transcript_of` 와 다르다) · wake `:1088` `interrupted`(코덱스도 `ms.unanswered(tr)` 를 쓰는 기존 비대칭 — 어댑터로 가면 코덱스 동작이 바뀐다. 의도인지 버그인지 형 확인 필요) · `sync_session_id`·`adopt_live_session_id`·`_live_sid`(엔진 분기 없음, 채팅방/개발방 게이트뿐) · `_hook_target`(훅 입력 = E2f). 편차: 설계의 `session_id()` 는 엔진 분기가 없어 이름 안 만듦.
 - **지표** 전→후: bot 16→13 · idle 4→4 · wake 5→5 · session 26→26(`nudge_unanswered` 의 `agent_mod` 게이트가 남아 줄지 않음).
 - **시험**: contract(이름·`transcript_of`·`_ctx_percent` 호출 꼴 추가)·py39·bot-view·agent-words·idle-stale·compact-flush·cache-keep·codex-status·gemini-tui PASS. run-affected(마지막 수정 뒤 끝까지): PASS=104 FAIL=8 (선택 112개) — codex-discord-tools·discord-idle·new-task·wake·forum-posts·session-chat-rooms·hook-entry·share, 모두 이미 깨진 목록 안(새 실패 0).
+
+## E2e — 하위 에이전트를 어댑터로 (refactor(engine))
+- **REQUIRED 에 2개 추가**: `HAS_SUBAGENTS`(클로드 True, 코덱스·제미나이 False — subagents/ 기록이 있는 엔진인가) · `orphan_waits(기록, 지금)->list`(클로드 = `mb.orphan_waits` 를 부를 때 찾아 위임, 코덱스·제미나이 `[]`).
+- **옮긴 곳**: bot `orphan_wait_tick` 의 `ms.agent_mod(rec)` 건너뜀 → `eng = engine_of(rec); if not eng.HAS_SUBAGENTS`, `orphan_waits(tr, now)` → `eng.orphan_waits(tr, now)`. 이 한 곳뿐이다 — 하위 에이전트 스캔 중 엔진 분기가 있는 곳은 이것뿐이었다.
+- **편차(꼭 읽기)**: 설계의 `children(rec)->list[dict]` 는 안 만들었다. 지금 호출부(`live_tasks`·`_recent_agents`·`_agents_running`·`_view_agents`·`_mark_agents`)에는 엔진 분기가 없고(채팅방 게이트 `CHAT_KINDS` 뿐) 코덱스 기록에도 같은 스캔을 돌린다 — 어댑터로 갈면 코덱스 동작이 바뀐다. 플래그(`HAS_SUBAGENTS`)를 따로 둔 이유: 코덱스·제미나이는 transcript 조회·stateDir 검사 전에 건너뛰던 옛 동작 그대로 두려고(빈 목록만으론 `transcript(rec)` 호출이 새로 생긴다). `children` 은 E4(board)에서 `live_tasks` 를 옮길 때.
+- **안 옮김(하위 에이전트가 아니라 클로드 전용 방 게이트)**: 설계 3절의 bot `:2225`(menu 감시 `_pane_ask_one`)·`:3703`·`:3781`·`:3887`(계정 failover·복귀·한도 깨우기)는 줄만 같은 `agent_mod` 건너뜀이라 하위 에이전트와 무관 — 다음에 "클로드 전용 방" 한 이름으로 묶을지 형 판단. `subagents/` 경로 10곳은 엔진 분기가 없어 안 건드림(본문 이동 E3).
+- **지표**(`is_codex(|is_gemini(|agent_mod(` 수) 전→후: bot 13→12 · idle 4→4 · wake 5→5 · session 26→26.
+- **시험**: contract(REQUIRED·HAS_SUBAGENTS·orphan_waits 위임·`orphan_wait_tick` 이 클로드 방만 훑음 추가, 새 파일 없음)·py39·test-orphan-wait PASS. 빨강 확인: HAS_SUBAGENTS 없을 때 AttributeError. run-affected 결과는 아래.
+- run-affected(마지막 수정 뒤 끝까지): PASS=63 FAIL=3 (선택 66개) — discord-idle·new-task·wake, 모두 이미 깨진 목록 안(새 실패 0).

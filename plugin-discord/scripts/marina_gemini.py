@@ -521,3 +521,11 @@ def born_after(tmux: str) -> float:
 def ctx_percent(rec: "Dict[str, Any]") -> "Optional[float]":
     ro = transcript_of(rec)
     return context_percent(ro) if ro else None
+
+
+# ── 하위 에이전트 묶음(marina_engine.REQUIRED) — 제미나이는 서브에이전트 기록이 없다 ──
+HAS_SUBAGENTS = False
+
+
+def orphan_waits(transcript: Path, now: float) -> "list[Dict[str, Any]]":
+    return []
