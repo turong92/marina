@@ -387,7 +387,7 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
     except Exception:
         note = ""
     if renew:                                   # 새 지시 — 새 세션(인계 포함). 실패하면 옛 세션이 받는다
-        r = _renew_locked(rec, cfg, sd, dc, msgs, [str(m["id"]) for m in msgs], older=older, why="잠든 방의 새 지시", note=note)
+        r = _renew_locked(rec, cfg, sd, dc, msgs, [str(m["id"]) for m in msgs], older=older, why="잠든 방의 새 지시", note=note, route=True)
         failed_r = r.startswith("failed:")
         _react(dc, lch, lid, add="⚠️" if failed_r else "", remove=WAKE_EMOJI)
         return r if failed_r else "woke"

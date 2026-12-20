@@ -654,6 +654,20 @@ s0 = snap(); buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     rc = ms.main(["route", "proj/feat/a"])
 check(rc == 0 and buf.getvalue().split() == ["b", "B", "headroom"] and snap() == s0, f"route: {rc} {buf.getvalue()!r}")
+# 6b) 잠든 방 wake — 새 지시(새 세션)는 고르고, 답장(옛 세션 resume)은 안 고른다
+rec = fresh(); usage(80.0, 20.0); mw._save_woke(sd, at=0)
+for n in ("account", "account-origin", "account-last", "account-running"): (sd / n).unlink(missing_ok=True)
+w1 = msg(now - 30, "깨우는 새 지시"); seed(*hist, w1)
+r = mw.wake(ch, "U1", w1["id"])
+e = [x for x in events() if x.get("type") == "new-session"][-1]
+check(r == "woke" and rd("account-running") == "b" and e.get("routeWhy") == "headroom" and e.get("account") == "B", f"wake 새 지시도 b: {r} {rd('account-running')} {e}")
+kill_settles()
+rec = fresh(); usage(80.0, 20.0); mw._save_woke(sd, at=0)
+for n in ("account", "account-origin", "account-last", "account-running"): (sd / n).unlink(missing_ok=True)
+n_ev = len([x for x in events() if x.get("type") == "new-session"]); w2 = msg(now - 20, "이어서", ref=True, typ=19); seed(*hist, w2)
+r = mw.wake(ch, "U1", w2["id"])
+check(r == "woke" and cur().get("sessionId") == sid0 and rd("account-running") == "a" and len([x for x in events() if x.get("type") == "new-session"]) == n_ev, f"wake 답장(resume)은 안 고른다: {r} {rd('account-running')}")
+kill_settles()
 # 7) 새 방 첫 기동(cmd_new) — 고른 b 로, 실패하면 지금 규칙으로 한 번 더
 import marina_room_new as mrn
 real_tmux_start, real_marina_start = ms.tmux_start, mrn.mla.marina_start
