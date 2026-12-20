@@ -11,6 +11,7 @@ from typing import Any
 
 import marina_engine
 import marina_session as ms
+import marina_forum as mfo
 
 
 ROOM_SEND_PREFIX = "[마리나 · "      # `type` 하위명령이 이 머리말의 글을 칠 수 있다(typeable) — 대기열로 넘긴 글
@@ -61,7 +62,7 @@ def _room_post(rec: dict[str, Any], dc: Any) -> str:
     """받는 방의 고정 포럼 글 '[task] 📨 방끼리' id — 장부(forum-posts.json, kind=room)에 있으면 그대로, 없으면 포럼에 만든다.
     포럼이나 글을 못 만들면 ""(부르는 쪽이 옛 스레드로 간다). 글 id 는 재사용 — 닫힌 글은 쓰기 전에 post_room_line 이 연다."""
     room = str(rec.get("channelId") or "")
-    for tid, v in ms._forum_posts().items():
+    for tid, v in mfo._forum_posts().items():
         if isinstance(v, dict) and v.get("kind") == "room" and str(v.get("channelId")) == room:
             return str(tid)
     try:
@@ -72,7 +73,7 @@ def _room_post(rec: dict[str, Any], dc: Any) -> str:
                         "flags": 4096, "allowed_mentions": {"parse": []}}})["id"])
     except (ms.SessionError, KeyError, TypeError, AttributeError):
         return ""
-    ms.remember_forum_post(tid, {"ref": f"{rec.get('project')}/{rec.get('task')}", "mid": "", "channelId": room, "kind": "room"})
+    mfo.remember_forum_post(tid, {"ref": f"{rec.get('project')}/{rec.get('task')}", "mid": "", "channelId": room, "kind": "room"})
     return tid
 
 
@@ -107,7 +108,7 @@ def post_room_line(rec: dict[str, Any], dc: Any, line: str) -> None:
     """방의 '📨 방끼리' 글(못 만들었으면 스레드)에 한 줄 — 닫힌 글은 먼저 다시 열고, 사람이 지웠으면(404) 장부에서 빼고 다시 만들어 쓴다, 못 만들면 채널에."""
     tid = room_thread(rec, dc)
     try:
-        if tid in ms._forum_posts():
+        if tid in mfo._forum_posts():
             try:
                 dc._req("PATCH", f"/channels/{tid}", {"archived": False})
             except ms.DiscordError as exc:
@@ -117,7 +118,7 @@ def post_room_line(rec: dict[str, Any], dc: Any, line: str) -> None:
     except ms.DiscordError as exc:
         if not tid or exc.code != 404:
             raise
-        ms.forget_forum_post(tid)
+        mfo.forget_forum_post(tid)
         ms.forget_room_threads(str(rec.get("stateDir")), [tid], keep_named=False)
         dc.send_message(room_thread(rec, dc) or str(rec["channelId"]), line)
 

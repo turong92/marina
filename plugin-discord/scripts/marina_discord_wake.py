@@ -48,6 +48,7 @@ from marina_discord_roomsend import (
     room_alias,
     room_send,
 )
+import marina_forum as mfo
 
 WAKE_RECENT_S = 600.0          # 이번 글 앞 이만큼 안의 못 읽은 글까지 한 지시로(연달아 쓴 글)
 WAKE_PROMPT_MAX = 8000         # 바이트 — shlex.quote 로 감싼 뒤의 길이. tmux 가 한 명령으로 받는 길이 한도 안쪽(스펙 §10-3)
@@ -293,7 +294,7 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
     """형이 포럼 글(forum-posts.json 에 있는 것)에 쓴 글을 그 글의 방 세션에 덧붙임으로 넣는다 — 새 지시를 만들지 않는다.
     포럼은 access.json groups 에 없어서 채널 플러그인이 못 받는다. 허용 사용자는 방의 allowFrom 그대로.
     꺼진 방은 이 글을 첫 지시로 깨우고, 켜진 방은 room-send 처럼 쉬는 순간 입력창에 친다."""
-    entry = ms._forum_posts().get(str(post))
+    entry = mfo._forum_posts().get(str(post))
     if not isinstance(entry, dict):
         return "ignored:unknown-post"
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(entry.get("channelId"))), None)
