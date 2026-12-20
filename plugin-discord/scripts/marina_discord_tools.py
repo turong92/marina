@@ -15,6 +15,8 @@ from typing import Any
 import marina_engine
 import marina_session as ms
 import marina_share
+import marina_room_tools as mrt
+import marina_room_mcp as mmc
 
 
 
@@ -241,10 +243,10 @@ def mcp_tool(find_rec: Any, name: str, args: dict[str, Any]) -> str:
     eng = marina_engine.engine_of(rec)
     if name in {t["name"] for t in eng.DISCORD_TOOLS}:
         return eng.discord_tool(rec, name, args)
-    return ms.chat_tool(name, args)
+    return mrt.chat_tool(name, args)
 
 
 def mcp_serve(find_rec: Any, stdin: Any = None, stdout: Any = None) -> None:
     rec = find_rec()
-    tools = ms.chat_tools_for(rec) if rec else []
-    ms.mcp_serve(tools, lambda name, args: mcp_tool(find_rec, name, args), stdin, stdout)
+    tools = mmc.chat_tools_for(rec) if rec else []
+    mmc.mcp_serve(tools, lambda name, args: mcp_tool(find_rec, name, args), stdin, stdout)

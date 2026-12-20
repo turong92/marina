@@ -14,12 +14,11 @@ cache = home / "plugins" / "cache" / "marina-dev" / "marina-discord"
 old, new = cache / "aaa111" / "scripts", cache / "bbb222" / "scripts"
 for d in (old, new):
     shutil.copytree(src, d, ignore=shutil.ignore_patterns("__pycache__"))
-ms = new / "marina_session.py"
-probe = ('_orig_chat_tool = chat_tool\n'
-         'def chat_tool(name, args):\n'
-         '    return "NEW-CODE" if name == "hop_probe" else _orig_chat_tool(name, args)\n\n\n'
-         'if __name__ == "__main__":')
-ms.write_text(ms.read_text(encoding="utf-8").replace('if __name__ == "__main__":', probe, 1), encoding="utf-8")
+mm = new / "marina_room_mcp.py"      # mcp_chat 이 chat_tool 을 부르는 곳 — 새 코드만 hop_probe 를 안다
+probe = ('\n\ndef _hop_probe(name, args, _orig=mrt.chat_tool):\n'
+         '    return "NEW-CODE" if name == "hop_probe" else _orig(name, args)\n\n\n'
+         'mrt.chat_tool = _hop_probe\n')
+mm.write_text(mm.read_text(encoding="utf-8") + probe, encoding="utf-8")
 (home / "plugins" / "installed_plugins.json").write_text(json.dumps({"plugins": {"marina-discord@marina-dev": [
     {"scope": "user", "installPath": str(new.parent), "lastUpdated": "2026-11-10T00:00:00Z"}]}}))
 

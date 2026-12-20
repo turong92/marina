@@ -17,6 +17,7 @@ from xml.sax.saxutils import escape
 
 import marina_session as ms
 import marina_discord_launchd as ld
+import marina_reminders as mrm
 
 LABEL = "marina.brief"
 DAYS = "일월화수목금토"          # launchd Weekday: 0·7 = 일요일, 1 = 월요일 …
@@ -265,7 +266,7 @@ def due_reminders(rows: list, now: "datetime.datetime") -> bool:
     실패해서 미뤄 둔 것(nextTryAt)은 그 시각 전엔 세지 않는다."""
     for r in rows:
         try:
-            at = ms.parse_when(str(r.get("at")))
+            at = mrm.parse_when(str(r.get("at")))
         except ms.SessionError:
             return True             # 꼴이 깨진 줄도 치워야 한다
         if at <= now and float(r.get("nextTryAt") or 0) <= now.timestamp():
@@ -293,15 +294,15 @@ def run_reminders(now: "datetime.datetime | None" = None) -> str:
 def _update_one(rid: str, change: "dict | None") -> None:
     """그 예약 한 건만 고친다(change 가 None 이면 지운다). 목록을 통째로 쓰면 그 사이 방이 만든
     예약이 사라진다 — 보내는 동안 say 가 최대 30분 기다리기 때문이다(리뷰 C1)."""
-    with ms.reminders_lock():
-        rows = ms.load_reminders()
+    with mrm.reminders_lock():
+        rows = mrm.load_reminders()
         out = []
         for r in rows:
             if str(r.get("id")) != rid:
                 out.append(r)
             elif change is not None:
                 out.append(dict(r, **change))
-        ms.save_reminders(out)
+        mrm.save_reminders(out)
 
 
 def _notice_dropped(r: dict, why: str) -> None:
@@ -339,8 +340,8 @@ def _send_due(now: "datetime.datetime | None" = None) -> str:
     fixed = now is not None
     import marina_discord_wake as mw
     import marina_discord_bot as mb
-    with ms.reminders_lock():
-        rows = ms.load_reminders()
+    with mrm.reminders_lock():
+        rows = mrm.load_reminders()
     if not rows:
         return "none"
     sent = dropped = 0
@@ -349,7 +350,7 @@ def _send_due(now: "datetime.datetime | None" = None) -> str:
         if not fixed:
             now = datetime.datetime.now()   # 건마다 다시 — 앞 건이 오래 기다렸을 수 있다(리뷰 S8)
         try:
-            at = ms.parse_when(str(r.get("at")))
+            at = mrm.parse_when(str(r.get("at")))
         except ms.SessionError:
             _update_one(rid, None)
             dropped += 1
@@ -357,17 +358,17 @@ def _send_due(now: "datetime.datetime | None" = None) -> str:
         if at > now or float(r.get("nextTryAt") or 0) > now.timestamp():
             continue
         late = (now - at).total_seconds()
-        if late > ms.REMIND_GIVEUP_S or _room_moved(r):
+        if late > mrm.REMIND_GIVEUP_S or _room_moved(r):
             _update_one(rid, None)
             dropped += 1
-            mb._log(f"알림 버림({'너무 지남' if late > ms.REMIND_GIVEUP_S else '방이 바뀜'}): "
+            mb._log(f"알림 버림({'너무 지남' if late > mrm.REMIND_GIVEUP_S else '방이 바뀜'}): "
                     f"{ref} {r.get('at')} {str(r.get('text'))[:60]}")
             continue
         text = str(r.get("text") or "")
-        if late > ms.REMIND_LATE_S:
+        if late > mrm.REMIND_LATE_S:
             text = f"(늦었어 — {at:%m월 %d일 %H:%M} 에 알리려던 거야) " + text
-        with ms.reminders_lock():       # 보내는 사이에 취소했으면 보내지 않는다(리뷰 C)
-            if not any(str(x.get("id")) == rid for x in ms.load_reminders()):
+        with mrm.reminders_lock():       # 보내는 사이에 취소했으면 보내지 않는다(리뷰 C)
+            if not any(str(x.get("id")) == rid for x in mrm.load_reminders()):
                 continue
         try:
             out = mw.say(ref, text, source="remind")
@@ -382,15 +383,15 @@ def _send_due(now: "datetime.datetime | None" = None) -> str:
         typed = int(r.get("typed") or 0) + (1 if out == "typed" else 0)
         # typed = 쳤는데 입력창에 남아 보임 — 화면을 못 읽어도 typed 라 **들어갔는데도** 나올 수 있다.
         # 그래서 한 번만 다시 해 본다(알림은 안 오는 것보다 두 번 오는 게 더 눈에 띈다, 리뷰 I2)
-        if typed > 1 or tries >= ms.REMIND_TRIES:
+        if typed > 1 or tries >= mrm.REMIND_TRIES:
             _update_one(rid, None)
             dropped += 1
             gave = "확인 못 함 두 번" if typed > 1 else f"{tries}번 실패"
             mb._log(f"알림 버림({gave}): {ref} {r.get('at')} — {out}")
             _notice_dropped(r, gave)        # 약속한 알림이 조용히 사라지지 않게
             continue
-        wait = min(ms.REMIND_BACKOFF_S * (2 ** (tries - 1)), ms.REMIND_BACKOFF_MAX_S)
+        wait = min(mrm.REMIND_BACKOFF_S * (2 ** (tries - 1)), mrm.REMIND_BACKOFF_MAX_S)
         _update_one(rid, {"tries": tries, "typed": typed, "nextTryAt": now.timestamp() + wait})
-    with ms.reminders_lock():
-        left = len(ms.load_reminders())
+    with mrm.reminders_lock():
+        left = len(mrm.load_reminders())
     return f"sent:{sent} drop:{dropped} keep:{left}"
