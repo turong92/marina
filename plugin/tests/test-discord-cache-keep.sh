@@ -134,6 +134,10 @@ spt.write_text(json.dumps({"rooms": ["proj/feat/a"]}))
 check(ks(H0 + 55 * MIN) == [] and ksf(H0 + 8 * H + MIN) == [], f"지시당 세션 방: 끝난 세션은 컴팩트하지 않는다: {typed}")
 (sd / "keep.json").unlink(missing_ok=True); K = mi.Idler(started=0.0); blockers[0] = ["백그라운드 셸 1"]
 check(ks(H0 + 55 * MIN) == [ms.KEEPALIVE_TEXT], f"지시당 세션 방: 하던 중이면 캐시 유지 글: {typed}")
+(sd / "keep.json").unlink(missing_ok=True); K = mi.Idler(started=0.0); blockers[0] = ["질문 답 기다림"]
+(sd / "question.json").write_text("{}")
+check(ks(H0 + 55 * MIN) == [] and ksf(H0 + 8 * H + MIN) == [], f"질문 답을 기다리는 방엔 캐시 유지 글·컴팩트를 안 친다('.' 만 치라는 글이 답과 섞여 답이 사라졌다, 2026-12-20): {typed}")
+(sd / "question.json").unlink()
 spt.unlink(); blockers[0] = []
 # ── 진행 문서(.superpowers/sdd/*/progress*.md 맨 위 상태: 진행 중|막힘) ──
 (sd / "keep.json").unlink(missing_ok=True); K = mi.Idler(started=0.0)

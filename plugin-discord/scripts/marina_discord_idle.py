@@ -372,6 +372,8 @@ class Idler:
                     continue                                   # 형이 터미널로 보는 중 — 끼어들지 않는다
                 if marina_engine_claude._pane_busy(name)[1]:
                     continue                                   # 턴을 도는 중 — 캐시를 스스로 쓰고, 띄워도 쉬는 순간이 안 와 헛시도만 한다(형 2026-11-06)
+                if (Path(str(rec["stateDir"])) / "question.json").exists():
+                    continue                                   # 질문(AskUserQuestion) 답을 기다린다 — 훅이 답을 주입하는 순간 '.' 만 치라는 글이 같은 턴에 섞이면 형 답이 사라진다(2026-12-20)
                 extra: dict[str, Any] = {}
                 if renews and piece_done(rec, now):
                     continue                                   # 지시당 세션 방: 끝난 세션은 다음 지시가 새 세션으로 가니 압축·메모리 저장·데우기가 헛돈이다(형 2026-12-18)
