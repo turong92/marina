@@ -241,6 +241,7 @@ check(mg.deliver_missed.__module__ == "marina_gemini" and callable(mc.deliver_mi
 
 # 기록 묶음 — 엔진별 기록 위치·컨텍스트 %·못 답한 글이 옮기기 전 호출부와 같다(기록 없음 → None)
 import marina_discord_bot as mb
+import marina_discord_failover
 import marina_board
 check(mb._session_transcript(crec) == mc.rollout_of(crec) and mc.transcript_of(crec) == mc.rollout_of(crec), "코덱스 transcript_of")
 check(mb._session_transcript(grec) == mg.transcript_of(grec) and mg.ctx_percent(grec) is None and mc.ctx_percent(crec) is None, "제미나이 transcript·% 기록 없음")
@@ -262,17 +263,17 @@ check(mb._ctx_percent(crec) is None and mb._ctx_percent(grec) is None, "_ctx_per
 # 하위 에이전트 묶음 — 클로드만 서브에이전트 기록(subagents/)이 있다. 코덱스·제미나이는 옛 호출부처럼 건너뛴다(빈 목록)
 check((ec.HAS_SUBAGENTS, mc.HAS_SUBAGENTS, mg.HAS_SUBAGENTS) == (True, False, False), "HAS_SUBAGENTS")
 check(mc.orphan_waits(Path("/nonexistent/x.jsonl"), 0.0) == [] and mg.orphan_waits(Path("/nonexistent/x.jsonl"), 0.0) == [], "코덱스·제미나이 orphan_waits 빈 목록")
-check(ec.orphan_waits(Path("/nonexistent/x.jsonl"), 0.0) == mb.orphan_waits(Path("/nonexistent/x.jsonl"), 0.0) == [], "클로드 orphan_waits 는 bot 스캔 위임")
+check(ec.orphan_waits(Path("/nonexistent/x.jsonl"), 0.0) == marina_discord_failover.orphan_waits(Path("/nonexistent/x.jsonl"), 0.0) == [], "클로드 orphan_waits 는 bot 스캔 위임")
 _seen = []
-_real = mb.orphan_waits
-mb.orphan_waits = lambda tr, now: _seen.append(tr) or []       # 시험이 mb.orphan_waits 를 갈아 끼워도 어댑터가 따라온다
+_real = marina_discord_failover.orphan_waits
+marina_discord_failover.orphan_waits = lambda tr, now: _seen.append(tr) or []       # 시험이 marina_discord_failover.orphan_waits 를 갈아 끼워도 어댑터가 따라온다
 ec.orphan_waits(Path("/x"), 1.0)
-mb.orphan_waits = _real
-check(_seen == [Path("/x")], "클로드 orphan_waits 가 부를 때 mb.orphan_waits 를 찾는다")
+marina_discord_failover.orphan_waits = _real
+check(_seen == [Path("/x")], "클로드 orphan_waits 가 부를 때 marina_discord_failover.orphan_waits 를 찾는다")
 _ticked = []
 _real_load = ms.load_sessions
 ms.load_sessions = lambda: [crec, grec, dict(dev_rec, stateDir=str(T), tmux="dev-t")]
-mb.orphan_wait_tick(now=1.0, transcript=lambda r: _ticked.append(str(r.get("tmux") or r.get("kind"))) or None)
+marina_discord_failover.orphan_wait_tick(now=1.0, transcript=lambda r: _ticked.append(str(r.get("tmux") or r.get("kind"))) or None)
 ms.load_sessions = _real_load
 check(_ticked == ["dev-t"], f"orphan_wait_tick 은 클로드 방만 훑는다: {_ticked}")
 

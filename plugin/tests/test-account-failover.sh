@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_failover
 fails = []
 def check(cond, msg):
     if not cond: fails.append(msg)
@@ -25,7 +26,7 @@ ok = [{"key": "fiveHour", "usedPercent": 10.0, "resetsAt": 2000}, {"key": "weekl
 gone = [{"key": "weekly", "usedPercent": 100.0, "resetsAt": 5000}, {"key": "fableWeekly", "usedPercent": 0.0, "resetsAt": 9000}]
 spawned, said = [], []
 def tick(now, limited=True, usage=None, busy=False, restarting=None):
-    return mb.account_failover_tick(now, limited=lambda name: limited, usage=lambda: usage,
+    return marina_discord_failover.account_failover_tick(now, limited=lambda name: limited, usage=lambda: usage,
                                     spawn=spawned.extend, say=lambda c, t: said.append((c, t)),
                                     busy=lambda name: busy, restarting=lambda: restarting)
 
@@ -56,7 +57,7 @@ check(tick(100000.0 + 1900, usage={"a": gone, "b": gone}) == [] and len(spawned)
 check(ms.account_of(sd) == "b", "둘 다 바닥이면 계정 그대로")
 check(said and "바닥" in said[-1][1], f"둘 다 바닥 알림: {said}")
 # 다시 쓸 수 있는 때 = 계정마다 바닥 창 중 가장 늦은 것, 그중 가장 이른 것(리뷰 I3)
-check(mb._free_at([{"key": "fiveHour", "usedPercent": 100, "resetsAt": 10}, {"key": "weekly", "usedPercent": 100, "resetsAt": 99}]) == 99, "계정은 가장 늦게 풀리는 창에")
+check(marina_discord_failover._free_at([{"key": "fiveHour", "usedPercent": 100, "resetsAt": 10}, {"key": "weekly", "usedPercent": 100, "resetsAt": 99}]) == 99, "계정은 가장 늦게 풀리는 창에")
 # 같은 시각이면 30분마다 또 알리지 않는다(리뷰 I2)
 said.clear()
 check(tick(100000.0 + 3800, usage={"a": gone, "b": gone}) == [] and not said, f"같은 시각이면 다시 안 알림: {said}")
@@ -82,10 +83,10 @@ finally:
     _me.engine_name = orig
 
 # 화면 판정: 한도 문구가 마지막으로 보낸 입력 뒤에 있을 때만 — 다시 띄운 뒤 기록에 남은 옛 문구로 또 바꾸지 않게(2026-11-12 daeun 화면)
-check(mb.limit_is_latest(["❯ 안녕", "  ⎿  You've hit your weekly limit · resets 12am", "❯ "]), "보낸 입력 뒤 한도 문구 → 한도")
-check(not mb.limit_is_latest(["  ⎿  You've hit your weekly limit · resets 12am", "❯ [마리나] 이어서 답해 줘",
+check(marina_discord_failover.limit_is_latest(["❯ 안녕", "  ⎿  You've hit your weekly limit · resets 12am", "❯ "]), "보낸 입력 뒤 한도 문구 → 한도")
+check(not marina_discord_failover.limit_is_latest(["  ⎿  You've hit your weekly limit · resets 12am", "❯ [마리나] 이어서 답해 줘",
                               "⏺ Reading brand/README.md", "❯ "]), "한도 뒤에 새 입력이 있으면 한도 아님")
-check(mb.limit_is_latest(["❯ 일 해", "Stop and wait for limit to reset"]), "한도 선택 창")
+check(marina_discord_failover.limit_is_latest(["❯ 일 해", "Stop and wait for limit to reset"]), "한도 선택 창")
 
 # 한도가 풀리면 멈췄던 방을 다시 깨운다 — 2026-11-12 형: ovation 방이 한도로 멈춘 채 하루를 놀다 형이 'ㄱㄱ' 해서야 이어 갔다
 for f in ("limit-stalled", "account-failover-at", "account-failover-wait"):
@@ -97,7 +98,7 @@ check((sd / "limit-stalled").exists(), "둘 다 바닥이면 '한도로 멈춤' 
 sent, restarted, told = [], [], []
 orig_alive0 = ms.tmux_alive; ms.tmux_alive = lambda n: False      # 잠든 방부터
 def revive(now, fa, busy=False, limited=False):
-    return mb.limit_revive_tick(now, free_at=lambda: fa, busy=lambda n: busy, send=lambda rec, t: sent.append((rec, t)),
+    return marina_discord_failover.limit_revive_tick(now, free_at=lambda: fa, busy=lambda n: busy, send=lambda rec, t: sent.append((rec, t)),
                                 limited=lambda n: limited, restart=restarted.extend, say=lambda c, t: told.append((c, t)))
 check(revive(300100.0, {"a": 9e12, "b": 9e12}) == [] and not sent, "아직 바닥이면 안 깨운다")
 # 잠든 방: 방 계정(b)이 바닥이어도 다른 계정(a)이 풀렸으면 깨운다 — 깨울 때 여유 계정으로 뜬다(리뷰 I2)
@@ -106,7 +107,7 @@ check(sent and "이어서" in sent[-1][1] and "SendMessage" in sent[-1][1], f"�
 check(told and told[-1][0] == ch and "깨워" in told[-1][1], f"형이 보게 방 채널에도 한 줄(2026-11-12 '도는지도 모르겠고'): {told}")
 check((sd / "limit-stalled").exists(), "보낸 표시는 뒤 프로세스가 성공해야 지운다(리뷰 I1)")
 check(revive(9e12 + 20, {"b": 0.0}) == [], "보내는 중엔 다시 안 보낸다")
-check(revive(9e12 + 10 + mb.REVIVE_RETRY_S + 1, {"b": 0.0}) == ["proj/feat/a"], "전달이 실패해 표시가 남으면 잠시 뒤 다시")
+check(revive(9e12 + 10 + marina_discord_failover.REVIVE_RETRY_S + 1, {"b": 0.0}) == ["proj/feat/a"], "전달이 실패해 표시가 남으면 잠시 뒤 다시")
 (sd / "limit-stalled").unlink(); ms.tmux_alive = orig_alive0
 # 떠 있는 방
 orig_alive = ms.tmux_alive
@@ -142,10 +143,10 @@ orig_rs = mw.room_send
 try:
     def boom(*a, **k): raise ms.SessionError("잠금")
     mw.room_send = boom
-    mb.revive_deliver(str(sd), "proj/feat/a", "", "x")
+    marina_discord_failover.revive_deliver(str(sd), "proj/feat/a", "", "x")
     check((sd / "limit-stalled").exists(), "전달 실패면 표시를 남긴다")
     mw.room_send = lambda *a, **k: "delivered"
-    mb.revive_deliver(str(sd), "proj/feat/a", "", "x")
+    marina_discord_failover.revive_deliver(str(sd), "proj/feat/a", "", "x")
     check(not (sd / "limit-stalled").exists(), "전달 성공이면 표시를 지운다")
 finally:
     mw.room_send = orig_rs
@@ -163,15 +164,15 @@ st = ms.marina_home() / "accounts" / "state.json"
 ms.set_account(sd, "a")
 check(ms.session_env(sd).get("MARINA_ACCOUNT_TOKEN_FILE") is None, "상태 기록 없으면 정한 대로 a")
 gone_now = [{"key": "weekly", "usedPercent": 100.0, "resetsAt": time.time() + 86400}]
-mb.write_account_state({"a": gone_now, "b": ok}, time.time())
+marina_discord_failover.write_account_state({"a": gone_now, "b": ok}, time.time())
 check(ms.session_env(sd).get("MARINA_ACCOUNT_TOKEN_FILE"), "a 가 바닥이면 b 로 띄운다")
 check(ms.account_of(sd) == "b", f"고른 계정을 방에 적는다: {ms.account_of(sd)}")
 ms.clear_account(sd)
 check(ms.chat_env(sd).get("MARINA_ACCOUNT_TOKEN_FILE"), "채팅방도 a 가 바닥이면 b 로")
 ms.clear_account(sd)
-mb.write_account_state({"a": gone_now, "b": gone_now}, time.time())
+marina_discord_failover.write_account_state({"a": gone_now, "b": gone_now}, time.time())
 check(ms.session_env(sd).get("MARINA_ACCOUNT_TOKEN_FILE") is None, "둘 다 바닥이면 정한 대로")
-mb.write_account_state({"a": gone_now, "b": ok}, time.time() - 3600)
+marina_discord_failover.write_account_state({"a": gone_now, "b": ok}, time.time() - 3600)
 check(ms.session_env(sd).get("MARINA_ACCOUNT_TOKEN_FILE") is None, "오래된 상태 기록은 안 믿는다")
 st.unlink()
 
@@ -188,7 +189,7 @@ roomy = [{"key": "fiveHour", "usedPercent": 5.0}, {"key": "weekly", "usedPercent
 back_sp, back_said = [], []
 orig_alive1 = ms.tmux_alive; ms.tmux_alive = lambda n: True
 def back(now, usage, blockers=(), limited=False, restarting=None):
-    return mb.account_return_tick(now, usage=lambda: usage, blockers=lambda rec: list(blockers), limited=lambda n: limited,
+    return marina_discord_failover.account_return_tick(now, usage=lambda: usage, blockers=lambda rec: list(blockers), limited=lambda n: limited,
                                   spawn=back_sp.extend, say=lambda c, t: back_said.append((c, t)), restarting=lambda: restarting)
 try:
     later = 500000.0 + 4000
@@ -236,7 +237,7 @@ check(ms.account_origin(sd) == "b", "사라진 계정이 기억돼 있으면 기
 (ms.accounts_dir() / "default").unlink(); ms.clear_account(sd)
 # 띄울 때 바닥이라 고른 계정도 잠시로 기억한다
 ms.clear_account(sd)
-mb.write_account_state({"a": gone_now, "b": ok}, time.time())
+marina_discord_failover.write_account_state({"a": gone_now, "b": ok}, time.time())
 check(ms.session_env(sd).get("MARINA_ACCOUNT_TOKEN_FILE") and ms.account_origin(sd) == "a", "띄울 때 고른 계정도 기억")
 st.unlink(); ms.clear_account(sd)
 
@@ -257,7 +258,7 @@ check(tick(910000.0, usage={"a": gone, "b": ok, "c": ok}) == ["proj/feat/a"] and
 fresh()
 check(tick(920000.0, usage={"a": gone, "b": ok, "c": gone}) == ["proj/feat/a"] and ms.account_of(sd) == "b", "c 도 바닥이면 b")
 fresh()
-mb.write_account_state({"a": gone_now, "b": ok, "c": ok}, time.time())
+marina_discord_failover.write_account_state({"a": gone_now, "b": ok, "c": ok}, time.time())
 ms.session_env(sd)
 check(ms.account_of(sd) == "c", f"띄울 때도 순서대로 c: {ms.account_of(sd)}")
 order.write_text("zz c\n")

@@ -17,6 +17,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_failover
 import marina_discord_restart
 import marina_board
 import marina_discord_usage as mu
@@ -144,10 +145,10 @@ def posts(since):
 forced, state = [], {"busy": False, "limit": False, "blockers": [], "fail": False}
 marina_discord_restart.force_restart = lambda refs, log=None: (forced.append(list(refs)) or ([], ["✗ 방 잠금 — 지금 꺼져 있다"])) if state["fail"] else (forced.append(list(refs)) or (list(refs), []))
 marina_discord_restart.restart_blockers = lambda r: list(state["blockers"])
-mb._pane_limit = lambda name: state["limit"]
+marina_discord_failover._pane_limit = lambda name: state["limit"]
 def run(**kw):
     n = len(fdlog()); t0 = time.time()
-    ok = mb.account_switch_restart("proj/feat/a", poll=0.05, **kw)
+    ok = marina_discord_failover.account_switch_restart("proj/feat/a", poll=0.05, **kw)
     return ok, time.time() - t0, " | ".join(posts(n))
 # 1) 백그라운드 셸·에이전트가 있어도 기다리지 않고 바로, 끊은 것을 알린다
 state.update(busy=False, limit=False, blockers=["백그라운드 셸 2", "에이전트 1개 일하는 중"], fail=False)

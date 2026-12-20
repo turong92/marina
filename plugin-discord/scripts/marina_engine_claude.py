@@ -153,9 +153,10 @@ HAS_SUBAGENTS = True        # Agent 도구로 띄운 하위 에이전트 기록(
 
 
 def orphan_waits(transcript: Path, now: float) -> List[Dict[str, Any]]:
-    """끝난 자식 뒤로 멈춘 부모 짝 — 스캔 본문은 아직 bot 에 있다(시험이 mb.orphan_waits 를 갈아 끼운다)."""
+    """끝난 자식 뒤로 멈춘 부모 짝 — 스캔 본문은 아직 marina_discord_failover 에 있다(시험이 marina_discord_failover.orphan_waits 를 갈아 끼운다)."""
+    import marina_discord_failover
     import marina_discord_bot as mb
-    return mb.orphan_waits(transcript, now)
+    return marina_discord_failover.orphan_waits(transcript, now)
 
 
 # ── 계정·사용량·도구 묶음 ──

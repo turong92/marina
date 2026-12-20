@@ -4083,6 +4083,7 @@ def cmd_view_revoke(target: str, all_in: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import marina_discord_failover
     import marina_discord_restart
     ap = argparse.ArgumentParser(prog="marina session",
                                  description="워크트리 하나 = Discord 채널 하나 = tmux 안의 claude 하나")
@@ -4363,7 +4364,7 @@ def main(argv: list[str] | None = None) -> int:
             if not refs:
                 raise SessionError("restart <작업…> 또는 restart --all")
             if a.account_switch:
-                return 0 if all([mb.account_switch_restart(r) for r in refs]) else 1      # 하나 실패해도 나머지는 띄운다
+                return 0 if all([marina_discord_failover.account_switch_restart(r) for r in refs]) else 1      # 하나 실패해도 나머지는 띄운다
             if a.force:
                 done, failed = marina_discord_restart.force_restart(refs, log=print)
                 for x in failed:
