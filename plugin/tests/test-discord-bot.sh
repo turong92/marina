@@ -284,6 +284,7 @@ cmd = marina_discord_panel.bot_command(cfg)
 check(cmd is not None and cmd["env"]["DISCORD_BOT_TOKEN"] == "test-token" and cmd["env"]["MARINA_GUILD"] == "G1",
       f"봇 실행 env: {cmd and {k: v for k, v in cmd['env'].items() if k != 'DISCORD_BOT_TOKEN'}}")
 check(cmd and Path(cmd["cwd"]).joinpath("bot.ts").is_file(), "봇 코드 위치")
+check(cmd and cmd["env"]["MARINA_BOT_PY"].endswith("marina_discord_bot.py"), f"bot.ts 가 부르는 스크립트는 bot 입구여야 한다(리뷰 C1): {cmd and cmd['env'].get('MARINA_BOT_PY')}")
 _keep = {k: os.environ.get(k) for k in ("SHELL", "LOGNAME", "SSH_AUTH_SOCK")}
 os.environ.update(SHELL="/bin/zsh", LOGNAME="tester", SSH_AUTH_SOCK="/tmp/agent.sock")
 e2 = marina_discord_panel.bot_command(cfg)["env"]
