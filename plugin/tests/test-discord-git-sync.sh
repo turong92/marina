@@ -16,6 +16,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
 import marina_discord_idle as mi
+import marina_discord_gitsync as mg
 fails = []
 def check(c, m):
     if not c: fails.append(m)
@@ -139,13 +140,13 @@ check(mi.sync_to_origin(root)["why"] == "derived", "첫 커밋에서 갈라진 �
 git(root, "branch", "-D", "extra2")
 # 3·1) 임시 rebase 는 사용자 rebase 설정을 고정하고, 적용용 reset --keep 은 타임아웃·SIGKILL 이 없다
 seen = []
-real_run0 = mi._run
+real_run0 = mg._run
 def spy(argv, **kw): seen.append((argv, kw)); return real_run0(argv, **kw)
-mi._run = spy
+mg._run = spy
 fresh(); git(root, "config", "rebase.updateRefs", "true"); git(root, "config", "rebase.rebaseMerges", "true")
 r = mi.sync_to_origin(root)
 git(root, "config", "--unset", "rebase.updateRefs"); git(root, "config", "--unset", "rebase.rebaseMerges")
-mi._run = real_run0
+mg._run = real_run0
 rb = [a for a, k in seen if "rebase" in a and "--abort" not in a]
 check(r and r["state"] == "rebased" and rb and all("rebase.updateRefs=false" in a and "rebase.rebaseMerges=false" in a for a in rb), f"사용자 rebase 설정 고정: {rb}")
 rk = [k for a, k in seen if "reset" in a and "--keep" in a]
@@ -153,11 +154,11 @@ check(rk and rk[0].get("timeout") is None, f"reset --keep 은 타임아웃 없�
 # 타임아웃 시 SIGTERM 먼저(정리 기회) → 안 죽으면 SIGKILL
 flag = TMP / "term-flag"
 t0 = time.time()
-try: mi._run(["sh", "-c", f"trap 'echo t > {flag}; exit 0' TERM; sleep 30 & wait"], timeout=1.0)
+try: mg._run(["sh", "-c", f"trap 'echo t > {flag}; exit 0' TERM; sleep 30 & wait"], timeout=1.0)
 except subprocess.TimeoutExpired: pass
 check(flag.exists(), "타임아웃은 SIGTERM 을 먼저 보낸다")
 t0 = time.time()
-try: mi._run(["sh", "-c", "trap '' TERM; sleep 30"], timeout=1.0, term_grace=1.0)
+try: mg._run(["sh", "-c", "trap '' TERM; sleep 30"], timeout=1.0, term_grace=1.0)
 except subprocess.TimeoutExpired: pass
 check(time.time() - t0 < 10, "TERM 을 무시해도 몇 초 뒤 SIGKILL")
 # 판정용 git 호출이 실패하면 아무것도 안 한다
@@ -166,26 +167,26 @@ for bad in ("status", "rev-list", "for-each-ref", "write-tree"):
     def failing(argv, _bad=bad, **kw):
         if _bad in argv and "--keep" not in argv: return subprocess.CompletedProcess(argv, 128, "", "boom")
         return real_run0(argv, **kw)
-    mi._run = failing
+    mg._run = failing
     check(mi.sync_to_origin(root) is None and git(root, "rev-parse", "HEAD") == head and tmp_left() == [], f"{bad} 가 실패하면 아무것도 안 함")
-mi._run = real_run0
+mg._run = real_run0
 # 8) 제외·예외 경로
 check(mi.sync_to_origin(SRC) is None, "워크트리가 아닌 본체 체크아웃은 제외")
 fresh(); git(root, "checkout", "-q", "--detach"); check(mi.sync_to_origin(root) is None, "분리 HEAD 제외"); git(root, "checkout", "-q", "feat/a")
 git(root, "remote", "set-url", "origin", "/nonexistent/x.git"); check(mi.sync_to_origin(root) is None, "fetch 실패는 조용히"); git(root, "remote", "set-url", "origin", str(bare))
-real_run = mi._run
+real_run = mg._run
 def boom(argv, **kw):
     if "rebase" in argv: raise OSError("디스크 오류")
     return real_run(argv, **kw)
-mi._run = boom
+mg._run = boom
 check(mi.sync_to_origin(root) is None and tmp_left() == [] and git(root, "status", "--porcelain") == "", "계산 중 예외도 방 트리를 안 건드리고 임시를 정리")
-mi._run = real_run
+mg._run = real_run
 # git 호출 환경 · 타임아웃 시 프로세스 그룹째 정리
-env = mi._git_env()
+env = mg._git_env()
 check(env["GIT_TERMINAL_PROMPT"] == "0" and "BatchMode=yes" in env["GIT_SSH_COMMAND"] and env["GCM_INTERACTIVE"] == "never", "묻지 않는 환경")
 t0 = time.time()
 try:
-    mi._run(["sh", "-c", "sleep 30 & wait"], timeout=1.0); got = False
+    mg._run(["sh", "-c", "sleep 30 & wait"], timeout=1.0); got = False
 except subprocess.TimeoutExpired: got = True
 check(got and time.time() - t0 < 10, f"타임아웃은 빨리 끝나고 예외: {time.time() - t0:.1f}s")
 # 9) 봇이 중간에 죽어 남은 임시 워크트리는 시작 때 정리
