@@ -68,7 +68,7 @@ check(git(root, "rev-list", "--count", f"{BASE}..HEAD") == "1" and git(root, "re
 check(git(root, "symbolic-ref", "--short", "HEAD") == "feat/a" and git(root, "status", "--porcelain") == "", "브랜치·작업 트리 유지")
 check(tmp_left() == [], f"임시 워크트리는 남지 않는다: {tmp_left()}")
 check(mi.sync_to_origin(root) is None, "이미 최신이면 아무것도 안 함")
-src = Path(mi.__file__).read_text(encoding="utf-8")
+src = Path(mg.__file__).read_text(encoding="utf-8")
 check("--abort" not in src, "방 트리에서 rebase --abort 를 부르는 코드가 없다(리뷰 C1·C2)")
 # 2) 충돌: 방 트리는 그대로(abort 가 필요 없다), 임시만 버림
 fresh(); mine("same.txt", "mine\n"); push("same.txt", "origin\n"); head = git(root, "rev-parse", "HEAD")
