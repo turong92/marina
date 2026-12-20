@@ -17,6 +17,7 @@ from typing import Any
 import marina_discord_tools as dt
 import marina_gemini as mg
 import marina_session as ms
+import marina_guards as mgd
 
 _CONV = re.compile(r"[0-9A-Fa-f-]{8,64}")
 _RULES_MARK = "gemini-rules-injected"          # 방 상태 폴더 — 규칙을 이미 넣은 대화 ID 들(한 줄에 하나)
@@ -107,7 +108,7 @@ def _pre_tool(payload: "dict[str, Any]") -> "dict[str, Any]":
     call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     args = call.get("args") if isinstance(call.get("args"), dict) else {}
     if call.get("name") == "run_command":
-        denied = ms.hook_rm_guard({"tool_name": "Bash", "tool_input": {"command": str(args.get("CommandLine") or "")}})
+        denied = mgd.hook_rm_guard({"tool_name": "Bash", "tool_input": {"command": str(args.get("CommandLine") or "")}})
         if denied:
             return {"decision": "deny", "reason": denied["hookSpecificOutput"]["permissionDecisionReason"]}
     return {"decision": "allow"}

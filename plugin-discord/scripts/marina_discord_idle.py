@@ -27,6 +27,7 @@ from marina_discord_gitsync import (
     sync_to_origin,
 )
 import marina_discord_wake as mw
+import marina_hooks_turn as mht
 
 IDLE_DEFAULT_HOURS = 2.0          # 형 결정 ①
 IDLE_MIN_HOURS = 2.0              # 프롬프트 캐시(최장 1시간)보다 충분히 길게 — 캐시가 살아 있는 방은 안 내린다
@@ -116,7 +117,7 @@ def _transcript_last_ts(rec: dict[str, Any]) -> float:
         ts = marina_board_agents._row_time(row) or 0.0
         if row.get("type") == "user":
             text = _user_text(row).lstrip()
-            if (row.get("isMeta") or row.get("isCompactSummary") or text.startswith(ms.KEEPALIVE_MARK)
+            if (row.get("isMeta") or row.get("isCompactSummary") or text.startswith(mht.KEEPALIVE_MARK)
                     or text.startswith(("<local-command-stdout>", "<local-command-caveat>", "<command-name>", "/compact"))):
                 pending, saw_bot = 0.0, True              # 마리나·하네스가 넣은 턴 — 그 뒤 줄들은 사람 활동이 아니다
                 continue
@@ -352,7 +353,7 @@ class Idler:
                         or now - self.keep_spawned.get(ref, -1e18) < KEEP_SPAWN_WAIT):
                     continue
                 self.keep_checked[ref] = now
-                renews = not chat and ms.session_per_task_on(rec)   # 하던 중이면 그대로 데운다 — 끝난 에이전트·셸 알림을 그 세션이 받는다
+                renews = not chat and mht.session_per_task_on(rec)   # 하던 중이면 그대로 데운다 — 끝난 에이전트·셸 알림을 그 세션이 받는다
                 flush_on = not chat and cfg.get("memoryFlush") is not False     # 채팅·로비·비서 방은 --restricted 라 메모리를 무시한다 — 저장시킬 곳이 없다
                 turn = _read(Path(str(rec["stateDir"])) / "turn-at").strip()    # 사람이 마지막으로 말한 시각 = 대화 구간 키(마지막 활동은 flush 턴이 늦춘다)
                 fat = st.get("flushAt")
@@ -373,30 +374,30 @@ class Idler:
                 if pending and _selecting(name):
                     continue
                 if pending:
-                    action, text = "compact", ms.COMPACT_KEEP_TEXT                                  # flush 턴이 끝났다 — 기다리지 않고 압축
+                    action, text = "compact", mht.COMPACT_KEEP_TEXT                                  # flush 턴이 끝났다 — 기다리지 않고 압축
                     if st.get("flushContinue"):
                         extra = {"continue": True}
                 elif hard and not _selecting(name):
-                    action, text = "compact", ms.COMPACT_KEEP_TEXT                                  # 하던 중이어도 쉬는 틈에
+                    action, text = "compact", mht.COMPACT_KEEP_TEXT                                  # 하던 중이어도 쉬는 틈에
                     if not chat:
                         extra = {"continue": True}                                                  # 끝나면 이어서(채팅·로비·비서 방은 압축만)
                 elif soft and ((chat and not _selecting(name)) or piece_done(rec, now)):
-                    action, text = "compact", ms.COMPACT_KEEP_TEXT                                  # 일 조각이 끝난 방 — 이어서는 필요 없다
+                    action, text = "compact", mht.COMPACT_KEEP_TEXT                                  # 일 조각이 끝난 방 — 이어서는 필요 없다
                 elif now - touched < every:
                     continue
                 elif chat or piece_done(rec, now):
                     if now - touched >= CACHE_TTL:
                         continue                               # 캐시가 식었다 — 지금처럼 2시간 뒤 내린다
-                    action, text = "compact", ms.COMPACT_KEEP_TEXT
+                    action, text = "compact", mht.COMPACT_KEEP_TEXT
                 elif now - last >= keep_max:
-                    action, text = "compact", ms.COMPACT_KEEP_TEXT
+                    action, text = "compact", mht.COMPACT_KEEP_TEXT
                 elif pct >= CTX_SOFT_PCT and not _selecting(name):
-                    action, text = "compact", ms.COMPACT_KEEP_TEXT                                  # 큰 문맥을 데우느니 압축 + 이어서(2026-11-09 mdc 84% 방이 캐시 유지만 반복)
+                    action, text = "compact", mht.COMPACT_KEEP_TEXT                                  # 큰 문맥을 데우느니 압축 + 이어서(2026-11-09 mdc 84% 방이 캐시 유지만 반복)
                     extra = {"continue": True}
                 else:
-                    action, text = "keepalive", ms.KEEPALIVE_TEXT
+                    action, text = "keepalive", mht.KEEPALIVE_TEXT
                 if action == "compact" and flush_on and not pending and st.get("flushTurn") != turn:
-                    action, text = "flush", ms.FLUSH_TEXT                  # 압축이 사실을 묻어 잃지 않게 먼저 메모리에 저장시킨다(같은 구간엔 한 번)
+                    action, text = "flush", mht.FLUSH_TEXT                  # 압축이 사실을 묻어 잃지 않게 먼저 메모리에 저장시킨다(같은 구간엔 한 번)
                     extra = dict(extra, turn=turn)
                 _keep_save(rec, want=dict({"action": action, "last": last, "at": now}, **extra))
                 self.keep_spawned[ref] = now
@@ -423,7 +424,7 @@ class Idler:
             return
         _keep_save(rec, continueAfter=None, want={"action": "continue", "last": last, "at": now})      # want: 입력 직전 확인(keep_guard)·keep_done 이 쓴다
         self.keep_spawned[ref] = now
-        mb._spawn_type(name, ms.CONTINUE_TEXT, str(rec.get("channelId") or ""), "")
+        mb._spawn_type(name, mht.CONTINUE_TEXT, str(rec.get("channelId") or ""), "")
         _idle_log(f"압축 끝 — 이어서 {ref}")
 
     def _maybe_sync(self, rec: dict[str, Any], name: str, ref: str, last: float, st: dict[str, Any], now: float, every: float) -> None:
@@ -477,7 +478,7 @@ class Idler:
             except OSError:
                 pass
             try:                             # 내린 방에 남은 [▶ 추천] 버튼은 눌러도 소용없다
-                ms.clear_suggest(sd, str(rec.get("channelId") or ""), mb._dc(ms.load_config()))
+                mht.clear_suggest(sd, str(rec.get("channelId") or ""), mb._dc(ms.load_config()))
             except Exception as exc:
                 mb._log(f"idle {ref}: 추천 버튼 지우기 실패 {exc!r}")
             mb._log("idle {}: {:.1f}시간 쉬어 내림(글이 오면 깨운다)".format(ref, idle_h))
@@ -590,7 +591,7 @@ CTX_HARD_PCT = 45.0               # 컨텍스트가 이만큼 차면 하던 중�
 CTX_HARD_QUIET = 20.0             # 마지막 활동 뒤 이만큼 조용해야(턴 끝 직후 끼어들지 않게)
 CTX_SOFT_PCT = 30.0               # 이만큼 차고 일 조각이 끝난 방은 50분 안 기다리고 압축(이어서 없음)
 CTX_SOFT_QUIET = 60.0
-FLUSH_MAX_WAIT = ms.FLUSH_MAX_WAIT   # 메모리 저장(flush) 턴을 친 뒤 이 안에 압축을 못 쳤으면 flush 표시를 버리고 평소 로직으로
+FLUSH_MAX_WAIT = mht.FLUSH_MAX_WAIT   # 메모리 저장(flush) 턴을 친 뒤 이 안에 압축을 못 쳤으면 flush 표시를 버리고 평소 로직으로
 CONTINUE_WAIT = 1800.0            # 압축 시도 뒤 경계(compact_boundary)가 이 시간 안에 안 생기면 실패로 보고 '이어서' 표시를 지운다
 _OPEN_STATUS = re.compile(r"^상태:\s*(진행 중|막힘)")
 
@@ -742,8 +743,8 @@ def keep_guard(rec: dict[str, Any], text: str) -> bool:
     want = _keep_state(rec).get("want")
     if not isinstance(want, dict):
         return False
-    action = ("compact" if text == ms.COMPACT_KEEP_TEXT else "continue" if text == ms.CONTINUE_TEXT
-              else "flush" if text == ms.FLUSH_TEXT else "keepalive")
+    action = ("compact" if text == mht.COMPACT_KEEP_TEXT else "continue" if text == mht.CONTINUE_TEXT
+              else "flush" if text == mht.FLUSH_TEXT else "keepalive")
     if want.get("action") != action:
         return False
     try:

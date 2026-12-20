@@ -17,6 +17,7 @@ import marina_discord_bot as mb
 import marina_discord_roomsend as mrs
 import marina_engine
 import marina_session as ms
+import marina_hooks_turn as mht
 
 
 # ── 지시 하나 = 세션 하나(docs/handoff/2026-12-18-session-per-task-spec.md) ─────────────────────────
@@ -90,7 +91,7 @@ def _busy_reason(rec: dict[str, Any]) -> str:
 
 def _same_session_reason(rec: dict[str, Any], msg: dict[str, Any], awake: bool, dc: Any) -> str:
     import marina_discord_wake as mw
-    if rec.get("kind") or not marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN or not ms.session_per_task_on(rec):
+    if rec.get("kind") or not marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN or not mht.session_per_task_on(rec):
         return "클로드 개발 방이 아님(또는 새 세션 스위치 꺼짐)"
     sd, ch, mid = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("channelId") or ""), str(msg.get("id") or "")
     if str(msg.get("chat_id") or "") != ch:

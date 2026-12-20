@@ -50,6 +50,7 @@ from marina_discord_roomsend import (
     room_send,
 )
 import marina_forum as mfo
+import marina_hooks_turn as mht
 
 WAKE_RECENT_S = 600.0          # 이번 글 앞 이만큼 안의 못 읽은 글까지 한 지시로(연달아 쓴 글)
 WAKE_PROMPT_MAX = 8000         # 바이트 — shlex.quote 로 감싼 뒤의 길이. tmux 가 한 명령으로 받는 길이 한도 안쪽(스펙 §10-3)
@@ -327,7 +328,7 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
         text += f" (답은 방 채널({entry['channelId']})에 reply_to={entry['mid']})"
     name = f"{rec.get('project')}/{rec.get('task')}"
     old_sid = str(entry.get("sessionId") or "")
-    if old_sid and old_sid != ms._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN and ms.session_per_task_on(rec) \
+    if old_sid and old_sid != ms._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN and mht.session_per_task_on(rec) \
             and (not ms.tmux_alive(str(rec.get("tmux") or "")) or not _busy_reason(rec)):
         r = cmd_renew(name, str(message), target_sid=old_sid, first=text)      # 쉬는 방 + 옛 지시의 글 — 그 대화로 돌아가 덧붙임을 첫 지시로
         if not (r == "busy" or r.startswith("failed:")) or ms.tmux_alive(str(rec.get("tmux") or "")):
@@ -536,7 +537,7 @@ def wake_after_idle(channel: str) -> str:
     return r
 
 
-def _resume_interrupted(rec: dict[str, Any], now: float, text: str = ms.RESUME_TEXT) -> bool:
+def _resume_interrupted(rec: dict[str, Any], now: float, text: str = mht.RESUME_TEXT) -> bool:
     """끊긴 방을 켜서 이어받게 — 방 잠금 안에서, 마지막으로 띄운 환경으로, 이어받기 문구를 첫 지시로(sessionId 없는 개발 방도)."""
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     ref = f"{rec.get('project')}/{rec.get('task')}"

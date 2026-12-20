@@ -145,6 +145,7 @@ def _take_attachment(rec: dict[str, Any], args: dict[str, Any]) -> str:
 def _shared_target(args: dict[str, Any]) -> tuple[dict[str, Any], Path, Path, "tuple[str, ...]"]:
     """공유·내보내기가 다룰 파일을 고른다 — (세션, 파일, 렌더 서버가 내줄 뿌리, 막을 폴더).
     방 폴더 밖·설정 파일·다른 방 자료는 여기서 거른다."""
+    import marina_guards as mgd
     import marina_session as ms
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
     rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
@@ -163,7 +164,7 @@ def _shared_target(args: dict[str, Any]) -> tuple[dict[str, Any], Path, Path, "t
     serve_root, block = root, ()
     if rec.get("kind") in ms.CHAT_KINDS:
         room = str(rec.get("channelId") or "")
-        if ms._room_violation(ms._rooms_segments(root, str(path)), room, False):
+        if mgd._room_violation(mgd._rooms_segments(root, str(path)), room, False):
             raise ms.SessionError("다른 방 폴더의 파일은 공유할 수 없어 — 이 방 폴더(rooms/<이 방 id>/) 안 파일만")
         mine = Path(os.path.realpath(str(root / "rooms" / room))) if room else None
         if mine is not None and str(path).startswith(str(mine) + os.sep):
@@ -507,6 +508,8 @@ def _dev_preview_dir(rec: dict[str, Any]) -> Path:
 
 def chat_tool(name: str, args: dict[str, Any]) -> str:
     """채팅·개발 세션 MCP 도구. 실패는 SessionError."""
+    import marina_hooks_activity as mha
+    import marina_guards as mgd
     import marina_session as ms
     import marina_engine
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
@@ -558,7 +561,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
         prune_previews()
     cfg = ms.load_config()
     view_url = ""
-    if path.suffix.lower() in ms._VIEW_SUFFIXES:
+    if path.suffix.lower() in mgd._VIEW_SUFFIXES:
         # 폰·다른 사람이 여는 보기 주소 — discord 가 혼자 한다(링크가 열쇠, 기한 없음). 개발·채팅 세션 둘 다
         import marina_view
         if not marina_view.public_url(cfg, "x"):
@@ -601,8 +604,8 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
         room = str(rec.get("title") or rec.get("task")).replace("@", "")
         big = [f for f in files if f.stat().st_size > 10 * 1024 * 1024]
         # 원래 대화로 바로 가는 링크 — 지금 답하고 있는 지시 메시지(답은 그 바로 아래에 달린다). 형 2026-10-06
-        mid = str(ms._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("mid") or "")
-        och = str((ms._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("chans") or {}).get(mid)
+        mid = str(mha._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("mid") or "")
+        och = str((mha._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("chans") or {}).get(mid)
                   or rec.get("channelId") or "")      # 스레드 글이면 그 스레드 — 방 채널로 쓰면 죽은 링크가 된다
         origin = (f" · [원문 보기](<https://discord.com/channels/{cfg['guildId']}/{och}/{mid}>)"
                   if re.fullmatch(r"\d{5,25}", mid) else "")
@@ -641,6 +644,7 @@ def _fsize(f: str) -> int:
 def _remember_share(sd: Path, files: list) -> None:
     """share_file 이 돌려준 첨부를 적어 둔다 — 다음 답장에 빠졌으면 훅이 붙인다(형 2026-11-09 "어디는 첨부 보이고 어디는 안 보이고":
     방 답의 첨부를 모델에 맡겨 13/284 건이 빈손으로 나갔다)."""
+    import marina_hooks_activity as mha
     import marina_session as ms
     if not sd.is_dir():
         return

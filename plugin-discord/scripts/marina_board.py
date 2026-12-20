@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import time
+import marina_hooks_activity as mha
 
 
 def claude_usage() -> list[dict[str, Any]]:
@@ -127,7 +128,7 @@ def snapshot(full: bool = True) -> dict[str, Any]:
         bg = alive and (marina_engine_claude._pane_shells(str(rec.get("tmux") or "")) > 0 or bool(marina_board_agents._working(marina_board_agents.live_tasks(rec)))
                         or (not busy and marina_board_agents._has_recent_agents(rec)))
         sdir = Path(str(rec.get("stateDir") or "/nonexistent"))
-        act = ms._activity_state(sdir)
+        act = mha._activity_state(sdir)
         rows.append({"ref": f"{rec.get('project')}/{rec.get('task')}", "channelId": str(rec["channelId"]),
                      "alive": alive, "busy": busy, "bg": bg, "emoji": str(act.get("emoji") or "") if busy else "",
                      "wakeable": (not alive) and wake_on and (Path(str(rec.get("root") or "/nonexistent")).is_dir() or bool(rec.get("archived"))),   # 글을 쓰면 깨어나는 방

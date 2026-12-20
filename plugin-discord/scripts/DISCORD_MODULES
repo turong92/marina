@@ -38,3 +38,7 @@ marina_room_tools
 marina_room_mcp
 marina_discord_restart
 marina_discord_failover
+marina_guards
+marina_hooks_turn
+marina_hooks_stop
+marina_hooks_activity

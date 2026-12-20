@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 import marina_session as ms
+import marina_forum as mfo
+import marina_hooks_stop as mhs
 
 STATE = "question.json"
 
@@ -142,12 +144,12 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
     qs = [q for q in (tool_input.get("questions") or []) if isinstance(q, dict)][:5]
     if not qs:
         return False
-    st = {"questions": qs, "answers": [None] * len(qs), "msg": "", "tid": ms.current_post(sd), "hookPid": hook_pid}   # tid = 답 필요를 단 포럼 글
+    st = {"questions": qs, "answers": [None] * len(qs), "msg": "", "tid": mfo.current_post(sd), "hookPid": hook_pid}   # tid = 답 필요를 단 포럼 글
     dc = _dc()
     r = dc._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st),
                                                       "allowed_mentions": {"parse": []}})
     st["msg"] = str(r.get("id") or "")
-    lockf = ms._wait_lock(sd / "question.lock", timeout=5.0)
+    lockf = mhs._wait_lock(sd / "question.lock", timeout=5.0)
     try:
         cur = _load(sd)
         # 올리는 사이 앱·터미널에서 이미 답했다(리뷰 I2) · 늦게 살아난 훅과 봇이 같은 질문을 둘 다 올렸다 — 늦은 쪽은 거둔다
@@ -168,7 +170,7 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
             pass
         return False
     if st["tid"]:
-        ms.set_post_state(dc, st["tid"], "답 필요")
+        mfo.set_post_state(dc, st["tid"], "답 필요")
     ms.dashboard_signal()
     return True
 
@@ -204,7 +206,7 @@ def wait_answers(sd: Path, ch: str, msg: str, until: float, poll: float = 1.0) -
     while True:
         orphan = os.getppid() != parent
         last = orphan or time.time() >= until
-        lockf = ms._wait_lock(sd / "question.lock", timeout=5.0) if last else None
+        lockf = mhs._wait_lock(sd / "question.lock", timeout=5.0) if last else None
         try:
             st = _load(sd)
             if not st or str(st.get("msg")) != str(msg):
@@ -261,7 +263,7 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
     if not mb._allowed(rec, channel, user, dc):
         return "답할 권한이 없어"
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    lockf = ms._wait_lock(sd / "question.lock", timeout=5.0)
+    lockf = mhs._wait_lock(sd / "question.lock", timeout=5.0)
     try:
         st = _load(sd)
         if not st:
@@ -375,7 +377,7 @@ def drive(tmux: str, channel: str, pause: float = 0.25) -> None:
 
 def done(sd: Path, ch: str, note: str = "답함") -> None:
     """질문이 끝났다(어디서 답했든·취소·포기). 버튼을 없애고 상태를 지운다. 늦게 올라올 질문 메시지도 보고 물러나게 시각을 남긴다."""
-    lockf = ms._wait_lock(sd / "question.lock", timeout=5.0) if sd.is_dir() else None
+    lockf = mhs._wait_lock(sd / "question.lock", timeout=5.0) if sd.is_dir() else None
     try:
         if sd.is_dir():
             (sd / "question-done-at").write_text(f"{time.time()}\n")
@@ -395,7 +397,7 @@ def done(sd: Path, ch: str, note: str = "답함") -> None:
     except ms.SessionError:
         pass
     if st.get("tid"):
-        ms.set_post_state(dc, str(st["tid"]), "진행중")        # 질문이 끝났으니 답 필요를 내린다
+        mfo.set_post_state(dc, str(st["tid"]), "진행중")        # 질문이 끝났으니 답 필요를 내린다
     ms.dashboard_signal()
 
 

@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import time
+import marina_engine
 
 
 THREAD_KINDS = ("진행", "조사", "역할", "리드")      # 인덱스 = 순위. 스레드 이름은 '종류 · 내용', 종류는 올라가기만 한다
@@ -34,6 +35,7 @@ def _kinds(sd: Path) -> dict[str, Any]:
 
 
 def _write_kinds(sd: Path, mid: str, entry: dict[str, Any]) -> None:
+    import marina_hooks_activity as mha
     import marina_session as ms
     d = _kinds(sd)
     d.pop(mid, None)
@@ -44,8 +46,9 @@ def _write_kinds(sd: Path, mid: str, entry: dict[str, Any]) -> None:
 def _thread_kind(sd: Path, mid: str, text: str) -> tuple[int, str]:
     """그 지시 스레드에 고정된 에이전트(agent-threads.json)로 (종류 순위, 스레드 이름). 에이전트가 없으면 '진행 · 세션 첫 줄'.
     리드 > 역할(researcher 아닌 에이전트, 역할 없는 것 포함) > 조사(researcher 만) > 진행. 내용 = 그 종류를 정한 첫 에이전트의 설명."""
+    import marina_hooks_stop as mhs
     import marina_session as ms
-    mine = [v for v in ms._agent_pins(sd).values() if str(v["mid"]) == mid]
+    mine = [v for v in mhs._agent_pins(sd).values() if str(v["mid"]) == mid]
     rank, first = 0, None
     for v in mine:
         r = 3 if v.get("role") == "lead" else 1 if v.get("role") == "researcher" else 2
@@ -81,8 +84,10 @@ def _forum_posts() -> dict[str, Any]:
 def _update_forum_posts(change: Any) -> None:
     """forum-posts.json 은 세션 MCP·훅·봇 데몬이 함께 고친다 — 잠금 안에서 다시 읽고, 고치고, 쓴다.
     `change(posts)` 가 False 를 돌려주면 쓰지 않는다. Discord 를 부르는 동안 옛 사본을 들고 있다가 덮어쓰지 않게 호출 쪽은 부른 뒤에 이걸 쓴다."""
+    import marina_hooks_activity as mha
+    import marina_hooks_stop as mhs
     import marina_session as ms
-    lockf = ms._wait_lock(ms.marina_home() / "forum-posts.lock")
+    lockf = mhs._wait_lock(ms.marina_home() / "forum-posts.lock")
     try:
         posts = _forum_posts()
         if change(posts) is not False:
@@ -221,6 +226,7 @@ def _archive_body(dc: "Discord", tid: str) -> str:
 
 def _forget_instruction(entry: dict[str, Any], tid: str) -> None:
     """옮긴 글을 방의 지시→글 연결에서 뺀다 — 늦게 오는 줄이 지운 글로 가지 않게. 못 해도 옮김은 끝난 것."""
+    import marina_hooks_activity as mha
     import marina_session as ms
     rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(entry.get("channelId"))), None)
     mid = str(entry.get("mid") or "")
@@ -398,6 +404,7 @@ def _progress_line(dc: "Discord", sd: Path, project: str, tid: str, mid: str, te
     404(지워짐)일 때만 새로 쓴다. 그 밖의 일시 오류는 줄만 기록한다(새 글을 만들어 도배하지 않게).
     MCP(방)·봇 데몬(서브에이전트 줄)·Stop 훅이 겹치니 progress.lock 안에서 읽고-고치고-쓴다.
     잠금을 못 잡으면 이번 줄은 버린다 — 잠금 없이 들어가 첫 POST 가 둘이 되는 것보다 낫다."""
+    import marina_hooks_activity as mha
     import marina_session as ms
     lockf = ms._try_lock(sd / "progress.lock", ms.PROGRESS_LOCK_WAIT)
     if lockf is None:
@@ -428,6 +435,7 @@ def finish_progress(sd: Path, mid: str) -> None:
     """지시가 끝났다 — 진행 메시지 머리를 ✅ 로. 닫기 **전에** 부른다(닫힌 스레드의 메시지는 고칠 수 없다).
     그 글을 쓴 방의 봇 토큰으로 고친다(다른 봇의 글은 403) — 부르는 쪽이 어떤 토큰을 들고 있든.
     성공·404·403 이면 done, 일시 오류면 done 이 아니라 다음 기회에 다시(잠금을 못 잡은 것도 같다)."""
+    import marina_hooks_activity as mha
     import marina_session as ms
     if not mid:
         return
@@ -453,6 +461,7 @@ def finish_progress(sd: Path, mid: str) -> None:
 
 def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     """지시 메시지에 스레드를 열고(처음 한 번) 진행 한 줄을 알림 없이 남긴다."""
+    import marina_hooks_activity as mha
     import marina_session as ms
     mid, text = str(args.get("message_id") or ""), str(args.get("text") or "").strip()
     if not re.fullmatch(r"\d{1,25}|M\d+", mid):
@@ -492,7 +501,7 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     af = tf.with_name("threads-archived.json")
     was_archived = mid in _json_list(af)
     if forum_post and not created and (_forum_posts().get(tid) or {}).get("tag") in ("완료", "끊김"):
-        ms.set_post_state(dc, tid, "진행중", archived=False)       # 완료로 닫힌 글·끊겼다 이어진 글은 다시 연다
+        set_post_state(dc, tid, "진행중", archived=False)       # 완료로 닫힌 글·끊겼다 이어진 글은 다시 연다
     _progress_line(dc, sd, str(rec.get("project") or ""), tid, mid, text)       # 글 안 진행 메시지 하나를 고쳐 쓴다
     if not created and not was_archived and not forum_post:      # 포럼 글 제목은 지시를 그대로 둔다
         _maybe_rename(dc, sd, mid, tid, rank, name)           # 종류가 올라갔을 때만 — 접힌 스레드는 건드리지 않는다
@@ -504,3 +513,90 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     except (OSError, ValueError, TypeError):
         pass
     return f"스레드에 남겼어(thread {tid}). 끝나면 결과는 채널에 reply 로."
+
+
+def set_post_state(dc: "Discord", tid: str, tag: str = "", archived: "bool | None" = None) -> bool:
+    """포럼 글(forum-posts.json 에 있는 것)의 태그·보관 상태를 한 번에 바꾼다. 옛 스레드(폴백)거나 태그를 모르거나
+    Discord 가 거절하면 False — 태그는 표시일 뿐이라 부르는 쪽 일을 막지 않는다."""
+    import marina_session as ms
+    posts = _forum_posts()
+    entry = posts.get(tid)
+    if not isinstance(entry, dict):
+        return False
+    body: dict[str, Any] = {}
+    if tag:
+        try:
+            cfg = ms.load_config()
+            rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(entry.get("channelId"))), None)
+            holder = marina_engine.engine_of(rec).config_holder(cfg, rec or {})
+            tag_id = (holder.get("forumTags") or {}).get(tag)
+        except (ms.SessionError, KeyError, AttributeError):
+            tag_id = None
+        if tag_id:
+            body["applied_tags"] = [tag_id]
+    if archived is not None:
+        body["archived"] = archived
+    if not body:
+        return False
+    try:
+        dc._req("PATCH", f"/channels/{tid}", body)
+    except ms.DiscordError as exc:
+        if exc.code != 400 or archived is not None or "applied_tags" not in body:
+            return False
+        # 이미 닫힌 글은 태그만 고칠 수 없다(50083) — 열면서 달고 도로 닫는다
+        try:
+            dc._req("PATCH", f"/channels/{tid}", dict(body, archived=False))
+            dc._req("PATCH", f"/channels/{tid}", {"archived": True})
+        except ms.SessionError:
+            return False
+    except ms.SessionError:
+        return False
+    if tag and "applied_tags" in body:
+        def mark(posts: dict[str, Any]) -> "bool | None":
+            cur = posts.get(tid)
+            if not isinstance(cur, dict):
+                return False
+            if tag == "완료" and cur.get("tag") != "완료":
+                cur["doneAt"] = time.time()     # 하루 뒤 '완료' 보관 포럼으로 옮기는 기준(move_done_posts)
+            elif tag != "완료":
+                cur.pop("doneAt", None)
+            cur["tag"] = tag                # 지금 태그 — 끊김에서 일이 이어지면 진행중으로 되돌리는 데 쓴다
+        _update_forum_posts(mark)
+    return True
+
+
+def current_post(sd: Path) -> str:
+    """지금 하는 지시(activity.json 의 mid)의 포럼 글 id. 글이 없으면(진행 없이 reply 만 한 지시·옛 스레드) ""."""
+    import marina_hooks_activity as mha
+    import marina_session as ms
+    mid = str(mha._activity_state(sd).get("mid") or "")
+    try:
+        tid = str(json.loads((sd / "threads.json").read_text(encoding="utf-8")).get(mid) or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return tid if mid and tid in _forum_posts() else ""
+
+
+def complete_post(dc: "Discord", sd: Path, mid: str, text: str) -> bool:
+    """그 지시에 답이 나갔다 — 답 본문을 포럼 글에 복사하고 태그 완료·글 닫기. 포럼 글이 아니면 아무것도 안 한다(False).
+    닫은 글은 접은 목록에 적어 턴 끝이 다시 접지 않게 하고, 같은 지시로 progress 가 오면 _progress 가 다시 연다."""
+    import marina_hooks_activity as mha
+    import marina_session as ms
+    try:
+        tid = str(json.loads((sd / "threads.json").read_text(encoding="utf-8")).get(mid) or "")
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not tid or tid not in _forum_posts():
+        return False
+    for i in range(0, min(len(text), 3 * 1900), 1900):          # 길면 앞 세 덩이까지 — 원문은 방 채널에 있다
+        try:
+            dc._req("POST", f"/channels/{tid}/messages",
+                    {"content": ("✅ " if i == 0 else "") + text[i:i + 1900], "flags": 4096, "allowed_mentions": {"parse": []}})
+        except ms.SessionError:
+            break
+    finish_progress(sd, mid)                # 닫기 전에 — 닫힌 스레드의 진행 메시지는 못 고친다(50083)
+    ok = set_post_state(dc, tid, "완료", archived=True)
+    if ok:
+        afile = sd / "threads-archived.json"
+        ms._write_json(afile, sorted(set(_json_list(afile)) | {mid})[-200:])
+    return ok
