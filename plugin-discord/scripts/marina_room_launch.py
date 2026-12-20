@@ -27,23 +27,29 @@ def _account_free_at() -> dict[str, float]:
         return {}
 
 
-def launch_account(sdir: Path, base: str) -> str:
-    """띄울 계정 — base 가 사용량 바닥이고 다른 계정에 여유가 있으면 그쪽으로 바꿔 방에 적는다(형 2026-11-12 상호보완:
-    한도로 멈췄다 쉬어 내려간 방이 깨면 또 같은 계정으로 떠 같은 자리에 멈췄다)."""
+def launch_choice(base: str) -> str:
+    """지금 규칙으로 띄울 계정 — 계산만 한다(파일을 안 쓴다). base 가 바닥이고 다른 계정에 여유가 있으면 그쪽.
+    launch_account 와 `marina session route`(dry-run)가 같이 쓴다."""
     import marina_accounts as mac
     free_at, now = _account_free_at(), time.time()
     def gone(n: str) -> bool:
         return free_at.get(n, 0.0) > now
     if not gone(base):
         return base
-    for n in mac.failover_order(base):
-        if not gone(n):
-            try:
-                mac.fallback_account(sdir, n)
-            except (OSError, mst.SessionError):
-                pass
-            return n
-    return base
+    return next((n for n in mac.failover_order(base) if not gone(n)), base)
+
+
+def launch_account(sdir: Path, base: str) -> str:
+    """띄울 계정 — base 가 사용량 바닥이고 다른 계정에 여유가 있으면 그쪽으로 바꿔 방에 적는다(형 2026-11-12 상호보완:
+    한도로 멈췄다 쉬어 내려간 방이 깨면 또 같은 계정으로 떠 같은 자리에 멈췄다)."""
+    import marina_accounts as mac
+    n = launch_choice(base)
+    if n != base:
+        try:
+            mac.fallback_account(sdir, n)
+        except (OSError, mst.SessionError):
+            pass
+    return n
 
 
 def session_env(sdir: Path, chat: bool = False) -> dict[str, str]:

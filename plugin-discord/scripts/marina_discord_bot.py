@@ -644,7 +644,7 @@ class Loop:
             except Exception as exc:
                 _log(f"account_tick failed: {type(exc).__name__}")
             try:
-                marina_discord_failover.write_account_state(marina_discord_failover._all_account_usage(), now)    # 깨는 방이 바닥난 계정을 피하게(사용량은 캐시라 싸다)
+                marina_discord_failover.write_account_state({**marina_discord_failover._all_account_usage(), **marina_discord_failover._other_engine_usage()}, now)    # 깨는 방이 바닥난 계정을 피하게(사용량은 캐시라 싸다)
             except Exception as exc:
                 _log(f"account_state failed: {type(exc).__name__}")
             moved: "list[str] | None" = None

@@ -206,3 +206,55 @@ def running_account(sdir: "Path | None") -> str:
     """지금 떠 있는 세션이 실제로 쓰는 계정(띄울 때 적은 것). 기록이 없으면 a."""
     import marina_session as ms
     return (_read_name(Path(sdir) / "account-running") if sdir else "") or mla.ACCOUNT_DEFAULT
+
+
+# ── 구독 고르기(세션 라우팅, 형 2026-12-20) — 판단 한 벌. 계정 파일은 쓰지 않는다(고른 계정을 적는 건 호출하는 쪽) ──
+ROUTE_BUSY_PCT = 90.0       # 5시간·주간이 이 % 이상이면 후보에서 뺀다
+ROUTE_MIN_DAYS = 0.5        # 주간 리셋까지 남은 날의 하한 — 리셋 직전 계정이 점수를 부풀리지 않게
+
+
+def _route_windows(state: "dict | None", now: float) -> "dict[str, dict[str, dict]] | None":
+    """state.json 의 windows → {계정: {창 key: 창}}. 없거나 15분 넘게 낡았거나 깨졌으면 None."""
+    try:
+        if not isinstance(state, dict) or now - float(state.get("at") or 0) > mla.ACCOUNT_STATE_MAX_AGE:
+            return None
+        ws = state.get("windows")
+        if not isinstance(ws, dict):
+            return None
+        return {str(n): {str(w.get("key")): w for w in lst if isinstance(w, dict)} for n, lst in ws.items() if isinstance(lst, list)}
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _route_score(w: "dict[str, dict]", now: float) -> "float | None":
+    """주간 남은 % ÷ 리셋까지 남은 날(최소 0.5). 후보에서 빠져야 하면(90%↑)·주간을 모르면 None."""
+    try:
+        five, wk = w.get("fiveHour"), w.get("weekly")
+        if wk is None or float(wk.get("usedPercent")) >= ROUTE_BUSY_PCT or float((five or {}).get("usedPercent") or 0) >= ROUTE_BUSY_PCT:
+            return None
+        days = (float(wk["resetsAt"]) - now) / 86400.0 if wk.get("resetsAt") else 7.0
+        return (100.0 - float(wk["usedPercent"])) / max(ROUTE_MIN_DAYS, days)
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def pick_account(sdir: "Path | None", now: float, state: "dict | None" = None) -> tuple[str, str]:
+    """이 방을 띄울 계정과 이유 — (이름, why). 파일을 쓰지 않는다(dry-run 가능). state 를 안 주면 accounts/state.json 을 읽는다.
+    pinned: 방 고정 · no-usage: 사용량 모름 → 지금 규칙 · headroom: 점수 최대 · all-busy: 후보 없음 → 지금 규칙."""
+    now_rule = lambda: mla.launch_choice(account_of(sdir))
+    if sdir and _read_name(Path(sdir) / "account") and not (Path(sdir) / ACCOUNT_ORIGIN).exists():
+        return _read_name(Path(sdir) / "account"), "pinned"
+    if state is None:
+        try:
+            state = json.loads((accounts_dir() / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = None
+    ws = _route_windows(state, now)
+    if ws is None:
+        return now_rule(), "no-usage"
+    best, best_score = "", -1.0
+    for n in failover_order(""):          # -x·토큰 없는 계정은 빠진 목록, 순서는 accounts/order — 동점이면 앞선 쪽이 남는다
+        s = _route_score(ws[n], now) if n in ws else None
+        if s is not None and s > best_score:
+            best, best_score = n, s
+    return (best, "headroom") if best else (now_rule(), "all-busy")

@@ -117,6 +117,16 @@ def _all_account_usage() -> dict[str, list[dict[str, Any]]]:
     return dict(marina_board.account_usage(), **{ms.ACCOUNT_DEFAULT: marina_board._usage()})
 
 
+def _other_engine_usage() -> dict[str, list[dict[str, Any]]]:
+    """state.json 의 windows 에 같이 적을 다른 엔진 창 — 이미 캐시된 값만(제미나이는 뒤에서 읽는다, 새 호출을 더하지 않는다).
+    코덱스(codex-b)는 라이브 조회가 코덱스를 띄워 2~5초 걸려 틱에 못 넣는다 — 안 넣는다."""
+    try:
+        import marina_gemini
+        return {"gemini": marina_gemini.rate_windows(), "agy-claude": marina_gemini.claude_windows()}
+    except Exception:
+        return {}
+
+
 def _say_channel(ch: str, text: str) -> None:
     import marina_discord_bot as mb
     if not ch:
@@ -137,7 +147,9 @@ def _free_at(windows: "list[dict[str, Any]] | None") -> float:
 def write_account_state(by: "dict[str, list[dict[str, Any]]]", now: float) -> None:
     """계정마다 '다시 쓸 수 있는 때'(바닥 아니면 0)를 accounts/state.json 에 — 방을 띄울 때 바닥난 계정을 피하려고 읽는다."""
     import marina_discord_bot as mb
-    d = {"at": now, "freeAt": {n: ((_free_at(w) or now + 3600.0) if _exhausted(w) else 0.0) for n, w in by.items()}}
+    d = {"at": now, "freeAt": {n: ((_free_at(w) or now + 3600.0) if _exhausted(w) else 0.0) for n, w in by.items()},
+         "windows": {n: [{"key": x.get("key"), "usedPercent": x.get("usedPercent"), "resetsAt": x.get("resetsAt")} for x in w or []]
+                     for n, w in by.items()}}   # pick_account(세션 라우팅)이 읽는다
     try:
         ms.accounts_dir().mkdir(parents=True, exist_ok=True)
         tmp = ms.accounts_dir() / "state.json.tmp"

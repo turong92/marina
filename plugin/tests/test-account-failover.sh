@@ -270,6 +270,68 @@ order.write_text("b -c -a\n")
 check(ms.failover_order("b") == [], f"넘어갈 데가 없으면 빈 목록(한도 풀릴 때까지 기다림): {ms.failover_order('b')}")
 st.unlink(); order.unlink(); cf.unlink(); ms.clear_account(sd)
 
+# 구독 고르기(세션 라우팅 T1·T2a, 형 2026-12-20): state.json 에 창 값을 같이 적고, pick_account 가 순수하게 고른다
+import marina_accounts as mac
+cf = ms.accounts_dir() / "c.token"; cf.write_text("sk-ant-oat-TEST-C\n"); cf.chmod(0o600)
+W = lambda five, wk, days, now=1000000.0: [{"key": "fiveHour", "usedPercent": five, "resetsAt": now + 3600},
+                                            {"key": "weekly", "usedPercent": wk, "resetsAt": now + days * 86400}]
+N = 1000000.0
+def S(by, at=N): return {"at": at, "freeAt": {}, "windows": by}
+ms.clear_account(sd); (sd / "account-origin").unlink(missing_ok=True); (sd / "account-last").unlink(missing_ok=True)
+(sd / "account-running").unlink(missing_ok=True)
+ms.set_default_account("b")
+# T1 — write_account_state 가 freeAt 옆에 windows 를 적는다(세 칸만), freeAt 소비자는 그대로
+marina_discord_failover.write_account_state({"a": W(10.0, 20.0, 3), "b": gone_now, "gemini": [{"key": "fiveHour", "usedPercent": 5, "resetsAt": 7, "label": "x"}]}, time.time())
+sj = _j.loads(st.read_text())
+check([set(w) for w in sj["windows"]["a"]] == [{"key", "usedPercent", "resetsAt"}] * 2 and sj["windows"]["a"][0]["usedPercent"] == 10.0
+      and sj["windows"]["a"][1]["usedPercent"] == 20.0, f"windows 세 칸: {sj['windows']['a']}")
+check(sj["windows"]["gemini"] == [{"key": "fiveHour", "usedPercent": 5, "resetsAt": 7}], f"다른 엔진 창도: {sj['windows'].get('gemini')}")
+check(sj["freeAt"]["a"] == 0.0 and sj["freeAt"]["b"] > time.time(), f"freeAt 그대로: {sj['freeAt']}")
+st.unlink()
+# 규칙 1 — 방 고정(account 있고 origin 없음)은 점수와 상관없이 그대로
+ms.set_account(sd, "a")
+check(mac.pick_account(sd, N, S({"a": W(95, 10, 3), "b": W(1, 1, 3)})) == ("a", "pinned"), "고정 방")
+# 한도로 잠시 옮긴 방(origin 있음)은 고정 아님
+(sd / "account-origin").write_text("a\n")
+check(mac.pick_account(sd, N, S({"a": W(95, 10, 3), "b": W(1, 1, 3)}))[1] != "pinned", "잠시 옮긴 방은 고정 아님")
+ms.clear_account(sd)
+# 규칙 2 — 상태 없음·낡음·windows 없음/깨짐 → 지금 규칙(기본 b)
+check(mac.pick_account(sd, N, None) == ("b", "no-usage"), "state.json 없음")
+check(mac.pick_account(sd, N, S({"a": W(1, 1, 3)}, at=N - 901)) == ("b", "no-usage"), "15분 넘게 낡음")
+check(mac.pick_account(sd, N, {"at": N, "freeAt": {}}) == ("b", "no-usage"), "windows 없음")
+check(mac.pick_account(sd, N, {"at": N, "windows": ["x"]}) == ("b", "no-usage"), "windows 깨짐")
+st.write_text(_j.dumps(S({"a": W(1, 1, 3), "b": W(80, 80, 3)}, at=time.time())))
+check(mac.pick_account(sd, time.time())[0] == "a", "state=None 이면 파일을 읽는다")
+st.unlink()
+# 지금 규칙 경로는 부작용이 없다 — b 가 바닥(freeAt)이면 launch_account 처럼 a 로 가되 계정 파일은 안 쓴다
+fa = {"at": time.time(), "freeAt": {"b": time.time() + 999}}; st.write_text(_j.dumps(fa))
+check(mac.pick_account(sd, time.time()) == ("a", "no-usage"), "지금 규칙도 freeAt 을 따른다"); st.unlink()
+check(not (sd / "account").exists() and not (sd / "account-origin").exists(), "pick 은 계정 파일을 안 건드린다")
+# 규칙 3~4 — 90% 이상 제외, 점수 최대
+check(mac.pick_account(sd, N, S({"a": W(10, 20, 3), "b": W(10, 50, 3), "c": W(10, 90, 3)})) == ("a", "headroom"), "남은 % 가 큰 쪽")
+check(mac.pick_account(sd, N, S({"a": W(90, 10, 3), "b": W(10, 50, 3), "c": W(10, 50, 3)}))[0] == "b", "5시간 90% 는 제외")
+check(mac.pick_account(sd, N, S({"a": W(89.9, 10, 3), "b": W(10, 50, 3)}))[0] == "a", "5시간 89.9% 는 후보")
+check(mac.pick_account(sd, N, S({"a": W(10, 90, 3), "b": W(10, 50, 3)}))[0] == "b", "주간 90% 는 제외")
+# 리셋이 가까운 쪽이 이긴다: a 남은 50%/1일=50, b 남은 80%/4일=20
+check(mac.pick_account(sd, N, S({"a": W(10, 50, 1), "b": W(10, 20, 4)}))[0] == "a", "리셋 가까운 계정이 이김")
+# 0.5일 하한: a 남은 15%/0.1일 → 하한 0.5 로 30(하한 없으면 150), b 남은 40%/1일=40 → b
+check(mac.pick_account(sd, N, S({"a": W(10, 85, 0.1), "b": W(10, 60, 1)}))[0] == "b", "0.5일 하한: 임박해도 점수가 부풀지 않는다")
+# 하한 안쪽끼리는 동점(하한 없으면 b 가 이김) → order(a 먼저)
+check(mac.pick_account(sd, N, S({"a": W(10, 70, 0.5), "b": W(10, 70, 0.25)}))[0] == "a", "하한 안쪽은 같은 점수")
+# 동점은 order 순
+order.write_text("c b a\n")
+check(mac.pick_account(sd, N, S({"a": W(10, 50, 2), "b": W(10, 50, 2), "c": W(10, 50, 2)})) == ("c", "headroom"), "동점은 order 순")
+# -c 는 점수가 좋아도 뺀다
+order.write_text("b -c\n")
+check(mac.pick_account(sd, N, S({"a": W(10, 50, 3), "b": W(10, 60, 3), "c": W(0, 0, 3)}))[0] == "a", "-c 제외")
+# 토큰 없는 계정(z)은 후보가 아니다 · windows 에 없는 계정은 판단 못 해 뺀다
+check(mac.pick_account(sd, N, S({"a": W(10, 60, 3), "b": W(10, 70, 3), "z": W(0, 0, 3)}))[0] == "a", "토큰 없는 계정 제외")
+check(mac.pick_account(sd, N, S({"a": W(10, 60, 3)}))[0] == "a", "창을 모르는 b 는 뺀다")
+# 규칙 5 — 후보 없음 → 지금 규칙(기본 b)
+check(mac.pick_account(sd, N, S({"a": W(95, 10, 3), "b": W(10, 95, 3)})) == ("b", "all-busy"), "다 바쁘면 지금 규칙")
+check(not (sd / "account").exists() and not (sd / "account-origin").exists(), "pick 은 끝까지 계정 파일을 안 건드린다")
+st.unlink(missing_ok=True); order.unlink(); cf.unlink(); ms.clear_account(sd); (ms.accounts_dir() / "default").unlink()
+
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); raise SystemExit(1)
 PY
