@@ -30,3 +30,12 @@
 - 지표(`is_codex(|is_gemini(|agent_mod(` 수) 전→후: bot 20→16 · idle 4→4 · wake 7→7 · session 26→26.
 - 시험: contract(새 이름 검사·CAPTURE_ARGS·shells 추가)·py39·idle-stale·account·say·reply-slash·compact-flush PASS. run-affected 결과는 아래.
 - run-affected(마지막 수정 뒤 끝까지): PASS=63 FAIL=3 (선택 66) — discord-idle·new-task·wake, 모두 이미 깨진 목록 안(새 실패 0).
+
+## E2c — 말 넣기를 어댑터로 (refactor(engine))
+- **REQUIRED 에 3개 추가**: `PUT_IN_LOCK`(코덱스·제미나이 True, 클로드 False) · `put_text(rec, name, text) -> "delivered"|"queued"|"typed"`(못 하면 SessionError) · `deliver_missed(rec, cfg, message, thread) -> str`(클로드 `"alive"`, 코덱스 기존 본문, 제미나이는 코덱스 것에 위임). **편차**: 설계의 `put_text(rec,text)->"delivered"|"queued"|"failed"` 가 아니라 호출부(`wake._deliver`) 꼴 그대로(name 인자·`typed`·예외) — `failed` 로 바꾸면 호출부 예외 흐름이 바뀐다. `PUT_IN_LOCK` 은 클로드가 방 잠금을 놓고 쉬는 순간을 기다려 넣기 때문에(잠금 안에서 기다리면 동작이 바뀜) 필요했다.
+- **옮긴 곳**: `wake._deliver` 의 `mod` 분기 둘 → `eng = engine_of(rec)`, `if not how and eng.PUT_IN_LOCK: put_text` / 잠금 밖 `if not how: put_text`. 코덱스·제미나이 본문은 `marina_engine.tui_put_text(mod, ...)` 한 벌(E2b `tui_busy` 와 같은 모양), 클로드 본문(run_slash→입력창 확인→`_spawn_type`)은 `marina_engine_claude.put_text`. wake `:243` 살아 있는 방 분기 → `engine_of(rec).deliver_missed(...)`.
+- **시험 갈아 끼우기**: 클로드 어댑터가 `mb.run_slash`·`mb._spawn_type`·`mw._left_in_input`·`mw.SAY_CHECK_*`·`mw.ROOM_SEND_WAIT_S` 를 부를 때 찾는다(지연 import). `tui_put_text` 도 `mb._room_busy`·`mod.X` 를 부를 때 찾는다 — 시험 패치는 옮기지 않았다.
+- **안 건드림**: session `:2195`·`:2238`(nudge_unanswered·resume_unanswered)은 말 넣기가 아니라 "답했나 판정"(`mod.unanswered_mid`)과 `mb._spawn_type` 라 엔진 모름 → E2d(기록). wake `:239` 멘션봇 게이트(`is_gemini`)·`:299`·`:450`·`:1031`·`:1110` 은 방 종류 게이트·기록 읽기. `marina_codex.deliver_missed` 안 `tc = type_and_confirm if is_codex else agent_mod().type_and_confirm` 도 엔진 모듈 안이라 그대로.
+- **지표(`is_codex(|is_gemini(|agent_mod(`)** 전→후: bot 16→16 · idle 4→4 · wake 7→5 · session 26→26.
+- **시험**: contract(REQUIRED·PUT_IN_LOCK·deliver_missed 검사 추가, 새 파일·개수 증가 없음)·py39·codex-deliver·gemini-tui·forum-wake·session-renew PASS. test-discord-wake 는 전과 같은 한 지점("깨운 세션의 PATH 가 손으로 켠 때와 같다")에서만 실패(기준선 워크트리와 출력 비교). run-affected: `PASS=32 FAIL=2 (선택 34개)` — discord-idle·discord-wake, 둘 다 이미 깨진 목록 안(새 실패 0).
+- 함정: 시험을 먼저 빨갛게 하지 못했다(어댑터 이름을 같이 써서 계약 시험을 구현 뒤에 갱신) — 이름 검사 한정이라 동작 시험은 기존 deliver·forum-wake·renew 가 맡았다.

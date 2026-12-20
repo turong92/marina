@@ -71,3 +71,31 @@ def born_after(tmux: str) -> float:
 def boot_check(tmux: str, timeout: Any = None) -> str:
     """막는 화면 검사는 클로드엔 없다(지금 흐름과 같음) — 코덱스·제미나이처럼 \"\"=통과, 문구=막힘."""
     return ""
+
+
+PUT_IN_LOCK = False         # 쉬는 순간을 기다려야 해서 방 잠금은 놓고 넣는다(치자마자 돌아온다)
+
+
+def put_text(rec: Dict[str, Any], name: str, text: str) -> str:
+    """떠 있는 클로드 방에 글 한 줄 — 쉬는 순간 입력창에 친다. 바로 쳤으면 delivered|typed, 계속 바쁘면 떼어 둔 프로세스가 쳐서 queued.
+    wake 의 상수·함수는 부를 때 찾는다(시험이 mw.X·mb.X 를 갈아 끼운다)."""
+    import time
+    import marina_discord_bot as mb
+    import marina_discord_wake as mw
+    import marina_session as ms
+    tmux = str(rec.get("tmux") or "")
+    if mb.run_slash(tmux, text, str(rec["channelId"]), "", settle=0.5, timeout=mw.ROOM_SEND_WAIT_S, return_after_type=True):
+        for i in range(mw.SAY_CHECK_TRIES):
+            if not mw._left_in_input(tmux, text):
+                return "delivered"
+            if i + 1 < mw.SAY_CHECK_TRIES:
+                time.sleep(mw.SAY_CHECK_GAP)
+        return "typed"
+    if not ms.tmux_alive(tmux):          # 기다리는 사이 방이 꺼졌다 — 떼어 낼 곳이 없다
+        raise ms.SessionError(f"{name}: 기다리는 동안 방이 꺼졌어 — 글을 못 넣었어")
+    mb._spawn_type(tmux, text, str(rec["channelId"]), "")      # 계속 바쁘다 — 떼어 둔 프로세스가 쉬는 순간에 친다(끝내 못 치면 거기서 채널에 ⚠️)
+    return "queued"
+
+
+def deliver_missed(rec: Dict[str, Any], cfg: Dict[str, Any], message: str = "", thread: str = "") -> str:
+    return "alive"              # 그 세션의 채널 플러그인이 직접 받는다

@@ -144,7 +144,8 @@ import importlib
 import marina_engine as me
 
 check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
-                      "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after"), f"REQUIRED: {me.REQUIRED}")
+                      "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
+                      "PUT_IN_LOCK", "put_text", "deliver_missed"), f"REQUIRED: {me.REQUIRED}")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)
@@ -152,7 +153,7 @@ for ename, modname in me.ENGINES.items():
         check(hasattr(m, req), f"{modname} 에 {req} 없음")
     check(getattr(m, "NAME", None) == ename, f"{modname}.NAME {getattr(m, 'NAME', None)!r} != {ename!r}")
     check(isinstance(getattr(m, "PROC_NAMES", None), tuple) and m.PROC_NAMES, f"{modname}.PROC_NAMES 가 비어 있음")
-    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after"):
+    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after", "put_text", "deliver_missed"):
         check(callable(getattr(m, fn, None)), f"{modname}.{fn} 호출 불가")
 
 # engine_name: rec.engine → kind(codex·gemini) → "claude". engine_of 는 None 을 돌려주지 않는다
@@ -201,6 +202,11 @@ for resume in (False, True):
 check((ec.CAPTURE_ARGS, mc.CAPTURE_ARGS, mg.CAPTURE_ARGS) == (("-e",), ("-e",), ()), "CAPTURE_ARGS")
 check(mg.shells("x") == 0 and ec.born_after("x") == 0.0, "제미나이 셸 0 · 클로드 born_after 0")
 check(ec.input_holds_text("", "hi") is not True and mc.input_holds_text("", "hi") is False and mg.input_holds_text("", "hi") is False, "input_holds_text 호출 꼴")
+
+# 말 넣기 묶음 — 클로드만 잠금 밖에서 넣고, 못 받은 글은 클로드가 "alive"(채널 플러그인이 받는다)
+check((ec.PUT_IN_LOCK, mc.PUT_IN_LOCK, mg.PUT_IN_LOCK) == (False, True, True), "PUT_IN_LOCK")
+check(ec.deliver_missed(dev_rec, {}, "1", "") == "alive", "클로드 deliver_missed alive")
+check(mg.deliver_missed.__module__ == "marina_gemini" and callable(mc.deliver_missed), "deliver_missed 제미나이는 코덱스 본문에 위임")
 
 # env — 갈아타기 전 호출부(codex_env·gemini_env·session_env·chat_env)와 같은 값
 sdir_dev.mkdir()

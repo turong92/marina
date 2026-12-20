@@ -490,6 +490,19 @@ def unanswered_mid(rec: "dict[str, Any]", transcript: Path) -> str:
 CAPTURE_ARGS = ()
 
 
+PUT_IN_LOCK = True          # 말 넣기(put_text)는 방 잠금 안에서 — 채널 플러그인이 없어 입력창에 직접 넣는다
+
+
+def put_text(rec: "Dict[str, Any]", name: str, text: str) -> str:
+    import marina_engine
+    return marina_engine.tui_put_text(sys.modules[__name__], rec, name, text)
+
+
+def deliver_missed(rec: "Dict[str, Any]", cfg: "Dict[str, Any]", message: str = "", thread: str = "") -> str:
+    import marina_codex          # 제미나이도 같은 길(방 잠금·woke.json·seen_ids)을 쓴다 — 본문은 코덱스 쪽 한 벌
+    return marina_codex.deliver_missed(rec, cfg, message, thread)
+
+
 def busy(rec: "Dict[str, Any]") -> "Tuple[bool, bool]":
     import marina_engine
     return marina_engine.tui_busy(sys.modules[__name__], rec)

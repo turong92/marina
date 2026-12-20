@@ -954,6 +954,14 @@ def adopt_after_start(rec: dict[str, Any], started: float) -> None:
 CAPTURE_ARGS = ("-e",)
 
 
+PUT_IN_LOCK = True          # 말 넣기(put_text)는 방 잠금 안에서 — 채널 플러그인이 없어 입력창에 직접 넣는다
+
+
+def put_text(rec: dict[str, Any], name: str, text: str) -> str:
+    import marina_engine
+    return marina_engine.tui_put_text(sys.modules[__name__], rec, name, text)
+
+
 def busy(rec: dict[str, Any]) -> "tuple[bool, bool]":
     import marina_engine
     return marina_engine.tui_busy(sys.modules[__name__], rec)

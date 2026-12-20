@@ -13,7 +13,8 @@ ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": 
 # input_holds_text(화면, 친 글) · shells(tmux 이름)->백그라운드 셸 수 · born_after(tmux 이름)->이 시각 뒤 시작한 턴만 친다 ·
 # CAPTURE_ARGS = 화면 캡처에 덧붙일 tmux 옵션(색 코드 -e). 설계의 state(rec)->dict 한 장은 E4(board)에서.
 REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
-            "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after")
+            "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
+            "PUT_IN_LOCK", "put_text", "deliver_missed")
 
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:
@@ -45,3 +46,21 @@ def tui_busy(mod: Any, rec: dict[str, Any]) -> "tuple[bool, bool]":
     except Exception as exc:
         mb._log(f"codex busy {rec.get('task')}: {type(exc).__name__}: {exc}")
         return True, False
+
+
+def tui_put_text(mod: Any, rec: dict[str, Any], name: str, text: str) -> str:
+    """코덱스·제미나이처럼 tmux 안 TUI 방에 글 한 줄을 입력창으로 넣는다 — 채널 플러그인이 없어서다. 바빠도 넣는다(steer).
+    방 잠금 안에서 불린다. mod 는 그 엔진 모듈(selecting·input_empty·type_and_confirm·queued_count·_screen 을 같은 이름으로 둔다)."""
+    import re
+    import marina_discord_bot as mb
+    import marina_session as ms
+    tmux = str(rec.get("tmux") or "")
+    if mod.selecting(tmux):
+        raise ms.SessionError(f"{name}: 선택·확인 창이 떠 있어 글을 못 넣었어")
+    if not mod.input_empty(tmux):
+        raise ms.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
+    busy = mb._room_busy(rec)[1]
+    mark = re.split(r'["\\]', text, 1)[0][:90]      # 확인 표식 = 머리말+글 앞부분(따옴표·역슬래시 앞까지 — rollout JSON 에선 이스케이프된다). 보낸 방만으론 이전 대기 글과 구분이 안 된다
+    if not mod.type_and_confirm(rec, tmux, text, mark):
+        raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
+    return "queued" if busy or mod.queued_count(mod._screen(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열

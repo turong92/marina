@@ -16,6 +16,7 @@ from typing import Any
 
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_engine
 
 WAKE_RECENT_S = 600.0          # 이번 글 앞 이만큼 안의 못 읽은 글까지 한 지시로(연달아 쓴 글)
 WAKE_PROMPT_MAX = 8000         # 바이트 — shlex.quote 로 감싼 뒤의 길이. tmux 가 한 명령으로 받는 길이 한도 안쪽(스펙 §10-3)
@@ -241,10 +242,7 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
         return "ignored:mention-bot"         # 멘션 봇이 스레드에 답한다 — 방을 깨우지 않는다(리뷰 I2)
     name = str(rec.get("tmux") or "")
     if ms.tmux_alive(name):
-        if ms.agent_mod(rec):                # 코덱스·제미나이 방엔 채널 플러그인이 없다 — 입력창에 직접 넣는다
-            import marina_codex
-            return marina_codex.deliver_missed(rec, cfg, str(message or ""), str(thread or ""))
-        return "alive"                       # 그 세션의 채널 플러그인이 직접 받는다
+        return marina_engine.engine_of(rec).deliver_missed(rec, cfg, str(message or ""), str(thread or ""))     # 코덱스·제미나이는 입력창에 직접, 클로드는 "alive"(채널 플러그인이 받는다)
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     if not sd.is_dir():
         return "failed:상태 폴더가 없어"
@@ -945,7 +943,7 @@ def _deliver(rec: dict[str, Any], name: str, text: str, before: "Any" = None, wa
     sd, tmux = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("tmux") or "")
     if not sd.is_dir():
         raise ms.SessionError(f"{name}: 상태 폴더가 없어")
-    mod, how = ms.agent_mod(rec), ""
+    eng, how = marina_engine.engine_of(rec), ""
     with ms.room_lock(sd) as got:
         if not got:
             raise ms.SessionError(f"{name}: 다른 쪽이 이 방을 켜거나 내리는 중이야 — 잠시 뒤에 다시")
@@ -966,30 +964,10 @@ def _deliver(rec: dict[str, Any], name: str, text: str, before: "Any" = None, wa
                 how = "started"
             elif not ms.tmux_alive(tmux):
                 raise ms.SessionError(f"{name}: 방을 못 띄웠어 — {(failed[0] if failed else '알 수 없는 이유')[:200]}")
-        if not how and mod:              # 코덱스·제미나이는 채널 플러그인이 없다 — 입력창에 넣고 기록(바쁘면 대기 목록)으로 확인. 바빠도 넣는다(steer)
-            if mod.selecting(tmux):
-                raise ms.SessionError(f"{name}: 선택·확인 창이 떠 있어 글을 못 넣었어")
-            if not mod.input_empty(tmux):
-                raise ms.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
-            busy = mb._room_busy(rec)[1]
-            mark = re.split(r'["\\]', text, 1)[0][:90]      # 확인 표식 = 머리말+글 앞부분(따옴표·역슬래시 앞까지 — rollout JSON 에선 이스케이프된다). 보낸 방만으론 이전 대기 글과 구분이 안 된다
-            if not mod.type_and_confirm(rec, tmux, text, mark):
-                raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
-            how = "queued" if busy or mod.queued_count(mod._screen(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열
+        if not how and eng.PUT_IN_LOCK:      # 코덱스·제미나이는 채널 플러그인이 없다 — 입력창에 넣고 기록으로 확인. 바빠도 넣는다(steer)
+            how = eng.put_text(rec, name, text)
     if not how:                           # 떠 있는 클로드 방 — 잠금은 놓고 쉬는 순간 입력창에 친다(치자마자 돌아온다)
-        if mb.run_slash(tmux, text, str(rec["channelId"]), "", settle=0.5, timeout=ROOM_SEND_WAIT_S, return_after_type=True):
-            for i in range(SAY_CHECK_TRIES):
-                if not _left_in_input(tmux, text):
-                    how = "delivered"
-                    break
-                if i + 1 < SAY_CHECK_TRIES:
-                    time.sleep(SAY_CHECK_GAP)
-            how = how or "typed"
-        else:
-            if not ms.tmux_alive(tmux):          # 기다리는 사이 방이 꺼졌다 — 떼어 낼 곳이 없다
-                raise ms.SessionError(f"{name}: 기다리는 동안 방이 꺼졌어 — 글을 못 넣었어")
-            mb._spawn_type(tmux, text, str(rec["channelId"]), "")      # 계속 바쁘다 — 떼어 둔 프로세스가 쉬는 순간에 친다(끝내 못 치면 거기서 채널에 ⚠️)
-            how = "queued"
+        how = eng.put_text(rec, name, text)
     return how
 
 
