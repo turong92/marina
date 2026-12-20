@@ -9,8 +9,6 @@ import fcntl
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,7 +20,6 @@ import marina_session as ms
 
 _CONV = re.compile(r"[0-9A-Fa-f-]{8,64}")
 _RULES_MARK = "gemini-rules-injected"          # 방 상태 폴더 — 규칙을 이미 넣은 대화 ID 들(한 줄에 하나)
-PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "plugin-gemini"
 PRESENCE = Path.home() / ".gemini" / "antigravity-cli" / "presence"   # agy 가 연 대화마다 flock 하는 파일
 
 
@@ -163,19 +160,3 @@ def _mcp_rec() -> "dict[str, Any] | None":
 
 def mcp(stdin: Any = None, stdout: Any = None) -> None:
     dt.mcp_serve(_mcp_rec, stdin, stdout)
-
-
-# ── 설치(코드만 — 부르는 곳이 없다. 배포 때 형 허락을 받고 쓴다) ──
-
-def install_plugin() -> str:
-    """`agy plugin install plugin-gemini` — 이미 있으면 건너뜀. MARINA_AGY_PLUGIN_INSTALL=1 이 아니면 아무것도 안 한다(테스트·실수 방지)."""
-    if os.environ.get("MARINA_AGY_PLUGIN_INSTALL") != "1":
-        return "disabled"
-    agy = shutil.which("agy")
-    if not agy:
-        return "no-agy"
-    listed = subprocess.run([agy, "plugin", "list", "--json"], capture_output=True, text=True, timeout=30)
-    if '"marina"' in listed.stdout:
-        return "present"
-    done = subprocess.run([agy, "plugin", "install", str(PLUGIN_ROOT)], capture_output=True, text=True, timeout=120)
-    return "installed" if done.returncode == 0 else "failed"

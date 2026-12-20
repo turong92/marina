@@ -158,20 +158,6 @@ h = next(iter(hj.values()))
 check(set(h) >= {"SessionStart", "PreInvocation", "PreToolUse", "Stop"}, "hooks.json 이벤트: %s" % sorted(h))
 check("hooks" in h["PreToolUse"][0] and "command" in h["Stop"][0], "hooks.json 구조: PreToolUse 는 matcher 묶음, 나머지는 평평")
 
-# 11) 설치 코드 — 환경 변수로 켜지 않으면 아무것도 안 한다(가짜 agy 로만 확인, 진짜 agy 는 안 부른다)
-fake = home / "fakebin"; fake.mkdir()
-(fake / "agy").write_text('#!/bin/sh\necho "$@" >> "%s"\nif [ "$2" = list ]; then echo "$LISTED"; fi\n' % (home / "agy.log"))
-(fake / "agy").chmod(0o755)
-os.environ["PATH"] = f"{fake}:{os.environ['PATH']}"
-os.environ.pop("MARINA_AGY_PLUGIN_INSTALL", None)
-check(gh.install_plugin() == "disabled" and not (home / "agy.log").exists(), "install_plugin: 기본은 아무것도 안 한다")
-os.environ["MARINA_AGY_PLUGIN_INSTALL"] = "1"
-os.environ["LISTED"] = '[{"name": "marina"}]'
-check(gh.install_plugin() == "present" and "install" not in (home / "agy.log").read_text(), "install_plugin: 이미 있으면 건너뜀")
-os.environ["LISTED"] = "[]"
-check(gh.install_plugin() == "installed" and f"plugin install {PLUGIN}" in (home / "agy.log").read_text(), "install_plugin: 없으면 설치")
-os.environ.pop("MARINA_AGY_PLUGIN_INSTALL")
-
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

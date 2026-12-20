@@ -154,6 +154,30 @@ for modname in ("marina_codex", "marina_gemini"):
 check(mc.screen_accepted("Messages to be submitted\n  \u21b3 hello", "hello", 0, True, 0.0) and not mc.screen_accepted("hello", "hello", 0, True, 0.0)
       and mc.refresh_transcript(crec) is None and mg.adopt_transcript(grec, 0.0) is None, "코덱스 screen_accepted·refresh, 제미나이 adopt 는 없음")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
+# 엔진 모듈의 공개 이름(밑줄 없는 최상위) = 계약(REQUIRED·TUI_REQUIRED) + 모듈별 허용 목록. 새 공개 이름이 필요하면 흐름을 공통 모듈로 두고 입출력만 내는지부터 본다.
+import ast
+_EXTRA = {
+    "marina_engine_claude": "adopt_live_session_id chat_argv claude_argv claude_json_path conversation_home ensure_trusted find_transcript inbound_messages inbound_pairs "
+                            "lobby_argv room_rules session_argv session_argv_simple sync_session_id transcript_path transcript_unanswered_mid unanswered write_settings",
+    "marina_codex": "BUSY_STALE_S BUSY_TAIL CODEX_RULES DEFAULT_ACCOUNT DEFAULT_CATEGORY INBOUND_TAIL KIND LIVE_TIMEOUT_S LIVE_TTL_S PANE_BLOCKING PANE_BUSY_RE PANE_CONFIRM "
+                    "PANE_INPUT_RE PANE_QUEUED PANE_TAIL RATE_TAIL RATE_TTL_S TURN_ERR_TAIL adopt_timing background_terminals codex_argv codex_cfg codex_env codex_home discover_sid "
+                    "find_rollout hook_args hook_start inbound_ids inbound_pairs is_codex_payload is_room last_turn_error live_rate_limits mcp_args pane_busy rate_windows "
+                    "room_from_env rules_args sessions_root shell_env_args trust_args turn_busy turn_error_raw turn_from_terminal",
+    "marina_gemini": "BUSY_STALE_S GCP_USD_PER_IMAGE GEMINI_RULES KIND PANE_BLOCKING QUEUED_HINT QUEUED_LINE TAIL TTL USD_KRW brain_root claude_windows clean_screen context_percent "
+                     "gemini_argv gemini_env images_today inbound_ids inbound_pairs install_rules pane_busy parse_usage rate_windows screen_busy screen_idle turn_busy",
+}
+for modname, extra in _EXTRA.items():
+    _tree = ast.parse(Path(importlib.import_module(modname).__file__).read_text(encoding="utf-8"))
+    _pub = set()
+    for _n in _tree.body:
+        if isinstance(_n, (ast.FunctionDef, ast.ClassDef)):
+            _pub.add(_n.name)
+        elif isinstance(_n, ast.Assign):
+            _pub.update(t.id for t in _n.targets if isinstance(t, ast.Name))
+        elif isinstance(_n, ast.AnnAssign) and isinstance(_n.target, ast.Name):
+            _pub.add(_n.target.id)
+    _stray = sorted(x for x in _pub if not x.startswith("_") and x not in set(me.REQUIRED) | set(me.TUI_REQUIRED) | set(extra.split()))
+    check(not _stray, f"{modname} 에 계약·허용 목록 밖 공개 이름: {_stray}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)
     for req in me.REQUIRED:
