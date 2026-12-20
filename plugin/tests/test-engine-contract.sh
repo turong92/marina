@@ -170,13 +170,24 @@ check((mc.PROGRAM, mc.PROC_NAMES, mg.PROGRAM, mg.PROC_NAMES) == ("codex", ("code
 # argv — 어댑터가 기존 함수와 같은 값을 낸다
 sdir_dev = T / "sd-dev"
 rec_sid = dict(dev_rec, sessionId=SID)
-check(ec.argv(dev_rec, first="hi") == ms.session_launch(dev_rec, False, "hi")[1], "클로드 argv 개발(sid 없음)")
-check(ec.argv(rec_sid, first="hi") == ms.session_launch(rec_sid, False, "hi")[1], "클로드 argv 개발(sid)")
-check(ec.argv(rec_sid, resume=True) == ms.session_launch(rec_sid, True)[1], "클로드 argv 개발 resume")
+# 클로드 argv 는 고정 스냅샷(어댑터가 어느 함수를 부르든 이 모양이어야 한다) — 같은 함수끼리 비교하지 않는다
+same("클로드 argv 개발(sid 없음)", ec.argv(dev_rec, first="hi"), ["claude"] + TAIL + ["hi"])
+same("클로드 argv 개발(sid)", ec.argv(rec_sid, first="hi"), ["claude", "--session-id", SID] + TAIL + ["hi"])
+same("클로드 argv 개발 resume(기록 없음 → 새 sid)", ec.argv(rec_sid, resume=True), ["claude", "--session-id", SID] + TAIL)
 chat_rec = dict(dev_rec, kind="chat", sessionId=SID)
-check(ec.argv(chat_rec, first="hi") == ms.session_launch(chat_rec, False, "hi")[1], "클로드 argv 채팅")
+same("클로드 argv 채팅", ec.argv(chat_rec, first="hi"), ["claude", "--session-id", SID] + chat_tail() + ["--", "hi"])
 lob_rec = dict(dev_rec, kind="dev-lobby", sessionId=SID)
-check(ec.argv(lob_rec, resume=True) == ms.session_launch(lob_rec, True)[1], "클로드 argv 로비")
+same("클로드 argv 로비 resume(기록 없음 → 새 sid)", ec.argv(lob_rec, resume=True), ["claude", "--session-id", SID] + chat_tail("<DEV_LOBBY_RULES>", ""))
+# 대화 기록(transcript)이 있는 개발 방 — resume 이면 --resume SID, 기록 폴더(=방 root)에서 띄운다
+tkey = __import__("re").sub(r"[^A-Za-z0-9]", "-", os.path.realpath(str(root)))
+(T / "projects" / tkey).mkdir(parents=True)
+(T / "projects" / tkey / f"{SID}.jsonl").write_text('{"cwd": "%s"}\n' % os.path.realpath(str(root)), encoding="utf-8")
+os.environ["MARINA_CLAUDE_PROJECTS"] = str(T / "projects")
+same("클로드 argv 개발 resume(기록 있음)", ec.argv(rec_sid, resume=True), ["claude", "--resume", SID] + TAIL)
+check(ec.launch(rec_sid, resume=True)[0] == Path(os.path.realpath(str(root))), "클로드 launch 기록 있음 → 기록 폴더")
+same("클로드 argv 개발 비resume(기록 있음 → 새로 fork 아님, 같은 sid 로 다시 새 대화)", ec.argv(rec_sid, first="hi"),
+     ["claude", "--session-id", SID] + TAIL + ["hi"])
+del os.environ["MARINA_CLAUDE_PROJECTS"]
 # launch = (띄울 폴더, argv) — session_launch 가 어댑터로 가는 길. 코덱스·제미나이 폴더는 방 root
 for resume in (False, True):
     check(ms.session_launch(crec, resume, "hi") == (root, mc.codex_argv(crec, resume, "hi")), f"session_launch 코덱스 resume={resume}")

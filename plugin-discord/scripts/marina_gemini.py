@@ -204,13 +204,13 @@ PROGRAM = "agy"
 PROC_NAMES = ("agy",)        # liveness 가 ps comm 으로 찾을 이름
 
 
-def argv(rec: "Dict[str, Any]", first: str = "", resume: Any = False, new_sid: str = "") -> "List[str]":
+def argv(rec: "Dict[str, Any]", *, first: str = "", resume: Any = False, new_sid: str = "") -> "List[str]":
     """new_sid 는 안 쓴다 — agy 는 sid 를 미리 못 정한다."""
     return gemini_argv(rec, bool(resume), first)
 
 
-def launch(rec: "Dict[str, Any]", resume: Any = False, first: str = "") -> "Tuple[Path, List[str]]":
-    return Path(str(rec.get("root") or "")), argv(rec, first, resume)
+def launch(rec: "Dict[str, Any]", *, resume: Any = False, first: str = "") -> "Tuple[Path, List[str]]":
+    return Path(str(rec.get("root") or "")), argv(rec, first=first, resume=resume)
 
 
 def env(rec: "Dict[str, Any]") -> "Dict[str, str]":

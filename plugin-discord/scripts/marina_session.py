@@ -178,12 +178,14 @@ CHAT_KINDS = ("chat",) + LOBBY_KINDS          # 제한 세션(--restricted)으�
 
 def is_gemini(rec: "dict[str, Any] | None") -> bool:
     """제미나이 방(kind "gemini") — 코덱스 방처럼 tmux 안 TUI(agy)다. 비-Claude 방 공통 분기는 agent_mod 로 한다."""
-    return bool(rec) and (rec or {}).get("kind") == "gemini"
+    import marina_engine
+    return bool(rec) and marina_engine.engine_name(rec) == "gemini"
 
 
 def is_codex(rec: "dict[str, Any] | None") -> bool:
     """코덱스 방(kind "codex") — CHAT_KINDS 에는 넣지 않는다(개발 방 규칙을 따른다)."""
-    return bool(rec) and (rec or {}).get("kind") == "codex"
+    import marina_engine
+    return bool(rec) and marina_engine.engine_name(rec) == "codex"
 
 
 def agent_mod(rec: "dict[str, Any] | None") -> Any:
@@ -1057,7 +1059,7 @@ def session_argv_simple(s: dict[str, Any], resume: bool = False, first: str = ""
 def session_launch(s: dict[str, Any], resume: bool = False, first: str = "") -> tuple[Path, list[str]]:
     """(띄울 폴더, 인자) — 엔진 어댑터(marina_engine.engine_of)의 launch 로 간다. 클로드 본문은 _claude_launch."""
     import marina_engine
-    return marina_engine.engine_of(s).launch(s, resume, first)
+    return marina_engine.engine_of(s).launch(s, resume=resume, first=first)
 
 
 def _claude_launch(s: dict[str, Any], resume: bool = False, first: str = "") -> tuple[Path, list[str]]:
@@ -3347,7 +3349,7 @@ UPDATE_EVERY_S = 3600.0
 _DISCORD_PLUGIN = "marina-discord@marina-dev"
 _PREFLIGHT_MODULES = ("marina_session", "marina_discord_bot", "marina_discord_ask", "marina_outgoing_guard", "marina_share", "marina_discord_usage",
                        "marina_discord_launchd", "marina_discord_wake", "marina_discord_idle",
-                       "marina_discord_brief", "marina_codex", "marina_engine", "marina_engine_claude")
+                       "marina_discord_brief", "marina_codex", "marina_gemini", "marina_engine", "marina_engine_claude")
 
 
 def _claude_home() -> Path:

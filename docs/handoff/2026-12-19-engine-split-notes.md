@@ -1,0 +1,23 @@
+# 엔진 나누기 E0·E1 인계 메모 (2026-12-19)
+- **파일**: `plugin/tests/test-engine-contract.sh`(새, 계약·argv 스냅샷·REQUIRED 검사) · `scripts/test-budget/budget.json`(449→450) · `plugin-discord/scripts/marina_engine.py`(ENGINES·engine_name·engine_of·REQUIRED) · `marina_engine_claude.py`(marina_session 위임 포장) · `marina_codex.py`·`marina_gemini.py` 맨 아래쪽에 `NAME·PROGRAM·PROC_NAMES·argv·env·install` 위임 추가 · `DISCORD_MODULES`·`marina_session._PREFLIGHT_MODULES` 에 새 모듈 둘.
+- **진입점**: `marina_engine.engine_of(rec)` → 모듈. 시험: `bash plugin/tests/test-engine-contract.sh`(+ `test-discord-boundary.sh`·`test-py39-compat.sh`·`run-affected.sh`).
+- **편차(꼭 읽기)**: `boot_check` 는 코덱스·제미나이에 이미 `boot_check(tmux, timeout) -> ""|문구` 로 있어 이름을 못 바꿨다(호출부 `tmux_start:1157` 이 `if phrase:` 로 쓴다). 클로드도 같은 꼴로 `""` 를 돌려준다 — 지시의 `"ready"` 로 하면 그 호출부가 막는 화면으로 읽는다. 스펙의 `(rec, pane)->"ready"|"wait"|"blocked:"` 꼴로 통일은 E2a 에서(호출부와 같이) 정한다.
+- `argv(rec, first="", resume=False, new_sid="")` — `new_sid` 는 어느 엔진도 아직 안 쓴다(스펙 시그니처만 맞춤). 클로드 argv = `ms.session_launch(rec, resume, first)[1]`(채팅·로비·개발 전부 거기서 갈린다, cwd 는 버린다 — E2a 에서 cwd 가 필요하면 `session_launch` 를 직접 쓸 것).
+- 클로드 `install` = `cmd_start` 재기동 때 쓰는 `write_settings` 호출(6764)과 같은 모양. 새 방 만들기 쪽 호출(4341·4407·6197·6352)은 인자가 조금 달라 아직 안 맞췄다.
+- **E2a 가 고칠 띄우기 호출부(marina_session.py, 지금 줄번호)**: `agent_mod` 정의 189 · `_agent_argv` 204 · `_agent_env` 205 · `session_launch` 1069~1080 · `tmux_start` 안 engine 사전·boot_check 1150~1159 · `_cmd_new_gemini` 6229·6254 · `_cmd_new_codex` 6303(직접 `marina_codex.codex_argv`) · 새 클로드 방 6203·6353 · 채팅 4344·로비 4408 · `cmd_start` 재기동 6759~6792(`write_settings` 6764 포함).
+- **조심**: 계약 시험은 harness 격리 위에 HOME·CLAUDE_CONFIG_DIR·CODEX_HOME·MARINA_CLAUDE_JSON·MARINA_CHANNELS_DIR 을 임시로 세운다(채팅 argv 가 `.claude.json` 에 신뢰 등록을 쓴다). 긴 규칙 글은 이름표로 바꿔 비교하므로 글 내용 변경은 이 시험이 안 잡는다(모양·순서만).
+- 시험 개수 상한은 사람 몫이라 형 승인이 필요한 올림이다 — 지휘 쪽에서 확인. `test-discord-boundary.sh` 는 이 조각과 무관하게 이미 실패 중(`marina_discord_bot.py:650 import marina_resources`, c0507cb 에서 들어옴).
+
+## E2a — 띄우기 분기를 engine_of 로 (refactor(engine))
+- **바뀜**: `REQUIRED` 에 `launch(rec, resume, first) -> (폴더, argv)` 추가(세 모듈). 클로드는 옮겨 온 대화의 폴더가 root 와 달라서 폴더까지 돌려줘야 해 필요했다. 클로드 본문은 `ms._claude_launch`(옛 `session_launch` 몸통, 이름만 바뀜), `session_launch` 는 `engine_of(s).launch` 한 줄. `_agent_argv`·`_agent_env` 삭제. `tmux_start` boot_check·`_cmd_new_gemini`·`_cmd_new_codex`·`cmd_start`(settings 다시 쓰기 `install`, tmux env `env`)가 어댑터를 부른다. 계약 시험에 launch·session_launch 동등 검사.
+- **그대로 둔 곳(인자가 달라 억지로 안 합침)**: 새 클로드 방 6203·옮기기 6353(record 가 아직 없거나 from_id 흐름), 채팅 4344·로비 4408(`chat_env`·`lobby_argv` 직접), `tmux_start` 의 `engine` 사전(argv[0] 로 메시지 문구를 가름 — 클로드 boot_check 는 여기선 안 불린다), `cmd_start` 의 `acct`(codex 계정 장부, `if mod`).
+- **grep(엔진 모듈 밖 `is_codex(|is_gemini(|agent_mod(`)**: session 30→26(전체 61→57; codex 모듈 3 은 제외). `agent_mod` 정의는 남김.
+- 시험: contract·py39 PASS, run-affected 109개 중 8 실패 = 이미 깨진 목록 안(새 실패 0, 이전 launchd 불안정은 재현 안 됨).
+
+## P — 1묶음 리뷰 Minor 1~4 (refactor(engine))
+- **판정 한 벌**: `ms.is_codex`·`is_gemini` 가 `marina_engine.engine_name` 에 맡긴다(지연 import). `agent_mod` 는 본문 그대로 `is_codex`/`is_gemini` 를 부른다(클로드 `None` 계약, E3 에서 삭제) — 시험 3개(account-failover·cache-keep·git-sync)가 `ms.is_codex` 를 갈아 끼워 agent_mod 까지 따라오길 기대해서, engine_of 로 직결하면 깨진다.
+- **동작 변화 확인**: 코드 어디에도 방 기록(rec)에 `"engine"` 키를 쓰는 곳이 없다(grep: `marina_mobile.py:2394` 는 다른 dict, 계약 시험의 엔진 키 케이스뿐). 그래서 kind 만 보던 옛 판정과 결과 동일. 앞으로 rec["engine"] 를 쓰기 시작하면 이 판정이 곧바로 따라간다.
+- **사전검사**: `_PREFLIGHT_MODULES` 에 `marina_gemini` 추가(`DISCORD_MODULES` 에는 이미 있었다).
+- **키워드 전용**: 세 엔진 모듈의 `argv(rec, *, first, resume, new_sid)`·`launch(rec, *, resume, first)`. 호출부(`session_launch`, 코덱스·제미나이 launch, 클로드 argv)는 키워드. `codex_argv`·`gemini_argv` 원 시그니처는 그대로.
+- **시험**: `test-engine-contract.sh` 클로드 argv 를 고정 스냅샷으로(개발·채팅·로비) + 기록(transcript) 있는 방 resume(`--resume SID`·기록 폴더 launch)·비resume 추가. 새 파일·시험 개수 증가 없음(상한 450 그대로).
+- 함정: 로비·개발 resume 이라도 기록 파일이 없으면 `--resume` 이 아니라 `--session-id` 로 새로 뜬다(현 동작, 스냅샷에 박음).

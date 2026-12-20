@@ -184,13 +184,13 @@ PROGRAM = "codex"
 PROC_NAMES = ("codex",)      # liveness 가 ps comm 으로 찾을 이름
 
 
-def argv(rec: dict[str, Any], first: str = "", resume: Any = False, new_sid: str = "") -> list[str]:
+def argv(rec: dict[str, Any], *, first: str = "", resume: Any = False, new_sid: str = "") -> list[str]:
     """new_sid 는 안 쓴다 — codex 는 sid 를 미리 못 정한다."""
     return codex_argv(rec, bool(resume), first)
 
 
-def launch(rec: dict[str, Any], resume: Any = False, first: str = "") -> "tuple[Path, list[str]]":
-    return Path(str(rec.get("root") or "")), argv(rec, first, resume)
+def launch(rec: dict[str, Any], *, resume: Any = False, first: str = "") -> "tuple[Path, list[str]]":
+    return Path(str(rec.get("root") or "")), argv(rec, first=first, resume=resume)
 
 
 def env(rec: dict[str, Any]) -> dict[str, str]:

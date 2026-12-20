@@ -10,15 +10,15 @@ PROGRAM = "claude"
 PROC_NAMES = ("claude",)        # liveness 가 ps comm 으로 찾을 이름
 
 
-def launch(rec: Dict[str, Any], resume: Any = False, first: str = "") -> Tuple[Path, List[str]]:
+def launch(rec: Dict[str, Any], *, resume: Any = False, first: str = "") -> Tuple[Path, List[str]]:
     """(띄울 폴더, 인자) — 옮겨 온 대화는 기록이 있는 폴더에서 띄워야 해서 폴더가 방 root 와 다를 수 있다."""
     import marina_session as ms
     return ms._claude_launch(rec, bool(resume), first)
 
 
-def argv(rec: Dict[str, Any], first: str = "", resume: Any = False, new_sid: str = "") -> List[str]:
+def argv(rec: Dict[str, Any], *, first: str = "", resume: Any = False, new_sid: str = "") -> List[str]:
     """new_sid 는 아직 안 쓴다 — 클로드는 rec["sessionId"] 로 새 대화·이어하기를 가른다."""
-    return launch(rec, resume, first)[1]
+    return launch(rec, resume=resume, first=first)[1]
 
 
 def env(rec: Dict[str, Any]) -> Dict[str, str]:
