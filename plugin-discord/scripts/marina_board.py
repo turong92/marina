@@ -113,8 +113,9 @@ def _usage() -> list[dict[str, Any]]:
     return _usage_cache["val"]
 
 
-def snapshot(full: bool = True) -> dict[str, Any]:
-    """full=False: 4초마다 도는 가벼운 판정(작업 중 여부만). ctx·사용량·서버는 그릴 때만."""
+def snapshot(full: bool = True, board_only: bool = False) -> dict[str, Any]:
+    """full=False: 4초마다 도는 가벼운 판정(작업 중 여부만). ctx·사용량·서버는 그릴 때만.
+    board_only: board.json 에 필요한 방 줄까지만(full 행, 사용량·원격 박스 ssh·디스크는 건너뜀) — 쉬는 동안 30초마다 쓰는 용."""
     import marina_discord_bot as mb
     rows = []
     import marina_discord_wake as mw
@@ -147,6 +148,8 @@ def snapshot(full: bool = True) -> dict[str, Any]:
     if not full:
         # 뒤에서 도는 일(셸·팀 에이전트)도 '바쁨'으로 쳐서 #상태를 30초마다 — 끝나면 바로 보이게(입력 중 표시는 busy·도는 에이전트만)
         return {"sessions": rows, "anyBusy": any(r["busy"] or r["bg"] for r in rows)}
+    if board_only:
+        return {"sessions": rows, "anyBusy": any(r["busy"] for r in rows)}
     try:
         free = shutil.disk_usage(str(Path.home())).free
     except OSError:

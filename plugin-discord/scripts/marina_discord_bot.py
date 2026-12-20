@@ -673,17 +673,21 @@ class Loop:
                 marina_discord_input.stuck_input_tick(now)
             except Exception as exc:
                 _log(f"stuck_input failed: {type(exc).__name__}: {exc}")
-        if now - self.last_board >= BOARD_EVERY:
+        render = should_render(now, self.last_render, dirty_mtime(), light["anyBusy"])
+        snap = None
+        if render:
+            snap = marina_board.snapshot()                      # 한 번만 구해 board.json 과 #상태(클로드·코덱스)가 같이 쓴다
+        if render or now - self.last_board >= BOARD_EVERY:
             self.last_board = now
             try:
-                marina_board.write_board(marina_board.snapshot())
+                marina_board.write_board(snap or marina_board.snapshot(board_only=True))
             except Exception as exc:
                 _log(f"board failed: {type(exc).__name__}: {exc}")
-        if should_render(now, self.last_render, dirty_mtime(), light["anyBusy"]):
+        if render:
             self.last_render = now
-            marina_discord_meters.dashboard_tick(self.dash)
+            marina_discord_meters.dashboard_tick(self.dash, snap)
             try:
-                marina_discord_meters.dashboard_tick(self.codex_dash, codex=True)      # 코덱스 판 — 실패해도 클로드 판은 이미 그렸다
+                marina_discord_meters.dashboard_tick(self.codex_dash, snap, codex=True)      # 코덱스 판 — 실패해도 클로드 판은 이미 그렸다
             except Exception as exc:
                 _log(f"codex dashboard failed: {type(exc).__name__}: {exc}")
         if now - self.last_weekly >= WEEKLY_EVERY:

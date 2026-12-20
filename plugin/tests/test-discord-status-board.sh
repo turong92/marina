@@ -15,6 +15,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
 import marina_discord_panel
+import marina_discord_meters
 import marina_board
 import marina_discord_wake as mw
 fd = Path(sys.argv[1])
@@ -154,7 +155,8 @@ check(not (ms.marina_home() / "board.json.tmp").exists(), "임시 파일은 rena
 # (리뷰 I1) 렌더가 안 돌아도(모든 방이 쉼) Loop 가 30초마다 board.json 을 새로 쓴다 — 안 쓰면 화면이 2분 뒤 전부 낡았다고 본다
 bpath = ms.marina_home() / "board.json"
 bpath.unlink()
-marina_board.snapshot = lambda full=True: {"anyBusy": False, "sessions": []}
+snaps = []
+marina_board.snapshot = lambda full=True, board_only=False: (full and snaps.append((full, board_only))) or {"anyBusy": False, "sessions": []}
 marina_discord_panel.panel_tick = lambda last, now: last; marina_discord_panel.forum_archive_tick = lambda last, now: last
 mb.should_render = lambda *a, **k: False; ms.reconcile_gone = lambda now: []
 lp = mb.Loop(); lp.last_words = time.time() + 10 ** 6      # 30초 묶음(계정·failover 등)은 이 시험과 무관
@@ -164,6 +166,16 @@ bpath.unlink(); lp.view(5010.0)
 check(not bpath.exists(), "30초 안에는 다시 쓰지 않는다")
 lp.view(5031.0)
 check(bpath.exists(), "30초 뒤에는 다시 쓴다")
+# (리뷰 I1) 렌더하는 판은 snapshot 을 한 번만 구해 board.json 과 #상태가 같이 쓴다 — 쉬는 판의 board 용은 사용량·원격 박스 ssh 를 안 도는 board_only
+rendered = []
+marina_discord_meters.dashboard_tick = lambda st, snap=None, codex=False: rendered.append(snap)
+mb.should_render = lambda *a, **k: True
+snaps.clear(); bpath.unlink(); lp.view(5100.0)
+check(len(snaps) == 1 and snaps[0] == (True, False) and len(rendered) == 2 and rendered[0] is rendered[1] and rendered[0] is not None and bpath.exists(),
+      f"렌더 판은 full snapshot 한 번을 board·#상태(클로드·코덱스)가 같이 쓴다: {snaps} {len(rendered)}")
+mb.should_render = lambda *a, **k: False
+snaps.clear(); lp.view(5131.0)
+check(snaps == [(True, True)], f"쉬는 판의 board 용 수집은 board_only: {snaps}")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

@@ -315,7 +315,7 @@ except Exception:
     pass
 check("gone" in calls, f"그리기가 터져도 reconcile 은 먼저 돈다: {calls}")
 calls.clear(); marina_discord_meters.dashboard_tick = _dt
-marina_discord_meters.dashboard_tick = lambda st: calls.append("dash")
+marina_discord_meters.dashboard_tick = lambda st, snap=None, codex=False: codex or calls.append("dash")
 lp = mb.Loop(); t0 = time.time() + 5
 check(lp.step(t0) is True and calls == [["bun", "bot.ts"], "gone", "dash", "week"], f"첫 바퀴(+사라진 워크트리 정리): {calls}")
 calls.clear(); lp.step(t0 + 4)
