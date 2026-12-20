@@ -279,17 +279,10 @@ def _room_busy(rec: dict[str, Any]) -> tuple[bool, bool]:
 
 
 def _ctx_percent(rec: dict[str, Any]) -> float | None:
-    if ms.is_gemini(rec):
-        import marina_gemini
-        ro = marina_gemini.transcript_of(rec)
-        return marina_gemini.context_percent(ro) if ro else None
-    if ms.is_codex(rec):
-        import marina_codex
-        ro = marina_codex.rollout_of(rec)
-        if not ro:
-            return None
-        import marina_discord_usage
-        return marina_discord_usage.context_percent(ro, "codex")
+    return marina_engine.engine_of(rec).ctx_percent(rec)
+
+
+def _claude_ctx_percent(rec: dict[str, Any]) -> float | None:
     path = _session_transcript(rec)      # sessionId 없는 새 방은 방 폴더의 가장 최근 기록으로
     if path and not rec.get("sessionId"):
         # 같은 폴더에서 사람이 연 다른 세션일 수 있다 — 이 세션이 뜨기 전에 끝난 기록은 이 방 것이 아니다
@@ -1459,12 +1452,11 @@ def typing_tick(snap: dict[str, Any], ty: dict[str, float], now: float, agents: 
 # ── 🛑 정지 ─────────────────────────────────────────────────────────────────
 
 def _session_transcript(rec: dict[str, Any]) -> Path | None:
-    mod = ms.agent_mod(rec)
-    if mod:                                    # 코덱스 방의 기록 = rollout, 제미나이 방 = transcript_full.jsonl
-        try:
-            return mod.rollout_of(rec)
-        except OSError:                        # rollout 이 옮겨지거나 지워졌으면 기록 없음으로(#상태 전체를 깨뜨리지 않게)
-            return None
+    """코덱스 방의 기록 = rollout, 제미나이 방 = transcript_full.jsonl, 클로드는 `_claude_transcript`."""
+    return marina_engine.engine_of(rec).transcript_of(rec)
+
+
+def _claude_transcript(rec: dict[str, Any]) -> Path | None:
     sid = str(rec.get("sessionId") or "")
     if sid:
         return ms.find_transcript(sid)

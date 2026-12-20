@@ -145,7 +145,7 @@ import marina_engine as me
 
 check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
                       "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
-                      "PUT_IN_LOCK", "put_text", "deliver_missed"), f"REQUIRED: {me.REQUIRED}")
+                      "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid"), f"REQUIRED: {me.REQUIRED}")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)
@@ -153,7 +153,7 @@ for ename, modname in me.ENGINES.items():
         check(hasattr(m, req), f"{modname} 에 {req} 없음")
     check(getattr(m, "NAME", None) == ename, f"{modname}.NAME {getattr(m, 'NAME', None)!r} != {ename!r}")
     check(isinstance(getattr(m, "PROC_NAMES", None), tuple) and m.PROC_NAMES, f"{modname}.PROC_NAMES 가 비어 있음")
-    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after", "put_text", "deliver_missed"):
+    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid"):
         check(callable(getattr(m, fn, None)), f"{modname}.{fn} 호출 불가")
 
 # engine_name: rec.engine → kind(codex·gemini) → "claude". engine_of 는 None 을 돌려주지 않는다
@@ -207,6 +207,12 @@ check(ec.input_holds_text("", "hi") is not True and mc.input_holds_text("", "hi"
 check((ec.PUT_IN_LOCK, mc.PUT_IN_LOCK, mg.PUT_IN_LOCK) == (False, True, True), "PUT_IN_LOCK")
 check(ec.deliver_missed(dev_rec, {}, "1", "") == "alive", "클로드 deliver_missed alive")
 check(mg.deliver_missed.__module__ == "marina_gemini" and callable(mc.deliver_missed), "deliver_missed 제미나이는 코덱스 본문에 위임")
+
+# 기록 묶음 — 엔진별 기록 위치·컨텍스트 %·못 답한 글이 옮기기 전 호출부와 같다(기록 없음 → None)
+import marina_discord_bot as mb
+check(mb._session_transcript(crec) == mc.rollout_of(crec) and mc.transcript_of(crec) == mc.rollout_of(crec), "코덱스 transcript_of")
+check(mb._session_transcript(grec) == mg.transcript_of(grec) and mg.ctx_percent(grec) is None and mc.ctx_percent(crec) is None, "제미나이 transcript·% 기록 없음")
+check(mb._ctx_percent(crec) is None and mb._ctx_percent(grec) is None, "_ctx_percent 어댑터 경유")
 
 # env — 갈아타기 전 호출부(codex_env·gemini_env·session_env·chat_env)와 같은 값
 sdir_dev.mkdir()

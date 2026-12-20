@@ -974,3 +974,19 @@ def shells(tmux: str) -> int:
 def born_after(tmux: str) -> float:
     import marina_discord_bot as mb          # 시험이 mb._session_born 을 갈아 끼우므로 부를 때 찾는다
     return mb._session_born(tmux)
+
+
+# ── 기록 묶음(marina_engine.REQUIRED) — transcript_of(rec)·ctx_percent(rec)·unanswered_mid(rec, 기록) ──
+def transcript_of(rec: dict[str, Any]) -> "Path | None":
+    try:
+        return rollout_of(rec)
+    except OSError:                # rollout 이 옮겨지거나 지워졌으면 기록 없음으로(#상태 전체를 깨뜨리지 않게)
+        return None
+
+
+def ctx_percent(rec: dict[str, Any]) -> "float | None":
+    ro = rollout_of(rec)
+    if not ro:
+        return None
+    import marina_discord_usage
+    return marina_discord_usage.context_percent(ro, "codex")

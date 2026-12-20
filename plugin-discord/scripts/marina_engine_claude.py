@@ -99,3 +99,19 @@ def put_text(rec: Dict[str, Any], name: str, text: str) -> str:
 
 def deliver_missed(rec: Dict[str, Any], cfg: Dict[str, Any], message: str = "", thread: str = "") -> str:
     return "alive"              # 그 세션의 채널 플러그인이 직접 받는다
+
+
+def transcript_of(rec: Dict[str, Any]) -> Any:
+    """기록 위치 — sessionId 로, 없으면 방 폴더의 가장 최근 기록으로(본문은 아직 bot 에 있다, 시험이 mb._session_transcript 를 갈아 끼운다)."""
+    import marina_discord_bot as mb
+    return mb._claude_transcript(rec)
+
+
+def ctx_percent(rec: Dict[str, Any]) -> Any:
+    import marina_discord_bot as mb
+    return mb._claude_ctx_percent(rec)
+
+
+def unanswered_mid(rec: Dict[str, Any], transcript: Path) -> str:
+    import marina_session as ms
+    return ms.unanswered_mid(transcript, ms.room_chans(rec))

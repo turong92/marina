@@ -14,7 +14,7 @@ ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": 
 # CAPTURE_ARGS = 화면 캡처에 덧붙일 tmux 옵션(색 코드 -e). 설계의 state(rec)->dict 한 장은 E4(board)에서.
 REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
             "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
-            "PUT_IN_LOCK", "put_text", "deliver_missed")
+            "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid")
 
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:

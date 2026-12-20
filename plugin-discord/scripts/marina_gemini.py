@@ -515,3 +515,9 @@ def shells(tmux: str) -> int:
 def born_after(tmux: str) -> float:
     import marina_discord_bot as mb          # 시험이 mb._session_born 을 갈아 끼우므로 부를 때 찾는다
     return mb._session_born(tmux)
+
+
+# ── 기록 묶음(marina_engine.REQUIRED) — transcript_of·unanswered_mid 는 위에 이미 있다 ──
+def ctx_percent(rec: "Dict[str, Any]") -> "Optional[float]":
+    ro = transcript_of(rec)
+    return context_percent(ro) if ro else None

@@ -2193,12 +2193,8 @@ def nudge_unanswered(rec: dict[str, Any], transcript: "Path | None") -> bool:
     mod = agent_mod(rec)
     if (rec.get("kind") not in CHAT_KINDS and not mod) or not rec.get("tmux") or not transcript:
         return False
-    if mod:
-        if not hasattr(mod, "unanswered_mid"):      # 제미나이는 아직 답했는지 가릴 길이 없다(T3b) — 건드리지 않는다
-            return False
-        mid = mod.unanswered_mid(rec, transcript)      # 코덱스는 reply 도구 호출 대신 replied.json 으로 답했는지 본다
-    else:
-        mid = unanswered_mid(transcript, room_chans(rec))
+    import marina_engine
+    mid = marina_engine.engine_of(rec).unanswered_mid(rec, transcript)      # 코덱스·제미나이는 reply 도구 호출 대신 replied.json 으로 답했는지 본다
     if not mid:
         return False
     try:
