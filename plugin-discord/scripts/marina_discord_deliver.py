@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -145,3 +148,34 @@ def tui_put_text(mod: Any, rec: dict[str, Any], name: str, text: str) -> str:
     if not type_and_confirm(mod, rec, tmux, text, mark):
         raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
     return "queued" if busy or mod.queued_count(mod.screen_of(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열
+
+
+def adopt_loop(state_dir: str, started: float) -> None:
+    """띄운 뒤 sid 를 아직 모르는 방의 기록을 찾는다(훅이 놓쳤을 때의 보조). 후보가 정확히 하나일 때만 기록한다.
+    엔진은 입출력만 낸다 — discover_sid(폴더, 시각, 남이 쓰는 sid)·adopt_timing()->(기다릴 초, 확인 간격 초). 다른 프로세스가 이 이름으로 부른다(adopt_after_start)."""
+    import marina_engine
+    rec = next((r for r in ms.load_sessions() if r.get("stateDir") == state_dir), None)
+    if rec is None or rec.get("sessionId"):
+        return
+    mod = marina_engine.engine_of(rec)
+    wait, poll = mod.adopt_timing()
+    end = time.time() + wait
+    while True:
+        rec = next((r for r in ms.load_sessions() if r.get("stateDir") == state_dir), None)
+        if rec is None or rec.get("sessionId"):
+            return
+        sid = mod.discover_sid(rec.get("root") or "", started, taken_sids(rec))
+        if sid:
+            ms._record_session_id(rec, sid)
+            return
+        if time.time() >= end:
+            return
+        time.sleep(poll)
+
+
+def adopt_after_start(rec: dict[str, Any], started: float) -> None:
+    """adopt_loop 를 떼어 낸 프로세스로(start 를 붙들지 않게)."""
+    code = "import sys; import marina_discord_deliver as m; m.adopt_loop(sys.argv[1], float(sys.argv[2]))"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    subprocess.Popen([sys.executable, "-c", code, str(rec.get("stateDir") or ""), str(started)], env=env,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

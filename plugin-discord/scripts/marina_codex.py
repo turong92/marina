@@ -639,32 +639,6 @@ def unanswered_mid(rec: dict[str, Any], rollout: Path) -> str:
     return dd.unanswered_from(rec, inbound_ids(rollout, ms.room_chans(rec)))
 
 
-def adopt_loop(state_dir: str, started: float) -> None:
-    """띄운 뒤 sid 를 아직 모르는 방의 rollout 을 찾는다(훅이 놓쳤을 때의 보조). 후보가 정확히 하나일 때만 기록한다."""
-    wait = float(os.environ.get("MARINA_CODEX_ADOPT_WAIT") or 30.0)
-    poll = float(os.environ.get("MARINA_CODEX_ADOPT_POLL") or 2.0)
-    end = time.time() + wait
-    while True:
-        rec = next((r for r in ms.load_sessions() if r.get("stateDir") == state_dir), None)
-        if rec is None or rec.get("sessionId"):
-            return
-        sid = discover_sid(rec.get("root") or "", started, dd.taken_sids(rec))
-        if sid:
-            ms._record_session_id(rec, sid)
-            return
-        if time.time() >= end:
-            return
-        time.sleep(poll)
-
-
-def adopt_after_start(rec: dict[str, Any], started: float) -> None:
-    """adopt_loop 를 떼어 낸 프로세스로(start 를 붙들지 않게)."""
-    code = "import sys; import marina_codex as m; m.adopt_loop(sys.argv[1], float(sys.argv[2]))"
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
-    subprocess.Popen([sys.executable, "-c", code, str(rec.get("stateDir") or ""), str(started)], env=env,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-
-
 # ── 상태 묶음(marina_engine.REQUIRED) — 호출부가 쓰던 꼴 그대로 ──
 CAPTURE_ARGS = ("-e",)
 
@@ -772,10 +746,15 @@ def tmux_account(rec: dict[str, Any]) -> str:
     return str(rec.get("codexAccount") or DEFAULT_ACCOUNT)
 
 
+def adopt_timing() -> "tuple[float, float]":
+    """sid 사후 확보 루프(marina_discord_deliver.adopt_loop)의 (기다릴 초, 확인 간격 초)."""
+    return float(os.environ.get("MARINA_CODEX_ADOPT_WAIT") or 30.0), float(os.environ.get("MARINA_CODEX_ADOPT_POLL") or 2.0)
+
+
 def after_start(rec: dict[str, Any], t_launch: float) -> None:
     """훅(SessionStart)이 놓쳤을 때를 위해 띄운 뒤 rollout 에서 sid 를 찾는다."""
     if not rec.get("sessionId"):
-        adopt_after_start(rec, t_launch)
+        dd.adopt_after_start(rec, t_launch)
 
 
 def adopt_live_session(rec: dict[str, Any]) -> None:

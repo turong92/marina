@@ -21,6 +21,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_codex as mc
 import marina_discord_tools as dt
+import marina_discord_deliver as dd
 import marina_gemini as mg
 
 T = Path(os.environ["T"])
@@ -359,10 +360,10 @@ check((ec.tmux_account(dev_rec), mc.tmux_account(crec), mc.tmux_account(dict(cre
       == ("", mc.DEFAULT_ACCOUNT, "c", "gemini"), "tmux_account")
 # 띄운 뒤 sid 줍기 — 코덱스만, sid 가 아직 없을 때만
 _seen = []
-_aas = mc.adopt_after_start
-mc.adopt_after_start = lambda rec, t: _seen.append((rec.get("task"), t))
+_aas = dd.adopt_after_start
+dd.adopt_after_start = lambda rec, t: _seen.append((rec.get("task"), t))
 mc.after_start(dict(crec, sessionId=""), 5.0); mc.after_start(crec, 6.0); ec.after_start(dev_rec, 7.0); mg.after_start(grec, 8.0)
-mc.adopt_after_start = _aas
+dd.adopt_after_start = _aas
 check(_seen == [("feat/x", 5.0)], f"after_start: {_seen}")
 _adopted = []
 _ala = ec.adopt_live_session_id
