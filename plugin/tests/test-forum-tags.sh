@@ -24,6 +24,7 @@ import marina_discord_ask as ask
 import marina_discord_bot as mb
 import marina_discord_wake as mw
 import marina_codex as mc
+import marina_discord_tools as dt
 fd = Path(sys.argv[1])
 fails = []
 def check(cond, msg):
@@ -119,7 +120,7 @@ ms._progress(rc, {"message_id": "9201", "text": "코덱스 시작"})
 ctid = json.loads((csd / "threads.json").read_text())["9201"]
 CT = cfg()["codex"]["forumTags"]
 dc = ms.Discord(ms.read_token(ms.load_config()))
-mc._reply(rc, dc, "x", {"chat_id": rc["channelId"], "text": "코덱스 답", "reply_to": "9201"})
+dt._reply(rc, dc, "x", {"chat_id": rc["channelId"], "text": "코덱스 답", "reply_to": "9201"})
 check(patches(ctid)[-1:] == [{"applied_tags": [CT["완료"]], "archived": True}], f"코덱스 완료: {patches(ctid)}")
 check([x["b"]["content"] for x in log() if x["m"] == "POST" and x["p"] == f"/channels/{ctid}/messages"][-1] == "✅ 코덱스 답", "코덱스 답 복사")
 check(len([b for b in patches(ctid) if b.get("archived") is True]) == 1, "닫기는 한 번만(close_instruction 이 또 안 접는다)")

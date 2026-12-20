@@ -20,6 +20,7 @@ import os, sys
 from pathlib import Path
 import marina_session as ms
 import marina_codex as mc
+import marina_discord_tools as dt
 import marina_gemini as mg
 
 T = Path(os.environ["T"])
@@ -270,11 +271,11 @@ mb.claude_usage = lambda: _w
 check(ec.usage_windows("b") == [{"label": "b-b"}] and ec.usage_windows(ms.ACCOUNT_DEFAULT) == _w and ec.usage_windows("") == _w, "클로드 usage_windows 계정별")
 ms.account_token_file, _du.token_windows, mb.claude_usage = _tf, _tw, _cu
 # DISCORD_TOOLS — 코덱스·제미나이는 같은 한 벌, 클로드는 공식 플러그인이라 없음. 제미나이 discord_tool 은 코덱스에 위임
-check(ec.DISCORD_TOOLS == [] and mc.DISCORD_TOOLS and mg.DISCORD_TOOLS is mc.DISCORD_TOOLS, "DISCORD_TOOLS")
-_dt = mc.discord_tool
-mc.discord_tool = lambda rec, name, args: f"mc:{name}"
-check(mg.discord_tool(grec, "reply", {}) == "mc:reply", "제미나이 discord_tool 은 코덱스 위임")
-mc.discord_tool = _dt
+check(ec.DISCORD_TOOLS == [] and mc.DISCORD_TOOLS and mc.DISCORD_TOOLS is dt.DISCORD_TOOLS and mg.DISCORD_TOOLS is dt.DISCORD_TOOLS, "DISCORD_TOOLS")
+_dtool = dt.discord_tool
+dt.discord_tool = lambda rec, name, args: f"dt:{name}"
+check(mg.discord_tool(grec, "reply", {}) == "dt:reply" and mc.discord_tool(grec, "reply", {}) == "dt:reply", "코덱스·제미나이 discord_tool 은 공통 도구 모듈로 위임")
+dt.discord_tool = _dtool
 try:
     ec.discord_tool(dev_rec, "reply", {})
     check(False, "클로드 discord_tool 은 거절")
@@ -358,10 +359,10 @@ mc.after_start(dict(crec, sessionId=""), 5.0); mc.after_start(crec, 6.0); ec.aft
 mc.adopt_after_start = _aas
 check(_seen == [("feat/x", 5.0)], f"after_start: {_seen}")
 _adopted = []
-_ala = ms.adopt_live_session_id
-ms.adopt_live_session_id = lambda rec: _adopted.append(rec.get("task"))
+_ala = ec.adopt_live_session_id
+ec.adopt_live_session_id = lambda rec: _adopted.append(rec.get("task"))
 ec.adopt_live_session(dev_rec); mc.adopt_live_session(crec); mg.adopt_live_session(grec)
-ms.adopt_live_session_id = _ala
+ec.adopt_live_session_id = _ala
 check(_adopted == ["feat/x"], f"adopt_live_session 은 클로드만: {_adopted}")
 # 못 답한 지시 — 코덱스는 클로드용 판정(ms.unanswered)을 그대로 쓴다(코덱스 전용 판정 필요 여부는 미정), 제미나이는 unanswered_mid
 _ms_un, _mg_un = ms.unanswered, mg.unanswered_mid
@@ -371,13 +372,13 @@ check([ec.has_unanswered(dev_rec, Path(x)) for x in ("yes", "no")] == [True, Fal
 check([mc.has_unanswered(crec, Path(x)) for x in ("yes", "no")] == [True, False] and not mc.has_unanswered(crec, None), "코덱스 has_unanswered 는 클로드 판정")
 check([mg.has_unanswered(grec, Path(x)) for x in ("yes", "no")] == [True, False] and not mg.has_unanswered(grec, None), "제미나이 has_unanswered 는 unanswered_mid")
 # 다시 띄운 뒤 이어받을 글 — 클로드는 sid 기록, 코덱스·제미나이는 rollout
-_ft, _ro, _mcu = ms.find_transcript, mc.rollout_of, mc.unanswered_mid
-ms.find_transcript = lambda sid: Path("yes") if sid == "abc" else None
+_ft, _ro, _mcu = ec.find_transcript, mc.rollout_of, mc.unanswered_mid
+ec.find_transcript = lambda sid: Path("yes") if sid == "abc" else None
 mc.rollout_of = lambda rec: Path("yes"); mc.unanswered_mid = lambda rec, tr: "9"
 check(ec.unanswered_on_resume(dict(dev_rec, sessionId="abc")) is True and ec.unanswered_on_resume(dict(dev_rec, sessionId="")) is False
       and ec.unanswered_on_resume(dict(dev_rec, sessionId="zzz")) is False, "클로드 unanswered_on_resume")
 check(mc.unanswered_on_resume(crec) is True, "코덱스 unanswered_on_resume")
-ms.find_transcript, mc.rollout_of, mc.unanswered_mid, ms.unanswered, mg.unanswered_mid = _ft, _ro, _mcu, _ms_un, _mg_un
+ec.find_transcript, mc.rollout_of, mc.unanswered_mid, ms.unanswered, mg.unanswered_mid = _ft, _ro, _mcu, _ms_un, _mg_un
 # 옛 헤드리스 기록 승격 — 제미나이만 하고, tmux·상태 폴더가 이미 있으면 아무것도 안 한다
 _before = dict(grec, tmux="t", stateDir=str(sd))
 check(mg.promote_headless(_before) is None and ec.promote_headless(dev_rec) is None and mc.promote_headless(crec) is None, "promote_headless")

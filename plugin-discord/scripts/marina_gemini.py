@@ -541,8 +541,8 @@ def orphan_waits(transcript: Path, now: float) -> "list[Dict[str, Any]]":
 
 # ── 계정·사용량·도구 묶음(marina_engine.REQUIRED) ──
 HAS_ACCOUNTS = False        # 방의 account-running("gemini")은 클로드 계정이 아니다
-import marina_codex as _mc          # 제미나이 방도 코덱스와 같은 mcp-chat 도구(답·반응·고치기·이력·첨부) — 한 벌을 같이 쓴다
-DISCORD_TOOLS = _mc.DISCORD_TOOLS
+import marina_discord_tools as _dt          # 제미나이 방도 코덱스와 같은 mcp-chat 도구(답·반응·고치기·이력·첨부) — 공통 한 벌
+DISCORD_TOOLS = _dt.DISCORD_TOOLS
 
 
 def account_label(rec: "Dict[str, Any]", account: str) -> "Tuple[str, bool]":
@@ -554,7 +554,7 @@ def usage_windows(account: str = "") -> "List[Dict[str, Any]]":
 
 
 def discord_tool(rec: "Dict[str, Any]", name: str, args: "Dict[str, Any]") -> str:
-    return _mc.discord_tool(rec, name, args)
+    return _dt.discord_tool(rec, name, args)
 
 
 def owns_hook(payload: "Dict[str, Any]") -> bool:
