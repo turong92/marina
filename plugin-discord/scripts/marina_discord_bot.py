@@ -43,15 +43,6 @@ BOT_DIR = Path(__file__).resolve().parent / "marina-discord-bot"
 mark_dirty = ms.dashboard_signal
 
 
-def __getattr__(name: str) -> Any:
-    """marina_engine_claude(다른 줄이 맡는 파일)가 아직 `mb.X` 로 부르는 옮긴 이름을 새 모듈로 넘긴다. 그쪽이 `marina_discord_input·slash.X` 로 고치면 이 함수를 지운다."""
-    if name in ("_input_empty", "input_holds"):
-        return getattr(marina_discord_input, name)
-    if name == "run_slash":
-        return marina_discord_slash.run_slash
-    raise AttributeError(name)
-
-
 def dirty_mtime() -> float:
     try:
         return ms.dashboard_signal_path().stat().st_mtime

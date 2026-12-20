@@ -51,8 +51,8 @@ def busy(rec: Dict[str, Any]) -> Tuple[bool, bool]:
 
 
 def input_empty(tmux: str) -> bool:
-    import marina_discord_bot as mb
-    return mb._input_empty(tmux)
+    import marina_discord_input as mdi
+    return mdi._input_empty(tmux)
 
 
 def selecting(tmux: str) -> bool:
@@ -61,8 +61,8 @@ def selecting(tmux: str) -> bool:
 
 
 def input_holds_text(screen: str, text: str = "") -> Any:
-    import marina_discord_bot as mb
-    return mb.input_holds(screen, text)
+    import marina_discord_input as mdi
+    return mdi.input_holds(screen, text)
 
 
 def shells(tmux: str) -> int:
@@ -83,13 +83,14 @@ PUT_IN_LOCK = False         # 쉬는 순간을 기다려야 해서 방 잠금은
 
 def put_text(rec: Dict[str, Any], name: str, text: str) -> str:
     """떠 있는 클로드 방에 글 한 줄 — 쉬는 순간 입력창에 친다. 바로 쳤으면 delivered|typed, 계속 바쁘면 떼어 둔 프로세스가 쳐서 queued.
-    wake 의 상수·함수는 부를 때 찾는다(시험이 mw.X·mb.X 를 갈아 끼운다)."""
+    wake 의 상수·함수는 부를 때 찾는다(시험이 mw.X·mds.X 를 갈아 끼운다)."""
     import time
     import marina_discord_bot as mb
+    import marina_discord_slash as mds
     import marina_discord_wake as mw
     import marina_session as ms
     tmux = str(rec.get("tmux") or "")
-    if mb.run_slash(tmux, text, str(rec["channelId"]), "", settle=0.5, timeout=mw.ROOM_SEND_WAIT_S, return_after_type=True):
+    if mds.run_slash(tmux, text, str(rec["channelId"]), "", settle=0.5, timeout=mw.ROOM_SEND_WAIT_S, return_after_type=True):
         for i in range(mw.SAY_CHECK_TRIES):
             if not mw._left_in_input(tmux, text):
                 return "delivered"
