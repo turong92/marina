@@ -398,12 +398,13 @@ mect.adopt_live_session_id = lambda rec: _adopted.append(rec.get("task"))
 ec.adopt_live_session(dev_rec); mc.adopt_live_session(crec); mg.adopt_live_session(grec)
 mect.adopt_live_session_id = _ala
 check(_adopted == ["feat/x"], f"adopt_live_session 은 클로드만: {_adopted}")
-# 못 답한 지시 — 코덱스는 클로드용 판정(mect.unanswered)을 그대로 쓴다(코덱스 전용 판정 필요 여부는 미정), 제미나이는 unanswered_mid
-_ms_un, _mg_un = mect.unanswered, mg.unanswered_mid
+# 못 답한 지시 — 클로드는 mect.unanswered, 코덱스·제미나이는 자기 unanswered_mid(replied.json 기준)
+_ms_un, _mg_un, _mc_un = mect.unanswered, mg.unanswered_mid, mc.unanswered_mid
 mect.unanswered = lambda tr: str(tr) == "yes"
+mc.unanswered_mid = lambda rec, tr: "5" if str(tr) == "codex-yes" else ""
 mg.unanswered_mid = lambda rec, tr: "7" if str(tr) == "yes" else ""
 check([ec.has_unanswered(dev_rec, Path(x)) for x in ("yes", "no")] == [True, False] and not ec.has_unanswered(dev_rec, None), "클로드 has_unanswered")
-check([mc.has_unanswered(crec, Path(x)) for x in ("yes", "no")] == [True, False] and not mc.has_unanswered(crec, None), "코덱스 has_unanswered 는 클로드 판정")
+check([mc.has_unanswered(crec, Path(x)) for x in ("codex-yes", "yes")] == [True, False] and not mc.has_unanswered(crec, None), "코덱스 has_unanswered 는 코덱스 unanswered_mid")
 check([mg.has_unanswered(grec, Path(x)) for x in ("yes", "no")] == [True, False] and not mg.has_unanswered(grec, None), "제미나이 has_unanswered 는 unanswered_mid")
 # 다시 띄운 뒤 이어받을 글 — 클로드는 sid 기록, 코덱스·제미나이는 rollout
 _ft, _ro, _mcu = mect.find_transcript, mc.rollout_of, mc.unanswered_mid
@@ -412,7 +413,7 @@ mc.rollout_of = lambda rec: Path("yes"); mc.unanswered_mid = lambda rec, tr: "9"
 check(ec.unanswered_on_resume(dict(dev_rec, sessionId="abc")) is True and ec.unanswered_on_resume(dict(dev_rec, sessionId="")) is False
       and ec.unanswered_on_resume(dict(dev_rec, sessionId="zzz")) is False, "클로드 unanswered_on_resume")
 check(mc.unanswered_on_resume(crec) is True, "코덱스 unanswered_on_resume")
-mect.find_transcript, mc.rollout_of, mc.unanswered_mid, mect.unanswered, mg.unanswered_mid = _ft, _ro, _mcu, _ms_un, _mg_un
+mect.find_transcript, mc.rollout_of, mc.unanswered_mid, mect.unanswered, mg.unanswered_mid = _ft, _ro, _mc_un, _ms_un, _mg_un
 # 옛 헤드리스 기록 승격 — 제미나이만 하고, tmux·상태 폴더가 이미 있으면 아무것도 안 한다
 _before = dict(grec, tmux="t", stateDir=str(sd))
 check(mg.promote_headless(_before) is None and ec.promote_headless(dev_rec) is None and mc.promote_headless(crec) is None, "promote_headless")

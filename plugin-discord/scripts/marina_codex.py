@@ -739,9 +739,8 @@ def adopt_live_session(rec: dict[str, Any]) -> None:
 
 
 def has_unanswered(rec: dict[str, Any], transcript: "Path | None") -> bool:
-    """끊긴 답 판정 — 지금까지 클로드용 판정을 그대로 쓴다. 코덱스 전용 판정 필요 여부는 미정(진행 문서 '정해야 할 것')."""
-    import marina_engine_claude
-    return marina_engine_claude.has_unanswered(rec, transcript)
+    """끊긴 답 판정(wake interrupted) — rollout 은 클로드 형식이 아니라 자기 unanswered_mid(replied.json 기준)로 본다."""
+    return bool(transcript and unanswered_mid(rec, transcript))
 
 
 def unanswered_on_resume(rec: dict[str, Any]) -> bool:

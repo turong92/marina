@@ -528,7 +528,7 @@ def interrupted(rec: dict[str, Any], now: float) -> bool:
     if not (turn > num("stopped-at") and now - turn < 3600):
         return False
     tr = mb._session_transcript(rec)
-    return marina_engine.engine_of(rec).has_unanswered(rec, tr)      # 제미나이 transcript 는 Claude 형식이 아니다(코덱스는 지금까지대로 클로드 판정)
+    return marina_engine.engine_of(rec).has_unanswered(rec, tr)      # 기록 형식이 엔진마다 달라 판정은 엔진 어댑터가 한다
 
 
 def wake_after_idle(channel: str) -> str:
