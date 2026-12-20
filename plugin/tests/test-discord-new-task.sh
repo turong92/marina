@@ -35,6 +35,7 @@ import json, os, re, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panel
 FD, T = Path(sys.argv[1]), Path(sys.argv[2])
 fails = []
 def check(cond, msg):
@@ -97,13 +98,13 @@ check(ms.task_title("가" * 50) == "가" * 40 + "…", f"40자 넘으면 …: {m
 answer("refund-bug\n")
 text = "결제 페이지 `환불` 버그 @everyone --dangerously-skip dev에서 시작"
 LCH = next(x for x in ms.load_sessions() if x.get("kind") == "dev-lobby")["channelId"]
-out = mb.new_from_text("proj", "U2", text, LCH)
+out = marina_discord_panel.new_from_text("proj", "U2", text, LCH)
 check("권한" in out and not any(s.get("task") == "refund-bug" for s in ms.load_sessions()), f"허용 안 된 사용자 거부: {out}")
-check("1~500" in mb.new_from_text("proj", "U1", "  ", LCH) and "1~500" in mb.new_from_text("proj", "U1", "가" * 501, LCH), "길이 검사")
-check("로비" in mb.new_from_text("nope", "U1", "x", LCH), "모르는 프로젝트")
+check("1~500" in marina_discord_panel.new_from_text("proj", "U1", "  ", LCH) and "1~500" in marina_discord_panel.new_from_text("proj", "U1", "가" * 501, LCH), "길이 검사")
+check("로비" in marina_discord_panel.new_from_text("nope", "U1", "x", LCH), "모르는 프로젝트")
 before = len(log())
-check("패널" in mb.new_from_text("proj", "U1", "x", "999"), "(M2) 로비 채널이 아니면 거부")
-out = mb.new_from_text("proj", "U1", text, LCH, "수민 \"<@1>\"")
+check("패널" in marina_discord_panel.new_from_text("proj", "U1", "x", "999"), "(M2) 로비 채널이 아니면 거부")
+out = marina_discord_panel.new_from_text("proj", "U1", text, LCH, "수민 \"<@1>\"")
 rec = next((s for s in ms.load_sessions() if s.get("task") == "refund-bug"), None)
 check(rec is not None and out == f"열었어: <#{rec['channelId']}>", f"열었어 + 채널 링크: {out}")
 new = log()[before:]
@@ -125,19 +126,19 @@ wtbase = subprocess.run(["git", "-C", str(wt / "refund-bug"), "merge-base", "--i
 check(wtbase.returncode == 0, "dev 에서 시작")
 check(subprocess.run(["git", "-C", str(wt / "refund-bug"), "merge-base", "--is-ancestor", os.environ["DEVSHA"], "HEAD"]).returncode == 0
       and (wt / "refund-bug" / "devfile").exists(), "(I5) dev 에만 있는 커밋·파일이 들어 있음")
-out2 = mb.new_from_text("proj", "U1", "또 환불", LCH)
+out2 = marina_discord_panel.new_from_text("proj", "U1", "또 환불", LCH)
 check(not (wt / "refund-bug-2" / "devfile").exists() and subprocess.run(["git", "-C", str(wt / "refund-bug-2"), "merge-base", "--is-ancestor", os.environ["DEVSHA"], "HEAD"]).returncode != 0,
       "(I5) base 없으면 main 기준 — dev 커밋 미포함")
 check(any(s.get("task") == "refund-bug-2" for s in ms.load_sessions()) and out2.startswith("열었어"), f"같은 slug → -2: {out2}")
 (T / "slug-fail").write_text("1")
 rec_ids = {s["task"] for s in ms.load_sessions()}
-check(mb.new_from_text("proj", "U1", "폴백이름", LCH).startswith("열었어") and any(re.fullmatch(r"task-\d{4}-\d{4}", s["task"]) for s in ms.load_sessions()), "폴백 이름으로도 열림")
+check(marina_discord_panel.new_from_text("proj", "U1", "폴백이름", LCH).startswith("열었어") and any(re.fullmatch(r"task-\d{4}-\d{4}", s["task"]) for s in ms.load_sessions()), "폴백 이름으로도 열림")
 
 # CLI(C1): 봇이 띄우는 python 의 env 그대로(짧은 PATH) — claude 가 ~/.local/bin 에만 있어도 찾아야 한다
 (T / "slug-fail").unlink(); answer("cli-one")
 fh = T / "fakehome"; (fh / ".local/bin").mkdir(parents=True)
 (fh / ".local/bin/claude").write_text((T / "bin2/claude").read_text()); (fh / ".local/bin/claude").chmod(0o755)
-benv = mb.bot_command(ms.load_config())["env"]
+benv = marina_discord_panel.bot_command(ms.load_config())["env"]
 benv = {k: v for k, v in benv.items() if k != "DISCORD_BOT_TOKEN"}; benv["HOME"] = str(fh)
 benv["PATH"] = benv["PATH"].replace("/opt/homebrew/bin", "")      # bun 위치가 claude 를 가리는 일 방지
 check(not any((Path(d) / "claude").exists() for d in benv["PATH"].split(":")), f"전제: 짧은 PATH 엔 claude 없음 {benv['PATH']}")
@@ -171,14 +172,14 @@ check("ENABLE_CLAUDEAI_MCP_SERVERS=false" in (last_call / "env").read_text(), "(
 # M1: 예상 못 한 예외도 짧은 문구
 ms_cmd_new = ms.cmd_new
 ms.cmd_new = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom secret"))
-r1 = mb.new_from_text("proj", "U1", "x", LCH); ms.cmd_new = ms_cmd_new
+r1 = marina_discord_panel.new_from_text("proj", "U1", "x", LCH); ms.cmd_new = ms_cmd_new
 check("boom" not in r1 and "못 열었어" in r1, f"(M1) 예외 문구: {r1!r}")
 
 # 패널 틱: 로비가 없는 프로젝트는 건드리지 않고, 한 번 확인 후 간격을 둔다
 n = len(log())
-check(mb.panel_tick(100.0, 100.0 + mb.PANEL_EVERY - 1) == 100.0 and len(log()) == n, "간격 안엔 확인 안 함")
+check(marina_discord_panel.panel_tick(100.0, 100.0 + marina_discord_panel.PANEL_EVERY - 1) == 100.0 and len(log()) == n, "간격 안엔 확인 안 함")
 (FD / "gone").write_text("m-sent\n"); n = len(log())
-check(mb.panel_tick(100.0, 100.0 + mb.PANEL_EVERY) == 100.0 + mb.PANEL_EVERY, "간격 지나면 확인하고 새 시각 반환")
+check(marina_discord_panel.panel_tick(100.0, 100.0 + marina_discord_panel.PANEL_EVERY) == 100.0 + marina_discord_panel.PANEL_EVERY, "간격 지나면 확인하고 새 시각 반환")
 check(len([x for x in log()[n:] if x["m"] == "POST" and "marina-new:proj" in json.dumps(x.get("b"), ensure_ascii=False)]) == 1, "틱이 지워진 패널을 다시 올림")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)

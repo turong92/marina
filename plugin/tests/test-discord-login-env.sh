@@ -242,8 +242,9 @@ PY
 rm -f "$MARINA_HOME/login-env.json" "$MARINA_HOME/login-env.fail"
 { cat "$TMPROOT/prelude.py"; cat <<'PY'
 import marina_discord_bot as mb
+import marina_discord_panel
 cfgd = ms.load_config()
-check(mb.bot_command(cfgd)["env"].get("MARINA_DISCORD_BOTPROC") == "1" if mb.bot_command(cfgd) else True, "봇 자식 환경에 표식")
+check(marina_discord_panel.bot_command(cfgd)["env"].get("MARINA_DISCORD_BOTPROC") == "1" if marina_discord_panel.bot_command(cfgd) else True, "봇 자식 환경에 표식")
 check(ms._daemon_env().get("MARINA_DISCORD_BOTPROC") == "1", "nohup 데몬 환경에 표식")
 os.environ["MARINA_DISCORD_BOTPROC"] = "1"
 os.environ["PATH"] = "/usr/bin:/bin"
@@ -257,7 +258,7 @@ seen = {}
 def fake_new(project, slug, base="", start=False, title="", first=None):
     seen.update(path=os.environ.get("PATH"), by=ms.launched_by(), java=os.environ.get("JAVA_HOME")); return {"channelId": "9"}
 ms.cmd_new = fake_new
-out = mb.new_from_text("proj", "U1", "무언가", "C1")
+out = marina_discord_panel.new_from_text("proj", "U1", "무언가", "C1")
 check(out.startswith("열었어") and seen.get("path", "").startswith("/fake/.sdkman") and seen.get("java") == "/fake/.sdkman/java" and seen.get("by") == "daemon", f"새 작업은 로그인 환경으로: {seen} {out}")
 check(os.environ["PATH"] == "/usr/bin:/bin" and "JAVA_HOME" not in os.environ, "끝나면 환경을 되돌린다")
 finish()

@@ -78,7 +78,7 @@ def _parse_login_expiry(out: str) -> float:
 
 def login_expiry() -> dict[str, float]:
     """계정별 로그인 만료 시각. a = claude auth status(10분 캐시), 토큰 계정 = 토큰 파일 만든 때 + 1년."""
-    import marina_discord_bot as mb
+    import marina_discord_panel
     now = time.time()
     if now - _login_cache["at"] > LOGIN_TTL:
         _login_cache["at"] = now
@@ -90,7 +90,7 @@ def login_expiry() -> dict[str, float]:
                 _login_cache["a"] = _parse_login_expiry(r.stdout)
             except (OSError, subprocess.SubprocessError):
                 pass
-        mb._spawn_bg(probe)
+        marina_discord_panel._spawn_bg(probe)
     out = {ms.ACCOUNT_DEFAULT: float(_login_cache["a"])}
     for n in ms.accounts()[1:]:
         f = ms.account_token_file(n)

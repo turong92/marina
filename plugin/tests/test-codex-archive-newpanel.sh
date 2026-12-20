@@ -17,6 +17,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panel
 fd, mh, cout = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 fails = []
 def check(cond, msg):
@@ -81,12 +82,12 @@ c = cfg(); del c["codex"]["projects"]; c["codex"]["newPanel"]["messageId"] = "m-
 nch = cfg()["codex"]["newChannelId"]
 ms.suggest_slug = lambda text: "cx-task"
 text = "결제 `환불` 버그 @everyone"
-check("권한" in mb.new_from_text("proj", "U2", text, nch), "allow 에 없는 사용자 거부")
-check(not mb.new_from_text("proj", "U1", text, "777").startswith("열었어"), "새-작업 패널이 아닌 채널 거부")
-check("패널" in mb.new_from_text("nope", "U1", text, nch), "패널에 없는 프로젝트 거부")
-check("1~500" in mb.new_from_text("proj", "U1", " ", nch), "길이 검사")
+check("권한" in marina_discord_panel.new_from_text("proj", "U2", text, nch), "allow 에 없는 사용자 거부")
+check(not marina_discord_panel.new_from_text("proj", "U1", text, "777").startswith("열었어"), "새-작업 패널이 아닌 채널 거부")
+check("패널" in marina_discord_panel.new_from_text("nope", "U1", text, nch), "패널에 없는 프로젝트 거부")
+check("1~500" in marina_discord_panel.new_from_text("proj", "U1", " ", nch), "길이 검사")
 n = len(log())
-out = mb.new_from_text("proj", "U1", text, nch, "수민")
+out = marina_discord_panel.new_from_text("proj", "U1", text, nch, "수민")
 rec = next((s for s in ms.load_sessions() if s.get("task") == "cx-task"), None)
 check(rec and rec.get("kind") == "codex" and out == f"열었어: <#{rec['channelId']}>", f"코덱스 방이 열림: {out} {rec}")
 new = log()[n:]
@@ -102,7 +103,7 @@ check(rec and f'chat_id="{rec["channelId"]}"' in last and "[Discord 새 작업 �
 
 # ── 봇 틱 ─────────────────────────────────────────────────────────────────────
 (fd / "gone").write_text("m-sent\n"); n = len(log())
-check(mb.panel_tick(0.0, mb.PANEL_EVERY) == mb.PANEL_EVERY, "간격 지나면 확인")
+check(marina_discord_panel.panel_tick(0.0, marina_discord_panel.PANEL_EVERY) == marina_discord_panel.PANEL_EVERY, "간격 지나면 확인")
 check(len([x for x in log()[n:] if x["m"] == "POST" and "marina-new:proj" in json.dumps(x["b"]) and "components" in x["b"]]) >= 1, "틱이 코덱스 패널도 보장")
 (fd / "gone").unlink()
 
@@ -128,7 +129,7 @@ n = len(log()); check(ms.ensure_codex_hub() is False and not [x for x in log()[n
 c = cfg(); c["codex"]["projects"] = ["proj"]; c["codex"]["archiveChannelId"] = arch; c["codex"]["newChannelId"] = nch; (mh / "discord.json").write_text(json.dumps(c))
 # M3: newPanel.channelId 가 어긋나도 newChannelId 에서 온 제출은 클로드 경로로 새지 않는다
 c = cfg(); c["codex"]["newPanel"]["channelId"] = "555"; (mh / "discord.json").write_text(json.dumps(c))
-out = mb.new_from_text("proj", "U2", "x", nch)
+out = marina_discord_panel.new_from_text("proj", "U2", "x", nch)
 check("권한" in out, f"newChannelId 제출은 코덱스 판정(권한 검사): {out}")
 c = cfg(); c["codex"]["newPanel"]["channelId"] = nch; (mh / "discord.json").write_text(json.dumps(c))
 # M2: 저장은 저장 직전 설정을 다시 읽어 그 키만 고친다

@@ -22,6 +22,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_ask as ask
 import marina_discord_bot as mb
+import marina_discord_panel
 import marina_discord_roles
 import marina_discord_wake as mw
 import marina_codex as mc
@@ -59,7 +60,7 @@ check(len(patches(tid)) == n, "질문이 없으면 done 은 태그를 안 건드
 # 끊김 → progress 가 이어지면 진행중
 mw._resume_interrupted = lambda r, now, text="": True
 ms.tmux_alive = lambda name: False
-mb._crash_resume(rec, "proj/feat/p", room, 1.0)
+marina_discord_panel._crash_resume(rec, "proj/feat/p", room, 1.0)
 check(patches(tid)[-1:] == [{"applied_tags": [T["끊김"]]}], f"방이 꺼졌다 켜지면 끊김: {patches(tid)}")
 ms._progress(rec, {"message_id": "9001", "text": "이어서"})
 check(patches(tid)[-1:] == [{"applied_tags": [T["진행중"]], "archived": False}], f"이어지면 진행중: {patches(tid)}")

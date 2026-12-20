@@ -20,6 +20,7 @@ import json, os, re, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panel
 fd = Path(sys.argv[1])
 fails = []
 def check(cond, msg):
@@ -186,12 +187,12 @@ check(len([x for x in log() if x["m"] == "POST" and x["p"].endswith("/threads") 
 calls = []
 real = ms.move_done_posts
 ms.move_done_posts = lambda **kw: calls.append(kw) or []
-t = mb.forum_archive_tick(-1e9, 1000.0)
+t = marina_discord_panel.forum_archive_tick(-1e9, 1000.0)
 check(t == 1000.0 and len(calls) == 1, f"주기가 되면 한 번: {t} {calls}")
-check(mb.forum_archive_tick(t, t + 5) == t and len(calls) == 1, "주기 전엔 안 부른다")
+check(marina_discord_panel.forum_archive_tick(t, t + 5) == t and len(calls) == 1, "주기 전엔 안 부른다")
 def boom(**kw): raise RuntimeError("x")
 ms.move_done_posts = boom
-check(mb.forum_archive_tick(-1e9, 2000.0) == 2000.0, "실패해도 데몬은 계속")
+check(marina_discord_panel.forum_archive_tick(-1e9, 2000.0) == 2000.0, "실패해도 데몬은 계속")
 ms.move_done_posts = real
 
 if fails:

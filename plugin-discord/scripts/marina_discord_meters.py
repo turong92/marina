@@ -74,6 +74,7 @@ def _run_login_renew() -> bool:
 def login_renew_tick(now: float, expiry=None, run=None, spawn=None) -> bool:
     """A 계정 로그인 만료가 사흘 안이면 묻지 않고 자동으로 연장한다(형 2026-11-17 "나한테 물어보지말고 너가 자동으로 연장").
     뒤 스레드에서 한 번에 하나, 실패하면 6시간 뒤 다시. 성공하면 만료 캐시를 비워 #상태 🔑 가 바로 사라지게."""
+    import marina_discord_panel
     import marina_discord_bot as mb
     exp = float(((expiry or marina_board.login_expiry)() or {}).get(ms.ACCOUNT_DEFAULT) or 0)
     if not exp or exp - now > marina_board.LOGIN_WARN_S or _renew_state["running"] or now - _renew_state["at"] < LOGIN_RENEW_RETRY_S:
@@ -87,7 +88,7 @@ def login_renew_tick(now: float, expiry=None, run=None, spawn=None) -> bool:
             mb._log(f"login_renew job failed: {type(exc).__name__}")
         finally:
             _renew_state["running"] = False
-    (spawn or mb._spawn_bg)(job)
+    (spawn or marina_discord_panel._spawn_bg)(job)
     return True
 
 

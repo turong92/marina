@@ -14,6 +14,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panel
 import marina_board
 import marina_discord_wake as mw
 fd = Path(sys.argv[1])
@@ -69,34 +70,34 @@ check(sleep.count("\n") <= 3, f"방마다 한 줄이 아니라 링크 한 줄: {
 
 # ③ 일하던 방이 marina 가 내리지 않았는데 꺼지면 → 방에 알리고 다시 켠다
 resumed = []
-mb._spawn_bg = lambda f: f()
+marina_discord_panel._spawn_bg = lambda f: f()
 ms.tmux_alive = lambda name: False         # 픽스처 방의 실제 tmux 와 무관하게 '꺼짐'으로
 
 mw._resume_interrupted = lambda r, now, text=ms.RESUME_TEXT: resumed.append((r["channelId"], text)) or True
 mem = {}
 alive_row = {"ref": "proj/feat/a", "channelId": ch, "alive": True, "busy": False, "bg": True}
 dead_row = dict(alive_row, alive=False, bg=False)
-mb.crash_tick([alive_row], mem, now)
+marina_discord_panel.crash_tick([alive_row], mem, now)
 n = len(log())
-mb.crash_tick([dead_row], mem, now + 5)
+marina_discord_panel.crash_tick([dead_row], mem, now + 5)
 check(not resumed, "잠깐(유예 안) 꺼진 건 아직 판단하지 않는다")
-mb.crash_tick([dead_row], mem, now + 30)
+marina_discord_panel.crash_tick([dead_row], mem, now + 30)
 check(resumed and resumed[0][0] == ch and "갑자기 꺼졌" in resumed[0][1], f"다시 켜서 이어서 하게: {resumed}")
 posts = [x for x in log()[n:] if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages"]
 check(posts and "갑자기 꺼졌" in posts[-1]["b"]["content"], f"방에 알림: {[p['b'] for p in posts]}")
-mb.crash_tick([dead_row], mem, now + 120)
+marina_discord_panel.crash_tick([dead_row], mem, now + 120)
 check(len(resumed) == 1, "한 번만")
 
 # marina 가 내린 방(멈춤·재시작·쉼)은 건드리지 않는다
 resumed.clear(); mem.clear()
-mb.crash_tick([alive_row], mem, now)
+marina_discord_panel.crash_tick([alive_row], mem, now)
 ms.tmux_stop(str(rec["tmux"]))            # 떠 있지 않아도 내린 기록은 남는다
-mb.crash_tick([dead_row], mem, now + 5); mb.crash_tick([dead_row], mem, now + 60)
+marina_discord_panel.crash_tick([dead_row], mem, now + 5); marina_discord_panel.crash_tick([dead_row], mem, now + 60)
 check(not resumed, f"marina 가 내린 방은 그대로: {resumed}")
 # 쉬던 방이 꺼진 건 알리지 않는다(글이 오면 깨어난다)
 resumed.clear(); mem.clear(); n = len(log())
-mb.crash_tick([dict(alive_row, bg=False)], mem, time.time() + 1000)
-mb.crash_tick([dead_row], mem, time.time() + 2000); mb.crash_tick([dead_row], mem, time.time() + 2100)
+marina_discord_panel.crash_tick([dict(alive_row, bg=False)], mem, time.time() + 1000)
+marina_discord_panel.crash_tick([dead_row], mem, time.time() + 2000); marina_discord_panel.crash_tick([dead_row], mem, time.time() + 2100)
 check(not resumed and not [x for x in log()[n:] if x["m"] == "POST"], "쉬던 방은 조용히")
 # (리뷰 I1) 디스코드에서 오지 않은 턴(이어받기·터미널)은 지난 지시를 보여 주지 않고, 조용함은 이번 턴 시작부터 잰다
 (sd / "turn-at").write_text(str(time.time() - 120))
@@ -113,20 +114,20 @@ comps = mb.render({"usage": [], "sessions": long})
 check(mb._chars(comps) + 200 <= 4000, f"글자 수 한도: {mb._chars(comps)}")
 # (리뷰 M1·I3) 유예는 처음 꺼진 걸 본 때부터 · 다시 켜기는 루프 밖에서(spawn)
 resumed.clear(); mem.clear(); spawned = []
-mb._spawn_bg = lambda f: spawned.append(f)
+marina_discord_panel._spawn_bg = lambda f: spawned.append(f)
 t0 = time.time() + 5000
-mb.crash_tick([alive_row], mem, t0)
-mb.crash_tick([dead_row], mem, t0 + 100)
+marina_discord_panel.crash_tick([alive_row], mem, t0)
+marina_discord_panel.crash_tick([dead_row], mem, t0 + 100)
 check(not spawned, "루프가 오래 멈춘 뒤 처음 본 꺼짐은 바로 판단하지 않는다")
-mb.crash_tick([dead_row], mem, t0 + 130)
+marina_discord_panel.crash_tick([dead_row], mem, t0 + 130)
 check(len(spawned) == 1 and not resumed, f"다시 켜기는 루프 밖으로: {spawned}")
 spawned[0](); check(len(resumed) == 1, "넘긴 일이 다시 켠다")
 ms.tmux_alive = lambda name: True; resumed.clear(); mem.clear(); spawned.clear()
-mb.crash_tick([alive_row], mem, t0); mb.crash_tick([dead_row], mem, t0 + 1); mb.crash_tick([dead_row], mem, t0 + 30)
+marina_discord_panel.crash_tick([alive_row], mem, t0); marina_discord_panel.crash_tick([dead_row], mem, t0 + 1); marina_discord_panel.crash_tick([dead_row], mem, t0 + 30)
 n = len(log()); spawned[0]()
 check(not resumed and not [x for x in log()[n:] if x["m"] == "POST"], "그사이 다시 떴으면 켜지도 알리지도 않는다(리뷰 M2)")
 # (리뷰 M4) 목록에서 빠진 방은 잊는다
-mb.crash_tick([], mem, t0 + 200); check(not mem, f"빠진 방 정리: {mem}")
+marina_discord_panel.crash_tick([], mem, t0 + 200); check(not mem, f"빠진 방 정리: {mem}")
 # board.json — 일함·질문 대기·하위 에이전트 있음(+잠든 방은 빠짐)이 모도리 tasks.json 모양으로 써진다
 bj_now = time.time()
 bj = {"sessions": [

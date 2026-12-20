@@ -16,6 +16,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_panel
 import marina_discord_meters
 import marina_discord_input
 import marina_engine_claude
@@ -279,13 +280,13 @@ ms._drop_ack_reaction(sd / "access.json")
 check("ackReaction" not in json.loads((sd / "access.json").read_text()), "예전 상태 폴더는 start 때 지운다")
 
 # ── 봇 실행 명령(데몬이 띄운다) ──
-cmd = mb.bot_command(cfg)
+cmd = marina_discord_panel.bot_command(cfg)
 check(cmd is not None and cmd["env"]["DISCORD_BOT_TOKEN"] == "test-token" and cmd["env"]["MARINA_GUILD"] == "G1",
       f"봇 실행 env: {cmd and {k: v for k, v in cmd['env'].items() if k != 'DISCORD_BOT_TOKEN'}}")
 check(cmd and Path(cmd["cwd"]).joinpath("bot.ts").is_file(), "봇 코드 위치")
 _keep = {k: os.environ.get(k) for k in ("SHELL", "LOGNAME", "SSH_AUTH_SOCK")}
 os.environ.update(SHELL="/bin/zsh", LOGNAME="tester", SSH_AUTH_SOCK="/tmp/agent.sock")
-e2 = mb.bot_command(cfg)["env"]
+e2 = marina_discord_panel.bot_command(cfg)["env"]
 check(e2.get("SHELL") == "/bin/zsh" and e2.get("LOGNAME") == "tester" and e2.get("SSH_AUTH_SOCK") == "/tmp/agent.sock",
       "봇이 깨운 세션이 손으로 켠 세션과 같은 환경(SHELL·LOGNAME·SSH_AUTH_SOCK)을 갖게 허용 키에 포함")
 for k, v in _keep.items():
@@ -300,7 +301,7 @@ class P:
     def wait(self, t=None): return self.returncode
 mb._spawn = P
 mb.BOT_DIR = mh / "botdir"
-mb.bot_command = lambda cfg: {"argv": ["bun", "bot.ts"], "cwd": str(mb.BOT_DIR), "env": {}, "bun": "bun"}
+marina_discord_panel.bot_command = lambda cfg: {"argv": ["bun", "bot.ts"], "cwd": str(mb.BOT_DIR), "env": {}, "bun": "bun"}
 (mb.BOT_DIR / "node_modules").mkdir(parents=True)
 marina_discord_meters.dashboard_tick = lambda st: calls.append("dash"); marina_discord_meters.meter_tick = lambda st: calls.append("week"); ms.reconcile_gone = lambda now: calls.append("gone") or []
 # 리뷰 M6: #상태 그리기가 계속 실패해도 사라진 워크트리 정리·잠금은 돈다
