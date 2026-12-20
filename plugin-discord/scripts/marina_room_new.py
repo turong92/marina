@@ -5,6 +5,7 @@ from typing import Any
 from pathlib import Path
 import marina_discord_rest as mdr
 import marina_engine_claude as mec
+import marina_engine_claude_transcript as mect
 import marina_room_tools as mrt
 import marina_tmux as mtx
 import json
@@ -82,7 +83,7 @@ def cmd_new_chat(name: str, from_id: str = "", title: str = "", lobby: bool = Fa
                 raise ValueError
         except ValueError:
             raise mst.SessionError(f"대화 ID 형식이 아니야(UUID): {from_id!r}")
-        if not mec.transcript_path(mth.chat_folder(project), from_id.lower()).is_file():
+        if not mect.transcript_path(mth.chat_folder(project), from_id.lower()).is_file():
             raise mst.SessionError(f"chat 폴더의 대화가 아니야(기록 없음): {from_id}")
     cfg = ms.load_config()
     if not isinstance(cfg["projects"].get(project), dict):
@@ -588,10 +589,10 @@ def cmd_adopt(project: str, task: str, from_id: str) -> dict[str, Any]:
     import marina_session as ms
     mst._check_task(task)
     from_id = mst._check_uuid(from_id)
-    tr = mec.find_transcript(from_id)
+    tr = mect.find_transcript(from_id)
     if not tr:
         raise mst.SessionError(f"대화를 찾지 못했어: {from_id}")
-    cwd = mec.conversation_home(tr)
+    cwd = mect.conversation_home(tr)
     root = mst.project_root(project)
     here = Path(os.path.realpath(cwd)) if cwd else None
     wtroot = root / ".claude" / "worktrees"

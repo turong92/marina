@@ -1,5 +1,5 @@
 """클로드 엔진 어댑터 — 클로드의 입출력 번역: 띄우는 명령(argv)·settings·신뢰 등록·화면 읽기. 기록 읽기는 marina_engine_claude_transcript.
-marina_session 이 이 모듈에서 옮긴 이름을 다시 내보내므로(재내보내기) 이 모듈은 marina_session 을 함수 안에서만 import 한다(`ms.X` — 시험이 갈아 끼운 값이 부를 때 먹는다)."""
+marina_session 이 이 모듈의 이름을 다시 내보내므로 이 모듈은 marina_session 을 함수 안에서만 import 한다(`ms.X` — 시험이 갈아 끼운 값이 부를 때 먹는다)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -12,11 +12,6 @@ import sys
 import time
 
 import marina_engine_claude_transcript as mect      # 기록 읽기 — 어댑터는 부를 때 mect.X 로 찾는다(시험이 mect.X 를 갈아 끼운다)
-# 재내보내기 — marina_session 이 이 모듈에서 가져간다(session 이 새 모듈을 직접 보면 이 줄은 지운다)
-from marina_engine_claude_transcript import (
-    transcript_path, find_transcript, conversation_home, _SID_RE, sync_session_id, _record_session_id,
-    adopt_live_session_id, unanswered, transcript_unanswered_mid, inbound_pairs, inbound_messages,
-)
 
 NAME = "claude"
 PROGRAM = "claude"

@@ -144,12 +144,12 @@ def recent_room_people(dc: "Discord", channel: str, limit: int = 50) -> list[str
 
 def _live_sid(rec: dict[str, Any]) -> str:
     """이 방의 지금 대화 ID — 기록에 있으면 그것, 없으면(--continue 로 이어 온 개발 방) 폴더의 가장 최근 기록. 없으면 ""."""
-    import marina_engine_claude as mec
+    import marina_engine_claude_transcript as mect
     sid = str(rec.get("sessionId") or "")
     if sid:
         return sid
     try:
-        hits = list(mec.transcript_path(Path(str(rec.get("root") or "/nonexistent")), "x").parent.glob("*.jsonl"))
+        hits = list(mect.transcript_path(Path(str(rec.get("root") or "/nonexistent")), "x").parent.glob("*.jsonl"))
         return max(hits, key=lambda f: f.stat().st_mtime).stem if hits else ""
     except OSError:
         return ""

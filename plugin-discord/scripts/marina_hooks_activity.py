@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
-import marina_engine_claude as mec
+import marina_engine_claude_transcript as mect
 import json
 import os
 import re
@@ -234,7 +234,7 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
             marina_discord_ask.done(sd, ch, "지나간 질문")
     chans = mth.room_chans(s)
     tr = Path(str(payload.get("transcript_path") or "/nonexistent"))
-    pairs = mec.inbound_pairs(tr, chans)
+    pairs = mect.inbound_pairs(tr, chans)
     if prompt:      # 막 받은 메시지는 아직 기록에 없을 수 있다 — 넘겨받은 글에서 직접 읽는다
         text = str(payload.get("prompt") or "")
         def tags() -> list[tuple[str, str]]:
@@ -246,7 +246,7 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
             new = adopt_prompt_threads(s, sd, text, chans)
             if new:
                 chans |= new
-                pairs, tagged = mec.inbound_pairs(tr, chans), tags()
+                pairs, tagged = mect.inbound_pairs(tr, chans), tags()
         if not tagged or mth.slash_command(text, chans):
             return      # 터미널에서 친 말(옛 메시지에 표시 안 함, 리뷰 B-M3) · /compact(마리나가 🗜️ 로 따로 표시)
         known = {m for m, _ in pairs}

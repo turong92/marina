@@ -596,6 +596,15 @@ from marina_engine_claude import (
     session_argv,
     session_argv_simple,
     _claude_launch,
+    claude_json_path,
+    ensure_trusted,
+    write_settings,
+    room_rules,
+    _room_mcp_names,
+)
+
+# 재내보내기(marina_engine_claude_transcript)
+from marina_engine_claude_transcript import (
     transcript_path,
     find_transcript,
     conversation_home,
@@ -607,11 +616,6 @@ from marina_engine_claude import (
     transcript_unanswered_mid as unanswered_mid,
     inbound_pairs,
     inbound_messages,
-    claude_json_path,
-    ensure_trusted,
-    write_settings,
-    room_rules,
-    _room_mcp_names,
 )
 
 

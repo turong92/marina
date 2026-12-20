@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
-import marina_engine_claude as mec
+import marina_engine_claude_transcript as mect
 import marina_room_tools as mrt
 import ipaddress
 import json
@@ -134,7 +134,7 @@ def _inferred_reply_to(s: dict[str, Any], payload: dict[str, Any]) -> str:
     if chat not in mth.room_chans(s):
         return ""
     # 그 채널(스레드면 그 스레드)에서 온 마지막 지시로 — 방 채널 글을 스레드 답장에 달면 Discord 가 거절한다
-    ids = mec.inbound_messages(Path(str(payload.get("transcript_path") or "/nonexistent")), chat)
+    ids = mect.inbound_messages(Path(str(payload.get("transcript_path") or "/nonexistent")), chat)
     return ids[-1] if ids else ""
 
 

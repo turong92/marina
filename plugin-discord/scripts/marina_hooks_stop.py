@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 from pathlib import Path
-import marina_engine_claude as mec
+import marina_engine_claude_transcript as mect
 import marina_forum as mfo
 import marina_guards as mgd
 import json
@@ -30,7 +30,7 @@ def hook_stop(payload: dict[str, Any]) -> None:
     s = _hook_target(payload, items)
     if not s:
         return
-    mec.sync_session_id(s, payload)      # /clear 뒤 갈아탄 대화 ID 를 기록에 맞춘다(다음 wake 가 옛 대화를 되살리지 않게)
+    mect.sync_session_id(s, payload)      # /clear 뒤 갈아탄 대화 ID 를 기록에 맞춘다(다음 wake 가 옛 대화를 되살리지 않게)
     if not s.get("channelId"):
         return
     flag = mht._keepalive_flag(Path(str(s.get("stateDir") or "/nonexistent")))
@@ -43,7 +43,7 @@ def hook_stop(payload: dict[str, Any]) -> None:
         pass                         # 표식이 없거나 낡았다(그 턴의 Stop 이 안 왔다) — 정상 턴 끝으로
     tr = Path(str(payload.get("transcript_path") or "/nonexistent"))
     ms.dashboard_signal()
-    ids = mec.inbound_messages(tr, mth.room_chans(s))
+    ids = mect.inbound_messages(tr, mth.room_chans(s))
     sd = Path(str(s.get("stateDir") or "/nonexistent"))
     cfg = ms.load_config()
     dc = ms.Discord(mst.read_token(cfg))
