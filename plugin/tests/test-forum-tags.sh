@@ -22,6 +22,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_ask as ask
 import marina_discord_bot as mb
+import marina_discord_roles
 import marina_discord_wake as mw
 import marina_codex as mc
 import marina_discord_tools as dt
@@ -86,7 +87,7 @@ check("9001" not in json.loads((sd / "threads-archived.json").read_text()), "접
 # 완료된 글에 늦게 간 에이전트 줄(봇이 progress 로 올리고 _rearchive 로 다시 닫는다)이 완료 태그를 풀지 않는다
 ms.hook_reply_done(payload)
 ms._progress(rec, {"message_id": "9001", "text": "늦게 끝난 서브에이전트"})
-mb._rearchive(rec, "9001", "완료")
+marina_discord_roles._rearchive(rec, "9001", "완료")
 check(patches(tid)[-1:] == [{"applied_tags": [T["완료"]], "archived": True}], f"다시 닫을 때 한 번에 완료 태그까지(닫은 뒤 태그만은 거절된다): {patches(tid)[-2:]}")
 
 # 이미 닫힌 글에 태그만 바꾸면 Discord 가 거절한다(50083) — 잠깐 열어 태그를 달고 도로 닫는다

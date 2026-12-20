@@ -16,6 +16,7 @@ import calendar, json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_roles
 import marina_board_agents
 fd, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 fails = []
@@ -63,12 +64,12 @@ base = calendar.timegm(time.strptime("2026-10-06 06:27:00", "%Y-%m-%d %H:%M:%S")
 
 # 지시 메시지 없음 → 안 올린다
 st = {}
-mb.agent_words_tick(st, now=base + 600)
+marina_discord_roles.agent_words_tick(st, now=base + 600)
 check(thread_posts() == [], "지시 메시지 없으면 게시 안 함")
 
 (sd / "activity.json").write_text(json.dumps({"mid": "9001"}))
 st = {}
-n = len(log()); live = mb.agent_words_tick(st, now=base + 600)
+n = len(log()); live = marina_discord_roles.agent_words_tick(st, now=base + 600)
 check(live == {ch}, f"에이전트가 도는 채널을 돌려준다: {live}")
 got = thread_posts(n)
 check(len(got) == 1, f"한 판은 메시지 하나로: {got}")
@@ -80,16 +81,16 @@ check("abc" not in body and "cat secret" not in body, "명령 원문은 안 보�
 check(got and got[0].get("flags") == 4096, "알림 없이")
 
 # 바뀐 게 없으면 안 올린다(시간이 지나도)
-n = len(log()); mb.agent_words_tick(st, now=base + 900)
+n = len(log()); marina_discord_roles.agent_words_tick(st, now=base + 900)
 check(thread_posts(n) == [], f"그대로면 조용: {thread_posts(n)}")
 
 # 하는 일이 바뀌어도 2분 안엔 안 올린다 — 지나면 바뀐 에이전트만
 with open(qa, "a") as fh:
     fh.write(row("assistant", [{"type": "tool_use", "name": "Read", "input": {"file_path": "/x/y/approve.tsx"}}]) + "\n")
 st2 = dict(st); st2["qa1"] = (st["qa1"][0], base + 900)
-n = len(log()); mb.agent_words_tick(st2, now=base + 960)
+n = len(log()); marina_discord_roles.agent_words_tick(st2, now=base + 960)
 check(thread_posts(n) == [], "2분 안엔 다시 안 올린다")
-n = len(log()); mb.agent_words_tick(st2, now=base + 1080)
+n = len(log()); marina_discord_roles.agent_words_tick(st2, now=base + 1080)
 got = thread_posts(n)
 check(len(got) == 1 and got[0]["content"] == "🤖 `qa#w12-qa · sonnet 5.5/medium` 한 바퀴 눌러 보기 · 18분 — 만들기 화면부터 본다. (파일 읽는 중 approve.tsx)"
       and "취약점" not in got[0]["content"], f"바뀐 에이전트만, 쌓아서: {got}")
@@ -98,33 +99,33 @@ check(len(got) == 1 and got[0]["content"] == "🤖 `qa#w12-qa · sonnet 5.5/medi
 with open(cve, "a") as fh:
     fh.write(row("assistant", [{"type": "text", "text": "가" * 500}]) + "\n")
 agents.append({"id": "gone", "desc": "없는 것", "path": tmp / "nope.jsonl"})
-n = len(log()); mb.agent_words_tick(st2, now=base + 2000)
+n = len(log()); marina_discord_roles.agent_words_tick(st2, now=base + 2000)
 got = thread_posts(n)
 check(len(got) == 1 and len(got[0]["content"]) < 260 and "없는 것" not in got[0]["content"], f"자르기·건너뛰기: {got}")
 del agents[:]
-mb.agent_words_tick(st2, now=base + 3000)
+marina_discord_roles.agent_words_tick(st2, now=base + 3000)
 check(st2 == {}, f"끝난 에이전트 상태 정리: {st2}")
 
 # 묶음을 깨는 코드 펜스 · 설명이 본문인 도구 · 한 판 줄 수 제한
 with open(qa, "a") as fh:
     fh.write(row("assistant", [{"type": "text", "text": "```bash"}]) + "\n")
     fh.write(row("assistant", [{"type": "tool_use", "name": "TaskCreate", "input": {"description": "본문 첫 줄\n본문 둘째 줄"}}]) + "\n")
-check("```" not in mb._agent_now(qa)[0] and "본문" not in mb._agent_now(qa)[0], f"펜스·본문 설명: {mb._agent_now(qa)[0]}")
+check("```" not in marina_discord_roles._agent_now(qa)[0] and "본문" not in marina_discord_roles._agent_now(qa)[0], f"펜스·본문 설명: {marina_discord_roles._agent_now(qa)[0]}")
 many = []
 for k in range(9):
     f = tmp / f"agent-m{k}.jsonl"; f.write_text(row("assistant", [{"type": "text", "text": f"일 {k}"}]) + "\n")
     many.append({"id": f"m{k}", "desc": f"작업 {k}", "path": f})
 agents.extend(many); st3 = {}
-n = len(log()); mb.agent_words_tick(st3, now=base + 5000)
+n = len(log()); marina_discord_roles.agent_words_tick(st3, now=base + 5000)
 got = thread_posts(n)
-check(len(got) == 1 and len(got[0]["content"].split("\n")) == mb.AGENT_WORDS_MAX and len(st3) == mb.AGENT_WORDS_MAX,
+check(len(got) == 1 and len(got[0]["content"].split("\n")) == marina_discord_roles.AGENT_WORDS_MAX and len(st3) == marina_discord_roles.AGENT_WORDS_MAX,
       f"한 판 줄 수 제한 — 넘친 건 기록 안 하고 다음 판에: {got} {len(st3)}")
-n = len(log()); mb.agent_words_tick(st3, now=base + 5030)
+n = len(log()); marina_discord_roles.agent_words_tick(st3, now=base + 5030)
 check(len(thread_posts(n)) == 1 and len(st3) == 9, "넘친 줄은 다음 판에 올라온다")
 # 한 세션을 못 읽은 판에는 상태를 지우지 않는다(다음 판 중복 방지)
 def boom(r): raise RuntimeError("x")
 marina_board_agents._agents_running = boom
-mb.agent_words_tick(st3, now=base + 5060)
+marina_discord_roles.agent_words_tick(st3, now=base + 5060)
 check(len(st3) == 9, "읽기 실패한 판은 상태 유지")
 
 # (리뷰 I1) 말 줄도 부모 mid 스레드로 — 자식 기록 옆 .meta.json 의 parentAgentId 로 부모를 찾는다(기록 .jsonl 을 json 으로 읽지 않는다)
@@ -133,7 +134,7 @@ marina_board_agents._agents_running = lambda r: agents if r.get("stateDir") == s
 kid = tmp / "agent-kid.jsonl"; kid.write_text(row("assistant", [{"type": "text", "text": "자식이 일한다"}]) + "\n")
 (tmp / "agent-kid.meta.json").write_text(json.dumps({"description": "자식", "parentAgentId": "par"}))
 del agents[:]; agents.append({"id": "kid", "desc": "자식 일", "path": kid})
-n = len(log()); mb.agent_words_tick({}, now=base + 9000)
+n = len(log()); marina_discord_roles.agent_words_tick({}, now=base + 9000)
 tids = json.loads((sd / "threads.json").read_text())
 posted = thread_posts(n, only=tids.get("9000"))
 check(len(posted) == 1 and "자식이 일한다" in posted[0]["content"], f"자식의 말 줄은 부모 mid(9000) 스레드: {thread_posts(n)}")
@@ -159,7 +160,7 @@ got = marina_board_agents._agents_running(dict(rec, tmux="t"))
 got = sorted(got, key=lambda a: a["id"])
 check([a["id"] for a in got] == ["gp1", "run1"] and got[1]["desc"] == "도는 일" and got[1]["path"] == sub / "agent-run1.jsonl",
       f"끝난(end_turn) 팀 에이전트는 빼고 도는 것만: {got}")
-check(got[1].get("name") == "flaky-public" and mb._agent_tag("a84559d9f6eba0085") == "0085" and mb._agent_tag("x", "w12-qa") == "w12-qa",
+check(got[1].get("name") == "flaky-public" and marina_discord_roles._agent_tag("a84559d9f6eba0085") == "0085" and marina_discord_roles._agent_tag("x", "w12-qa") == "w12-qa",
       f"꼬리표 — 붙인 이름, 없으면 id 끝 4자: {got[1]}")
 check((got[1].get("role"), got[1].get("model")) == ("developer", "haiku 4.5"),
       f"팀 에이전트는 이름이 아니라 역할 · 모델은 meta 의 지정값이 아니라 기록에 찍힌 실제 모델(버전까지): {got[1]}")

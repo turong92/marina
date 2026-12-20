@@ -279,9 +279,10 @@ def _week_start(usage: list[dict[str, Any]]) -> float:
 
 def role_usage(since: float) -> list[dict[str, Any]]:
     """역할별 호출 수·토큰(입력+출력+캐시 쓰기 — 캐시 읽기는 싸서 뺀다)·모델. 많은 순, 비역할·넘친 역할은 '기타'."""
+    import marina_discord_roles
     import marina_discord_bot as mb
     try:
-        with open(mb._role_events_path(), "rb") as fh:
+        with open(marina_discord_roles._role_events_path(), "rb") as fh:
             fh.seek(0, 2)
             fh.seek(max(0, fh.tell() - 4_000_000))
             lines = fh.read().decode("utf-8", "replace").splitlines()
@@ -323,9 +324,9 @@ def role_usage(since: float) -> list[dict[str, Any]]:
                 a["models"].append(m)
     rows = sorted((a for a in agg.values() if a["role"] != "기타"), key=lambda a: -a["tokens"])
     other = [agg["기타"]] if "기타" in agg else []
-    if len(rows) > mb.ROLE_ROWS - 1:
-        extra = rows[mb.ROLE_ROWS - 1:]
-        rows = rows[:mb.ROLE_ROWS - 1]
+    if len(rows) > marina_discord_roles.ROLE_ROWS - 1:
+        extra = rows[marina_discord_roles.ROLE_ROWS - 1:]
+        rows = rows[:marina_discord_roles.ROLE_ROWS - 1]
         o = other[0] if other else {"role": "기타", "calls": 0, "tokens": 0, "models": []}
         for a in extra:
             o["calls"] += a["calls"]; o["tokens"] += a["tokens"]

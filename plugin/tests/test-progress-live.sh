@@ -21,6 +21,7 @@ import json, os, re, sys, threading
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_roles
 fd = Path(sys.argv[1])
 fails = []
 def check(cond, msg):
@@ -138,7 +139,7 @@ ms._progress(rec, {"message_id": "9204", "text": "늦은 줄"})
 t4 = tid_of("9204")
 check(edits(t4)[-1]["b"]["content"].startswith("⏳ 늦은 줄") and not live()["9204"].get("done"), "늦은 줄이 ⏳ 를 되살린다")
 n = len(log())
-mb._rearchive(rec, "9204", restore_tag="완료")
+marina_discord_roles._rearchive(rec, "9204", restore_tag="완료")
 tail = log()[n:]
 d_i = next((i for i, x in enumerate(tail) if x["m"] == "PATCH" and "/messages/" in x["p"] and x["b"]["content"].startswith("✅ 늦은 줄")), None)
 c_i = next((i for i, x in enumerate(tail) if x["m"] == "PATCH" and x["p"] == f"/channels/{t4}" and x["b"].get("archived") is True), None)
