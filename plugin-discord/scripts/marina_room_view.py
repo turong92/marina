@@ -106,3 +106,12 @@ def cmd_view_revoke(target: str, all_in: str) -> int:
         return 1
     print(f"✓ 링크 {n}개 끊음")
     return 0
+
+
+# 명령줄 입구 — marina_session.main 이 argparse 결과를 그대로 넘긴다
+def cli_view_setup(a: Any) -> int:
+    return cmd_view_setup(a.force)
+
+
+def cli_view_revoke(a: Any) -> int:
+    return cmd_view_revoke(a.target, a.all_in)

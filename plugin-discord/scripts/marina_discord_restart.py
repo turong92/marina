@@ -11,6 +11,7 @@ import marina_engine_claude
 import marina_session as ms
 import os
 import re
+import sys
 import time
 
 
@@ -457,3 +458,44 @@ def _safe_restart(refs: list[str], wait: float, poll: float, log: Any, quiet: fl
             log("기다리는 중: " + ", ".join(f"{r}({reasons.get(r, '')})" for r in pending))
         time.sleep(poll)
     return done, pending + failures
+
+
+def cli_restart(a: Any) -> int:       # marina session restart — marina_session.main 이 부른다
+    # 안전 재시작: 쉬고(턴 끝)·뒤에서 도는 일·질문·권한 대기가 없을 때만. 아니면 풀릴 때까지 기다린다
+    import marina_discord_bot as mb
+    import marina_discord_failover
+    if a.status or a.cancel:
+        st = restart_status()
+        if not st:
+            print("돌고 있는 재시작 대기 없음")
+            return 0
+        when = time.strftime("%m-%d %H:%M:%S", time.localtime(float(st.get("startedAt") or 0)))
+        print(f"재시작 대기 pid {st['pid']} · 시작 {when} · 남은 세션: {', '.join(st.get('remaining') or []) or '(없음)'}")
+        if a.cancel:
+            print(f"✓ 취소: pid {restart_cancel()}")
+        return 0
+    if a.force and a.all:
+        raise ms.SessionError("--force 는 세션 이름을 줘야 한다(--all 과 같이 못 씀)")
+    refs = [f"{x['project']}/{x['task']}" for x in ms.load_sessions() if not x.get("archived")] if a.all else \
+        [f"{ms.find_session(r)['project']}/{ms.find_session(r)['task']}" for r in a.refs]
+    refs = list(dict.fromkeys(refs))          # 별칭+정식 이름이 같은 세션이면 한 번만
+    me = ms._session_from_env()               # 세션 안에서 부르면 자기 자신은 빼고(자기를 기다리며 멈춘다, 리뷰 I8)
+    if me:
+        mine = f"{me['project']}/{me['task']}"
+        if mine in refs:
+            refs = [r for r in refs if r != mine]
+            print(f"⚠ 자기 세션({mine})은 빼고 한다 — 다른 곳에서 restart 해 줘", file=sys.stderr)
+    if not refs:
+        raise ms.SessionError("restart <작업…> 또는 restart --all")
+    if a.account_switch:
+        return 0 if all([marina_discord_failover.account_switch_restart(r) for r in refs]) else 1      # 하나 실패해도 나머지는 띄운다
+    if a.force:
+        done, failed = force_restart(refs, log=print)
+        for x in failed:
+            print(x, file=sys.stderr)
+        return 1 if failed else 0
+    why: dict[str, str] = {}
+    done, waiting = safe_restart(refs, wait=a.wait, log=print, reasons=why)
+    for x in waiting:
+        print(f"✗ 못 함(계속 바쁨): {x}" + (f" — {why[x]}" if why.get(x) else ""), file=sys.stderr)
+    return 1 if waiting else 0

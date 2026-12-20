@@ -161,3 +161,12 @@ def _mcp_rec() -> "dict[str, Any] | None":
 
 def mcp(stdin: Any = None, stdout: Any = None) -> None:
     dt.mcp_serve(_mcp_rec, stdin, stdout)
+
+
+def cli_hook(a: Any) -> int:       # marina session hook-gemini·mcp-chat-gemini — 전역 agy 플러그인 marina 의 훅·MCP
+    try:
+        main(a.event) if a.cmd == "hook-gemini" else mcp()
+    except Exception:
+        if a.cmd == "hook-gemini":
+            print(json.dumps({"decision": "allow"} if a.event in ("PreToolUse", "Stop") else {}))
+    return 0

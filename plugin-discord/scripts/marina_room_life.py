@@ -728,3 +728,59 @@ def has_live_session(root: Path) -> bool:
     except Exception:
         return False
 
+
+# ── 명령줄(marina session start·stop·attach·rm·lock-all) — marina_session.main 이 부른다 ──
+
+def cli_start(a: Any) -> int:
+    import marina_daemon as mdm
+    import marina_session as ms
+    mdm._off_notice()
+    if not a.all and not a.ref:
+        raise mst.SessionError("start <작업> 또는 start --all")
+    started, failed = ms.cmd_start(a.ref, a.all)
+    for x in started:
+        print(f"✓ 시작: {x}")
+    for x in failed:
+        print(f"✗ {x}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def cli_stop(a: Any) -> None:
+    import marina_session as ms
+    s = ms.find_session(a.ref)
+    if not s.get("tmux"):
+        raise mst.SessionError("이 방은 tmux 세션이 없어(옛 제미나이 방) — 지우려면 marina session rm")
+    ms.tmux_stop(str(s["tmux"]))
+    # (의도) 턴 도중 stop → start 하면 이어받기(resume_unanswered)가 안 걸린다 — 형이 끈 방은 '끊긴 방'이 아니다
+    try:         # 끈 방은 '끊긴 방'(turn-at > stopped-at)이 아니다 — 재부팅 뒤 첫 훑기가 형이 끈 방을 살리지 않게
+        (Path(str(s["stateDir"])) / "stopped-at").write_text(f"{time.time()}\n")
+    except (OSError, KeyError):
+        pass
+    print(f"✓ 정지: {s['project']}/{s['task']}")
+
+
+def cli_attach(a: Any) -> None:
+    import marina_session as ms
+    s = ms.find_session(a.ref)
+    if not s.get("tmux"):
+        raise mst.SessionError("이 방은 아직 tmux 세션이 없어 — marina session start 로 먼저 띄워")
+    os.execvp("tmux", ms._tmux_base() + ["attach", "-t", f"={s['tmux']}"])
+
+
+def cli_lock_all(a: Any) -> None:
+    import marina_session as ms
+    for x in ms.load_sessions():
+        why = lock_root(x)
+        if why and _dev(x):
+            print(f"· {x.get('project')}/{x.get('task')}: 안 잠금({why.splitlines()[0][:120]})")
+    print("✓ 개발 세션 워크트리 잠금")
+
+
+def cli_rm(a: Any) -> None:
+    import marina_session as ms
+    s = ms.find_session(a.ref)
+    for x in teardown(s):
+        print("⚠ " + x, file=sys.stderr)
+    kept = f"폴더는 그대로: {s['root']}" if s.get("kind") in mru.CHAT_KINDS else "워크트리는 그대로"
+    print(f"✓ 정리: {s['project']}/{s['task']} ({kept})")
+

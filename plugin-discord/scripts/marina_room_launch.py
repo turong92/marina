@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 import marina_room_store as mst
 import json
 import os
@@ -85,6 +86,14 @@ def notify_exit(ref: str, code: str) -> None:
     again = " · 여기에 글을 쓰면 다시 켜져" if cfg.get("wake", True) is not False else ""   # marina_discord_wake 를 import 하지 않는다(알림 경로를 가볍게)
     ms.Discord(ms.read_token_file(ms.token_file(cfg, str(s.get("project") or "")))).send_message(
         str(s["channelId"]), f"⚠ 세션이 꺼졌어 (종료 코드 {code}) — 다시 켜기: `marina session start {ref}`{again}")
+
+
+def cli_notify_exit(a: Any) -> int:       # marina session notify-exit — marina_session.main 이 부른다
+    try:   # 알림 실패가 아무것도 막지 않게
+        notify_exit(a.ref, a.code)
+    except Exception:
+        pass
+    return 0
 
 
 def runtime_bin() -> "str | None":

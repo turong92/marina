@@ -396,3 +396,33 @@ def _send_due(now: "datetime.datetime | None" = None) -> str:
     with mrm.reminders_lock():
         left = len(mrm.load_reminders())
     return f"sent:{sent} drop:{dropped} keep:{left}"
+
+
+# ── 명령줄(marina session remind-run·brief-*) — marina_session.main 이 부른다 ────────────
+
+def cli_remind_run(a: Any) -> None:
+    import marina_daemon as mdm
+    os.environ["PATH"] = mdm.daemon_path() + os.pathsep + os.environ.get("PATH", "")   # say 분기와 같게
+    print(run_reminders())
+
+
+def cli_brief(a: Any) -> int:
+    import marina_daemon as mdm
+    if a.cmd == "brief-install":
+        if load() is None:
+            print(f"{config_path()} 가 없어 — 만들면 설치돼(ref·hour·minute·weekdays·message)")
+            return 0
+        program = mdm._launchd_program()
+        if not program:
+            raise mst.SessionError("설치본(마리나 플러그인)에서 실행해야 해 — 작업 트리를 가리키면 그 트리를 지우는 순간 브리핑이 죽어")
+        r = install(program[:-1] + ["brief-run"])
+        if r.startswith("failed"):
+            raise mst.SessionError("예약 브리핑 설치 실패 — " + r[7:])
+        print(describe())
+    elif a.cmd == "brief-uninstall":
+        print(uninstall())
+    elif a.cmd == "brief-status":
+        print(describe())
+    else:
+        print(run())
+    return 0

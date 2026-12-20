@@ -366,3 +366,20 @@ def write_state_dir(path: Path, channel_id: str, allow: list[str], token_path: P
 
 def remove_state_dir(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
+
+
+# ── 명령줄(marina session rename·main) — marina_session.main 이 부른다 ────────────────
+
+def cli_rename(a: Any) -> None:
+    s, alias = set_room_alias(a.ref, a.name)
+    ref = f"{s['project']}/{s['task']}"
+    print(f"✓ {ref} 별칭: {alias}" if alias else f"✓ {ref} 별칭을 지웠어")
+
+
+def cli_main(a: Any) -> None:
+    if os.environ.get("DISCORD_STATE_DIR"):        # 방이 스스로 메인이 되면 '형이 맡긴 지시' 권위를 아무나 붙인다(리뷰 I1)
+        raise SessionError("메인 방은 사람이 정한다 — 방 안에서는 못 바꿔. 형에게 터미널에서 `marina session main <방>` 을 부탁해")
+    import marina_session as ms
+    mru.set_main_room(a.ref, on=not a.off)
+    s = ms.find_session(a.ref)
+    print(f"✓ {s['project']} 메인 방: " + (f"{s['project']}/{s['task']}" if not a.off else "없음"))

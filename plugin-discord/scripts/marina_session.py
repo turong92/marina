@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import subprocess
@@ -613,36 +614,76 @@ from marina_engine_claude import (
     _room_mcp_names,
 )
 
-# ── 경로·이름 ────────────────────────────────────────────────────────────────
 
-# ── 설정 discord.json ────────────────────────────────────────────────────────
+# ── 명령 → 본문이 있는 모듈 ───────────────────────────────────────────────────────
+# 하위 명령 본문은 맞는 모듈의 cli_* 함수(argparse 결과 `a` 를 받는다)에 있다. 입구는 파서와 이 표만 가진다.
 
-# ── 기록 sessions.json ───────────────────────────────────────────────────────
+# 훅 — 표준 입력의 JSON 을 본문 함수에 넘기고, 돌려준 것이 있으면 JSON 으로 찍는다. 어떤 실패에도 세션을 방해하지 않는다
+_STDIN_HOOKS = {
+    "hook-stop": ("marina_hooks_stop", "hook_stop"),
+    "hook-reply-done": ("marina_hooks_stop", "hook_reply_done"),
+    "hook-codex-start": ("marina_codex", "hook_start"),
+    "hook-question": ("marina_hooks_turn", "hook_question"),
+    "hook-question-done": ("marina_hooks_turn", "hook_question_done"),
+    "hook-permission": ("marina_hooks_turn", "hook_permission"),
+    "hook-prompt": ("marina_hooks_turn", "hook_prompt"),
+    "hook-reply-to": ("marina_guards", "hook_reply_to"),
+    "hook-rm-guard": ("marina_guards", "hook_rm_guard"),
+    "hook-activity-run": ("marina_hooks_activity", "hook_activity"),
+}
+# 자기 종료 코드를 정하는 훅·알림 — 세션 오류 안내를 붙이지 않는다
+_DIRECT = {
+    "hook-typing": ("marina_hooks_activity", "cli_hook_typing"),
+    "hook-chat-guard": ("marina_guards", "cli_hook_chat_guard"),
+    "hook-gemini": ("marina_gemini_hook", "cli_hook"),
+    "mcp-chat-gemini": ("marina_gemini_hook", "cli_hook"),
+    "notify-exit": ("marina_room_launch", "cli_notify_exit"),
+}
+# 사람이 치는 명령 — 돌려준 정수는 그대로 종료 코드, None 이면 아래 마무리(봇 띄우기)까지 간다
+_CMDS = {
+    "lobby": ("marina_room_new", "cli_lobby"),
+    "new": ("marina_room_new", "cli_new"),
+    "ls": ("marina_room_new", "cli_ls"),
+    "read": ("marina_discord_rest", "cli_read"),
+    "rename": ("marina_room_store", "cli_rename"),
+    "main": ("marina_room_store", "cli_main"),
+    "attach": ("marina_room_life", "cli_attach"),
+    "start": ("marina_room_life", "cli_start"),
+    "stop": ("marina_room_life", "cli_stop"),
+    "lock-all": ("marina_room_life", "cli_lock_all"),
+    "rm": ("marina_room_life", "cli_rm"),
+    "restart": ("marina_discord_restart", "cli_restart"),
+    "daemon": ("marina_daemon", "cli_daemon"),
+    "daemon-ensure": ("marina_daemon", "cli_daemon_ensure"),
+    "daemon-uninstall": ("marina_daemon", "cli_daemon_uninstall"),
+    "daemon-install": ("marina_daemon", "cli_daemon_install"),
+    "say": ("marina_discord_wake", "cli_say"),
+    "renew": ("marina_discord_wake", "cli_renew"),
+    "room-send": ("marina_discord_wake", "cli_room_send"),
+    "remind-run": ("marina_discord_brief", "cli_remind_run"),
+    "brief-install": ("marina_discord_brief", "cli_brief"),
+    "brief-uninstall": ("marina_discord_brief", "cli_brief"),
+    "brief-status": ("marina_discord_brief", "cli_brief"),
+    "brief-run": ("marina_discord_brief", "cli_brief"),
+    "idle-check": ("marina_discord_idle", "cli_idle_check"),
+    "view-setup": ("marina_room_view", "cli_view_setup"),
+    "view-revoke": ("marina_room_view", "cli_view_revoke"),
+}
 
-# ── Discord REST ─────────────────────────────────────────────────────────────
 
-# ── tmux ─────────────────────────────────────────────────────────────────────
+def _run_stdin_hook(a: argparse.Namespace) -> int:
+    try:
+        mod, fn = _STDIN_HOOKS[a.cmd]
+        body = json.loads(sys.stdin.read() or "{}")
+        out = getattr(importlib.import_module(mod), fn)(body, **({"wait": a.wait} if a.cmd == "hook-question" else {}))
+        if out:
+            print(json.dumps(out, ensure_ascii=False))
+    except Exception:
+        pass
+    return 0
 
-# ── 관제 읽기 — 아무 채널 글을 읽기만 한다(형 2026-12-04) ─────────────────────
-# 채널 플러그인은 방마다 자기 채널만 허용 목록에 둔다(넣으면 그 채널 글이 방으로 들어온다).
-# 다른 채널을 보려면 이걸로 — 마리나 전역 봇 토큰으로 GET 만 한다.
-
-# ── 상태 폴더 · 마리나 실행 계층 ─────────────────────────────────────────────
-
-                                    # 열어 달라고 한 사람은 이 상한 밖에서 따로 넣는다(빠지면 안 되니까)
-
-
-                             # (본체의 marina_selfupdate.UNAVAILABLE 과 같은 장치. 플러그인 경계 때문에
-                             #  import 하지 않고 따로 뒀다 — 셋째가 생기지 않게 둘을 같이 볼 것)
-
-
-# ── 명령 ─────────────────────────────────────────────────────────────────────
-
-# ── 새 작업 버튼(스펙 2026-10-05-new-task-button-design) ─────────────────────
 
 def main(argv: list[str] | None = None) -> int:
-    import marina_discord_failover
-    import marina_discord_restart
     ap = argparse.ArgumentParser(prog="marina session",
                                  description="워크트리 하나 = Discord 채널 하나 = tmux 안의 claude 하나")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -732,312 +773,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("ref")
     p.add_argument("code")
     a = ap.parse_args(argv)
-    if a.cmd == "hook-stop":
-        try:   # 훅은 어떤 실패에도 세션을 방해하지 않는다
-            hook_stop(json.loads(sys.stdin.read() or "{}"))
-        except Exception:
-            pass
-        return 0
-    if a.cmd in ("hook-gemini", "mcp-chat-gemini"):      # 전역 agy 플러그인 marina 의 훅·MCP — 본체는 marina_gemini_hook
-        try:
-            import marina_gemini_hook
-            marina_gemini_hook.main(a.event) if a.cmd == "hook-gemini" else marina_gemini_hook.mcp()
-        except Exception:
-            if a.cmd == "hook-gemini":
-                print(json.dumps({"decision": "allow"} if a.event in ("PreToolUse", "Stop") else {}))
-        return 0
-    if a.cmd == "hook-codex-start":
-        try:
-            import marina_codex
-            marina_codex.hook_start(json.loads(sys.stdin.read() or "{}"))
-        except Exception:
-            pass
-        return 0
-    if a.cmd == "mcp-lobby":
-        mcp_lobby()
-        return 0
-    if a.cmd == "mcp-chat":
-        mcp_chat()
-        return 0
-    if a.cmd == "hook-reply-done":
-        try:
-            hook_reply_done(json.loads(sys.stdin.read() or "{}"))
-        except Exception:
-            pass
-        return 0
-    if a.cmd in ("hook-question", "hook-question-done"):
-        try:
-            body = json.loads(sys.stdin.read() or "{}")
-            out = hook_question(body, wait=a.wait) if a.cmd == "hook-question" else hook_question_done(body)
-            if out:
-                print(json.dumps(out, ensure_ascii=False))
-        except Exception:
-            pass
-        return 0
-    if a.cmd == "hook-permission":
-        try:
-            out = hook_permission(json.loads(sys.stdin.read() or "{}"))
-            if out:
-                print(json.dumps(out, ensure_ascii=False))
-        except Exception:
-            pass
-        return 0
-    if a.cmd in ("hook-reply-to", "hook-prompt", "hook-rm-guard"):
-        # 실패해도 도구 호출·입력은 그대로 지나가게 — 출력이 없으면 하네스는 아무것도 바꾸지 않는다
-        try:
-            fn = {"hook-reply-to": hook_reply_to, "hook-rm-guard": hook_rm_guard}.get(a.cmd, hook_prompt)
-            out = fn(json.loads(sys.stdin.read() or "{}"))
-            if out:
-                print(json.dumps(out, ensure_ascii=False))
-        except Exception:
-            pass
-        return 0
-    if a.cmd == "hook-typing":
-        # 표시용 — 도구 실행을 기다리게 하지 않는다: 입력만 넘기고 떼어 낸 프로세스가 Discord 를 부른다(리뷰 1)
-        try:
-            try:
-                pl = dict(json.loads(sys.stdin.read() or "{}"), _at=time.time())
-            except (ValueError, TypeError):
-                pl = {}
-            data = json.dumps(pl)
-            if pl and _activity_fresh(pl):
-                return 0
-            p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "hook-activity-run"],
-                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-            p.stdin.write(data.encode())
-            p.stdin.close()
-        except Exception:
-            pass
-        return 0
-    if a.cmd == "hook-activity-run":
-        try:
-            hook_activity(json.loads(sys.stdin.read() or "{}"))
-        except Exception:
-            pass
-        return 0
-    if a.cmd == "hook-chat-guard":
-        # 판정 실패는 거절로(첨부를 막는 쪽이 안전) — 잘못된 입력이면 exit 2 로 도구 호출을 막는다
-        try:
-            decision = chat_guard(Path(a.root), Path(a.inbox), json.loads(sys.stdin.read() or "{}"), room=a.room)
-        except Exception as exc:
-            print(f"첨부 확인 실패: {exc}", file=sys.stderr)
-            return 2
-        if decision:
-            print(json.dumps(decision, ensure_ascii=False))
-        return 0
-    if a.cmd == "notify-exit":
-        try:   # 알림 실패가 아무것도 막지 않게
-            notify_exit(a.ref, a.code)
-        except Exception:
-            pass
+    if a.cmd in _STDIN_HOOKS:
+        return _run_stdin_hook(a)
+    if a.cmd in _DIRECT:
+        mod, fn = _DIRECT[a.cmd]
+        rc = getattr(importlib.import_module(mod), fn)(a)
+        return 0 if rc is None else rc
+    if a.cmd in ("mcp-lobby", "mcp-chat"):
+        import marina_room_mcp
+        (marina_room_mcp.mcp_lobby if a.cmd == "mcp-lobby" else marina_room_mcp.mcp_chat)()
         return 0
     try:
-        if a.cmd == "lobby" and a.project and not is_chat_project(a.project):
-            r = cmd_dev_lobby(a.project)
-            print(f"✓ 로비: #{DEV_LOBBY_CHANNEL} ({a.project})")
-            print(f"  Discord: {r['url']}")
-        elif a.cmd == "lobby":
-            lobby_project = a.project or CHAT_PROJECT
-            if any(s.get("kind") == "chat-lobby" and s.get("project") == lobby_project for s in load_sessions()):
-                raise SessionError("로비가 이미 있어 ('marina session ls' 로 확인)")
-            r = cmd_new_chat(LOBBY_TASK, lobby=True, project=lobby_project)
-            print(f"✓ 로비: #{LOBBY_CHANNEL}")
-            print(f"  Discord: {r['url']}")
-            if r["warning"]:
-                print("  ⚠ " + r["warning"], file=sys.stderr)
-        elif a.cmd == "new":
-            r = cmd_new(a.project, a.task, a.base, start=not a.no_start, from_id=a.from_id, title=a.title, codex=a.codex,
-                       gemini=a.gemini)
-            print(f"✓ 세션: {r['project']}/{r['task']}")
-            print(f"  Discord: {r['url']}")
-            if r.get("kind") == "chat":
-                print(f"  폴더: {r['root']}")
-                if not r["warning"]:
-                    print(f"  {r['project'].upper()} 카테고리는 {r['project']} 역할에게만 보여 — "
-                          f"여기에 들일 사람에게 Discord 에서 {r['project']} 역할만 붙이면 돼")
-            elif r.get("rcName"):
-                print(f"  Remote Control: {r['rcName']}  (claude.ai/code · 모바일 앱)")
-            if r.get("tmux"):
-                print(f"  들여다보기: marina session attach {r['project']}/{r['task']}  (나오기: Ctrl-b d)")
-            if r["warning"]:
-                print("  ⚠ " + r["warning"], file=sys.stderr)
-        elif a.cmd == "ls":
-            if not a.json:
-                _off_notice()
-            rows = cmd_ls()
-            if a.json:
-                print(json.dumps(rows, ensure_ascii=False, indent=2))
-            elif not rows:
-                print("세션 없음")
-            for s in ([] if a.json else rows):
-                ch = "채널 ?" if s["channel"] is None else ("채널 있음" if s["channel"] else "채널 없음")
-                name = room_label(f"{s['project']}/{s['task']}", alias=s.get("alias") or "")
-                print(f"{name}\t{'켜짐' if s['alive'] else '꺼짐'}\t{ch}\t{s['root']}")
-        elif a.cmd == "read":
-            print(read_channel_text(a.target, a.n))
-        elif a.cmd == "rename":
-            s, alias = set_room_alias(a.ref, a.name)
-            ref = f"{s['project']}/{s['task']}"
-            print(f"✓ {ref} 별칭: {alias}" if alias else f"✓ {ref} 별칭을 지웠어")
-        elif a.cmd == "attach":
-            s = find_session(a.ref)
-            if not s.get("tmux"):
-                raise SessionError("이 방은 아직 tmux 세션이 없어 — marina session start 로 먼저 띄워")
-            os.execvp("tmux", _tmux_base() + ["attach", "-t", f"={s['tmux']}"])
-        elif a.cmd == "start":
-            _off_notice()
-            if not a.all and not a.ref:
-                raise SessionError("start <작업> 또는 start --all")
-            started, failed = cmd_start(a.ref, a.all)
-            for x in started:
-                print(f"✓ 시작: {x}")
-            for x in failed:
-                print(f"✗ {x}", file=sys.stderr)
-            return 1 if failed else 0
-        elif a.cmd == "restart":
-            # 안전 재시작: 쉬고(턴 끝)·뒤에서 도는 일·질문·권한 대기가 없을 때만. 아니면 풀릴 때까지 기다린다
-            import marina_discord_bot as mb
-            if a.status or a.cancel:
-                st = marina_discord_restart.restart_status()
-                if not st:
-                    print("돌고 있는 재시작 대기 없음")
-                    return 0
-                when = time.strftime("%m-%d %H:%M:%S", time.localtime(float(st.get("startedAt") or 0)))
-                print(f"재시작 대기 pid {st['pid']} · 시작 {when} · 남은 세션: {', '.join(st.get('remaining') or []) or '(없음)'}")
-                if a.cancel:
-                    print(f"✓ 취소: pid {marina_discord_restart.restart_cancel()}")
-                return 0
-            if a.force and a.all:
-                raise SessionError("--force 는 세션 이름을 줘야 한다(--all 과 같이 못 씀)")
-            refs = [f"{x['project']}/{x['task']}" for x in load_sessions() if not x.get("archived")] if a.all else \
-                [f"{find_session(r)['project']}/{find_session(r)['task']}" for r in a.refs]
-            refs = list(dict.fromkeys(refs))          # 별칭+정식 이름이 같은 세션이면 한 번만
-            me = _session_from_env()                  # 세션 안에서 부르면 자기 자신은 빼고(자기를 기다리며 멈춘다, 리뷰 I8)
-            if me:
-                mine = f"{me['project']}/{me['task']}"
-                if mine in refs:
-                    refs = [r for r in refs if r != mine]
-                    print(f"⚠ 자기 세션({mine})은 빼고 한다 — 다른 곳에서 restart 해 줘", file=sys.stderr)
-            if not refs:
-                raise SessionError("restart <작업…> 또는 restart --all")
-            if a.account_switch:
-                return 0 if all([marina_discord_failover.account_switch_restart(r) for r in refs]) else 1      # 하나 실패해도 나머지는 띄운다
-            if a.force:
-                done, failed = marina_discord_restart.force_restart(refs, log=print)
-                for x in failed:
-                    print(x, file=sys.stderr)
-                return 1 if failed else 0
-            why: dict[str, str] = {}
-            done, waiting = marina_discord_restart.safe_restart(refs, wait=a.wait, log=print, reasons=why)
-            for x in waiting:
-                print(f"✗ 못 함(계속 바쁨): {x}" + (f" — {why[x]}" if why.get(x) else ""), file=sys.stderr)
-            return 1 if waiting else 0
-        elif a.cmd == "stop":
-            s = find_session(a.ref)
-            if not s.get("tmux"):
-                raise SessionError("이 방은 tmux 세션이 없어(옛 제미나이 방) — 지우려면 marina session rm")
-            tmux_stop(str(s["tmux"]))
-            # (의도) 턴 도중 stop → start 하면 이어받기(resume_unanswered)가 안 걸린다 — 형이 끈 방은 '끊긴 방'이 아니다
-            try:         # 끈 방은 '끊긴 방'(turn-at > stopped-at)이 아니다 — 재부팅 뒤 첫 훑기가 형이 끈 방을 살리지 않게
-                (Path(str(s["stateDir"])) / "stopped-at").write_text(f"{time.time()}\n")
-            except (OSError, KeyError):
-                pass
-            print(f"✓ 정지: {s['project']}/{s['task']}")
-        elif a.cmd == "daemon":
-            if _daemon_adopt_launchd():
-                return 0                     # launchd 가 띄운 데몬이 맡는다
-            _trim_daemon_log()
-            _hook_entry(fast=True)           # 배포 뒤 첫 기동 — 훅 빠른 입구가 쓸 .path 를 새 설치본으로(2026-11-09)
-            daemon_pid_path().write_text(f"{os.getpid()}\n")
-            import marina_discord_bot
-            marina_discord_bot.run_forever(stop=_daemon_stop_check)
-            _daemon_handoff()
-        elif a.cmd == "say":
-            import marina_discord_wake as mw
-            os.environ["PATH"] = daemon_path() + ":" + os.environ.get("PATH", "")      # 띄우는 claude·tmux·git 을 찾게(wake CLI 와 같다)
-            how = mw.say(a.ref, " ".join(a.text))
-            s = find_session(a.ref)
-            what = {"started": "첫 지시로 줘서 방을 띄웠어", "delivered": "입력창에 넣었어",
-                    "typed": "입력창에 쳤지만 들어갔는지 확인하지 못했어(글이 입력창에 남아 있을 수 있어)"}[how]
-            print(f"✓ {s['project']}/{s['task']} 에 글을 {what}")
-        elif a.cmd == "main":
-            if os.environ.get("DISCORD_STATE_DIR"):        # 방이 스스로 메인이 되면 '형이 맡긴 지시' 권위를 아무나 붙인다(리뷰 I1)
-                raise SessionError("메인 방은 사람이 정한다 — 방 안에서는 못 바꿔. 형에게 터미널에서 `marina session main <방>` 을 부탁해")
-            set_main_room(a.ref, on=not a.off)
-            s = find_session(a.ref)
-            print(f"✓ {s['project']} 메인 방: " + (f"{s['project']}/{s['task']}" if not a.off else "없음"))
-        elif a.cmd == "renew":
-            import marina_discord_wake as mw
-            os.environ["PATH"] = daemon_path() + ":" + os.environ.get("PATH", "")      # 띄우는 claude·tmux 를 찾게(room-send 와 같다)
-            print(mw.cmd_renew(a.ref, a.mid, a.target_sid))
-        elif a.cmd == "room-send":
-            import marina_discord_wake as mw
-            os.environ["PATH"] = daemon_path() + ":" + os.environ.get("PATH", "")      # 띄우는 claude·codex·tmux·git 을 찾게(say 와 같다)
-            how = mw.room_send(a.ref, " ".join(a.text), wake=a.wake)
-            s = find_session(mw.room_alias(a.ref))
-            what = {"started": "잠들어 있어서 이 글을 첫 지시로 줘 깨웠어", "delivered": "입력창에 전달했어",
-                    "stored": "잠들어 있어서 보관했어 — 다음에 깰 때 같이 받는다(바로 깨워 일을 시키려면 --wake)",
-                    "queued": "지금 바빠서 대기열에 넣었어(쉬는 순간·다음 도구 호출 뒤에 읽어)",
-                    "typed": "입력창에 쳤지만 들어갔는지 확인하지 못했어(글이 입력창에 남아 있을 수 있어)"}[how]
-            print(f"✓ {s['project']}/{s['task']} 에 글을 {what}")
-        elif a.cmd == "remind-run":
-            import marina_discord_brief as mbr
-            os.environ["PATH"] = daemon_path() + os.pathsep + os.environ.get("PATH", "")   # say 분기와 같게
-            print(mbr.run_reminders())
-        elif a.cmd in ("brief-install", "brief-uninstall", "brief-status", "brief-run"):
-            import marina_discord_brief as mbr
-            if a.cmd == "brief-install":
-                if mbr.load() is None:
-                    print(f"{mbr.config_path()} 가 없어 — 만들면 설치돼(ref·hour·minute·weekdays·message)")
-                    return 0
-                program = _launchd_program()
-                if not program:
-                    raise SessionError("설치본(마리나 플러그인)에서 실행해야 해 — 작업 트리를 가리키면 그 트리를 지우는 순간 브리핑이 죽어")
-                r = mbr.install(program[:-1] + ["brief-run"])
-                if r.startswith("failed"):
-                    raise SessionError("예약 브리핑 설치 실패 — " + r[7:])
-                print(mbr.describe())
-            elif a.cmd == "brief-uninstall":
-                print(mbr.uninstall())
-            elif a.cmd == "brief-status":
-                print(mbr.describe())
-            else:
-                print(mbr.run())
-        elif a.cmd == "daemon-ensure":
-            print(ensure_daemon())
-        elif a.cmd == "idle-check":
-            import marina_discord_idle as mi
-            print(mi.summary(a.hours))
-            for r in mi.check_all(a.hours):
-                state = "꺼짐" if not r["alive"] else ("내림 대상" if r["stop"] else "그대로")
-                idle = "-" if r["idleHours"] is None else f"{r['idleHours']}h"
-                print(f"{r['ref']}\t{state}\t{idle}\t{' · '.join(r['why'])}")
-        elif a.cmd == "daemon-uninstall":
-            import marina_discord_launchd as ld
-            if ld.managed():
-                _stop_daemon()                 # 떼어 띄운 데몬(pid 파일)도 멈춘다 — launchd 만 내리면 그 데몬이 남는다
-            print(ld.uninstall(permanent=True))
-        elif a.cmd == "daemon-install":
-            import marina_discord_launchd as ld
-            ld.clear_off()
-            print(ensure_daemon())
-        elif a.cmd == "view-setup":
-            return cmd_view_setup(a.force)
-        elif a.cmd == "view-revoke":
-            return cmd_view_revoke(a.target, a.all_in)
-        elif a.cmd == "lock-all":
-            for x in load_sessions():
-                why = lock_root(x)
-                if why and _dev(x):
-                    print(f"· {x.get('project')}/{x.get('task')}: 안 잠금({why.splitlines()[0][:120]})")
-            print("✓ 개발 세션 워크트리 잠금")
-        elif a.cmd == "rm":
-            s = find_session(a.ref)
-            for x in teardown(s):
-                print("⚠ " + x, file=sys.stderr)
-            kept = f"폴더는 그대로: {s['root']}" if s.get("kind") in CHAT_KINDS else "워크트리는 그대로"
-            print(f"✓ 정리: {s['project']}/{s['task']} ({kept})")
+        mod, fn = _CMDS[a.cmd]
+        rc = getattr(importlib.import_module(mod), fn)(a)
+        if rc is not None:
+            return rc
     except SessionError as exc:
         print(f"marina session: {exc}", file=sys.stderr)
         return 1

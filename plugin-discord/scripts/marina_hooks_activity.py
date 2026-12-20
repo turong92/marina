@@ -7,6 +7,8 @@ import marina_engine_claude as mec
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -320,3 +322,24 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
         # 잠금을 오래 쥔 사이 턴 끝·정지가 잠금 없이 정리했다 — 방금 단 것을 되돌린다(리뷰 B-I3)
         clear_marks(dc, ch, st)
     mst._write_json(sd / "activity.json", st)
+
+
+def cli_hook_typing(a: Any) -> int:       # marina session hook-typing — marina_session.main 이 부른다
+    # 표시용 — 도구 실행을 기다리게 하지 않는다: 입력만 넘기고 떼어 낸 프로세스가 Discord 를 부른다(리뷰 1)
+    import marina_session as ms
+    try:
+        try:
+            pl = dict(json.loads(sys.stdin.read() or "{}"), _at=time.time())
+        except (ValueError, TypeError):
+            pl = {}
+        data = json.dumps(pl)
+        if pl and _activity_fresh(pl):
+            return 0
+        p = subprocess.Popen([sys.executable, str(Path(ms.__file__).resolve()), "hook-activity-run"],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        p.stdin.write(data.encode())
+        p.stdin.close()
+    except Exception:
+        pass
+    return 0

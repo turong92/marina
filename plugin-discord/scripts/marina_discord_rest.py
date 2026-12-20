@@ -320,3 +320,7 @@ def read_channel_text(target: str, limit: int = 20) -> str:
             body += "\n[첨부] " + ", ".join(files)
         out.append(f"[{ts}] {who}: {body.strip()}")
     return "\n".join(out) if out else "(글 없음)"
+
+
+def cli_read(a: Any) -> None:       # marina session read — marina_session.main 이 부른다
+    print(read_channel_text(a.target, a.n))

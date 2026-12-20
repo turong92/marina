@@ -579,6 +579,14 @@ def check_all(hours: "float | None" = None) -> list[dict[str, Any]]:
     return rows
 
 
+def cli_idle_check(a: Any) -> None:       # marina session idle-check — marina_session.main 이 부른다
+    print(summary(a.hours))
+    for r in check_all(a.hours):
+        state = "꺼짐" if not r["alive"] else ("내림 대상" if r["stop"] else "그대로")
+        idle = "-" if r["idleHours"] is None else f"{r['idleHours']}h"
+        print(f"{r['ref']}\t{state}\t{idle}\t{' · '.join(r['why'])}")
+
+
 # ── 방 캐시(1시간) 손쓰기 ─────────────────────────────────────────────────────
 # 일 조각이 끝난 방: 캐시가 살아 있을 때(마지막 접촉 50분 뒤) /compact 한 번 → 그 뒤는 2시간 쉬면 내림.
 # 하던 중인 방: 8시간까지 50분마다 내용 없는 글로 캐시를 데운다. 8시간이 지나면 /compact 뒤 내림(그 전엔 2시간에 안 내린다).

@@ -652,5 +652,37 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+# ── 명령줄(marina session say·renew·room-send) — marina_session.main 이 부른다 ────────────
+
+def _cli_path() -> None:
+    import marina_daemon as mdm
+    os.environ["PATH"] = mdm.daemon_path() + ":" + os.environ.get("PATH", "")      # 띄우는 claude·codex·tmux·git 을 찾게(wake CLI 와 같다)
+
+
+def cli_say(a: Any) -> None:
+    _cli_path()
+    how = say(a.ref, " ".join(a.text))
+    s = ms.find_session(a.ref)
+    what = {"started": "첫 지시로 줘서 방을 띄웠어", "delivered": "입력창에 넣었어",
+            "typed": "입력창에 쳤지만 들어갔는지 확인하지 못했어(글이 입력창에 남아 있을 수 있어)"}[how]
+    print(f"✓ {s['project']}/{s['task']} 에 글을 {what}")
+
+
+def cli_renew(a: Any) -> None:
+    _cli_path()
+    print(cmd_renew(a.ref, a.mid, a.target_sid))
+
+
+def cli_room_send(a: Any) -> None:
+    _cli_path()
+    how = room_send(a.ref, " ".join(a.text), wake=a.wake)
+    s = ms.find_session(room_alias(a.ref))
+    what = {"started": "잠들어 있어서 이 글을 첫 지시로 줘 깨웠어", "delivered": "입력창에 전달했어",
+            "stored": "잠들어 있어서 보관했어 — 다음에 깰 때 같이 받는다(바로 깨워 일을 시키려면 --wake)",
+            "queued": "지금 바빠서 대기열에 넣었어(쉬는 순간·다음 도구 호출 뒤에 읽어)",
+            "typed": "입력창에 쳤지만 들어갔는지 확인하지 못했어(글이 입력창에 남아 있을 수 있어)"}[how]
+    print(f"✓ {s['project']}/{s['task']} 에 글을 {what}")
+
+
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

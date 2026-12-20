@@ -387,3 +387,37 @@ def _ensure_daemon_quiet() -> None:
             ms.ensure_daemon()
     except Exception:
         pass
+
+
+# ── 명령줄(marina session daemon·daemon-*) — marina_session.main 이 부른다 ────────────────
+
+def cli_daemon(a: Any) -> int:
+    import marina_session as ms
+    if _daemon_adopt_launchd():
+        return 0                     # launchd 가 띄운 데몬이 맡는다
+    _trim_daemon_log()
+    ms._hook_entry(fast=True)        # 배포 뒤 첫 기동 — 훅 빠른 입구가 쓸 .path 를 새 설치본으로(2026-11-09)
+    daemon_pid_path().write_text(f"{os.getpid()}\n")
+    import marina_discord_bot
+    marina_discord_bot.run_forever(stop=_daemon_stop_check)
+    _daemon_handoff()
+    return 0
+
+
+def cli_daemon_ensure(a: Any) -> None:
+    import marina_session as ms
+    print(ms.ensure_daemon())
+
+
+def cli_daemon_uninstall(a: Any) -> None:
+    import marina_discord_launchd as ld
+    if ld.managed():
+        _stop_daemon()                 # 떼어 띄운 데몬(pid 파일)도 멈춘다 — launchd 만 내리면 그 데몬이 남는다
+    print(ld.uninstall(permanent=True))
+
+
+def cli_daemon_install(a: Any) -> None:
+    import marina_discord_launchd as ld
+    import marina_session as ms
+    ld.clear_off()
+    print(ms.ensure_daemon())

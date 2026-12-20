@@ -6,9 +6,11 @@ from pathlib import Path
 import marina_engine_claude as mec
 import marina_room_tools as mrt
 import ipaddress
+import json
 import os
 import re
 import socket
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -292,3 +294,15 @@ def chat_guard(root: Path, inbox: Path, payload: dict[str, Any], room: str = "")
         if why:
             return _deny(why)
     return None
+
+
+def cli_hook_chat_guard(a: Any) -> int:       # marina session hook-chat-guard — marina_session.main 이 부른다
+    # 판정 실패는 거절로(첨부를 막는 쪽이 안전) — 잘못된 입력이면 exit 2 로 도구 호출을 막는다
+    try:
+        decision = chat_guard(Path(a.root), Path(a.inbox), json.loads(sys.stdin.read() or "{}"), room=a.room)
+    except Exception as exc:
+        print(f"첨부 확인 실패: {exc}", file=sys.stderr)
+        return 2
+    if decision:
+        print(json.dumps(decision, ensure_ascii=False))
+    return 0

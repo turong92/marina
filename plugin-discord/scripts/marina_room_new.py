@@ -7,10 +7,12 @@ import marina_discord_rest as mdr
 import marina_engine_claude as mec
 import marina_room_tools as mrt
 import marina_tmux as mtx
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -648,3 +650,56 @@ def cmd_ls() -> list[dict[str, Any]]:
             ids = None                       # Discord 를 못 봐도 목록은 보여준다
     return [dict(s, alive=ms.tmux_alive(str(s.get("tmux") or "")), alias=mst.room_alias_of(s),
                  channel=None if ids is None else str(s.get("channelId")) in ids) for s in items]
+
+
+# ── 명령줄(marina session lobby·new·ls) — marina_session.main 이 부른다 ────────────────
+
+def cli_lobby(a: Any) -> None:
+    import marina_session as ms
+    if a.project and not mth.is_chat_project(a.project):
+        r = cmd_dev_lobby(a.project)
+        print(f"✓ 로비: #{mru.DEV_LOBBY_CHANNEL} ({a.project})")
+        print(f"  Discord: {r['url']}")
+        return
+    lobby_project = a.project or mdr.CHAT_PROJECT
+    if any(s.get("kind") == "chat-lobby" and s.get("project") == lobby_project for s in ms.load_sessions()):
+        raise mst.SessionError("로비가 이미 있어 ('marina session ls' 로 확인)")
+    r = cmd_new_chat(mru.LOBBY_TASK, lobby=True, project=lobby_project)
+    print(f"✓ 로비: #{mru.LOBBY_CHANNEL}")
+    print(f"  Discord: {r['url']}")
+    if r["warning"]:
+        print("  ⚠ " + r["warning"], file=sys.stderr)
+
+
+def cli_new(a: Any) -> None:
+    import marina_session as ms
+    r = ms.cmd_new(a.project, a.task, a.base, start=not a.no_start, from_id=a.from_id, title=a.title, codex=a.codex,
+                   gemini=a.gemini)
+    print(f"✓ 세션: {r['project']}/{r['task']}")
+    print(f"  Discord: {r['url']}")
+    if r.get("kind") == "chat":
+        print(f"  폴더: {r['root']}")
+        if not r["warning"]:
+            print(f"  {r['project'].upper()} 카테고리는 {r['project']} 역할에게만 보여 — "
+                  f"여기에 들일 사람에게 Discord 에서 {r['project']} 역할만 붙이면 돼")
+    elif r.get("rcName"):
+        print(f"  Remote Control: {r['rcName']}  (claude.ai/code · 모바일 앱)")
+    if r.get("tmux"):
+        print(f"  들여다보기: marina session attach {r['project']}/{r['task']}  (나오기: Ctrl-b d)")
+    if r["warning"]:
+        print("  ⚠ " + r["warning"], file=sys.stderr)
+
+
+def cli_ls(a: Any) -> None:
+    import marina_daemon as mdm
+    if not a.json:
+        mdm._off_notice()
+    rows = cmd_ls()
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    elif not rows:
+        print("세션 없음")
+    for s in ([] if a.json else rows):
+        ch = "채널 ?" if s["channel"] is None else ("채널 있음" if s["channel"] else "채널 없음")
+        name = mst.room_label(f"{s['project']}/{s['task']}", alias=s.get("alias") or "")
+        print(f"{name}\t{'켜짐' if s['alive'] else '꺼짐'}\t{ch}\t{s['root']}")
