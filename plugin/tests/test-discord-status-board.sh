@@ -14,6 +14,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
 import marina_discord_wake as mw
 fd = Path(sys.argv[1])
 fails = []
@@ -101,7 +102,7 @@ check(not resumed and not [x for x in log()[n:] if x["m"] == "POST"], "쉬던 �
 (sd / "turn-at").write_text(str(time.time() - 120))
 st = ms._activity_state(sd); st["since"] = time.time() - 3 * 3600; ms._write_json(sd / "activity.json", st)
 os.utime(sd / "activity-at", (time.time() - 3 * 3600, time.time() - 3 * 3600))
-info = mb._turn_info(ms._activity_state(sd), sd)
+info = marina_board._turn_info(ms._activity_state(sd), sd)
 check(not info["ask"] and not info["doing"] and abs(time.time() - info["since"] - 120) < 5, f"지난 지시 버림·이번 턴 시작: {info}")
 check(info["quiet"] < 200, f"조용함은 이번 턴부터: {info['quiet']}")
 # (리뷰 I2) 작업 줄이 많고 길어도 한 메시지 4000자 안
@@ -126,6 +127,26 @@ n = len(log()); spawned[0]()
 check(not resumed and not [x for x in log()[n:] if x["m"] == "POST"], "그사이 다시 떴으면 켜지도 알리지도 않는다(리뷰 M2)")
 # (리뷰 M4) 목록에서 빠진 방은 잊는다
 mb.crash_tick([], mem, t0 + 200); check(not mem, f"빠진 방 정리: {mem}")
+# board.json — 일함·질문 대기·하위 에이전트 있음(+잠든 방은 빠짐)이 모도리 tasks.json 모양으로 써진다
+bj_now = time.time()
+bj = {"sessions": [
+    busy_row(ref="p/work", channelId="11", ask="작업 지시", since=bj_now - 60, doing="🔧 테스트 중", quiet=5.0, tasks=[]),
+    {"ref": "p/ask", "channelId": "12", "alive": True, "busy": False, "bg": False, "asking": True, "permission": False, "tasks": []},
+    {"ref": "p/team", "channelId": "13", "alive": True, "busy": False, "bg": True, "asking": False, "permission": False,
+     "tasks": [{"kind": "agent", "id": "a1", "desc": "조사", "role": "researcher", "state": "work"},
+               {"kind": "shell", "id": "s1", "desc": "빌드"}]},
+    srow("p/sleep", "14")]}
+marina_board.write_board(bj)
+bf = json.loads((ms.marina_home() / "board.json").read_text())
+by = {s["id"]: s for s in bf["sessions"]}
+check(bf["staleMinutes"] == 2 and set(by) == {"room:p/work", "room:p/ask", "room:p/team", "room:p/team/agent:a1"},
+      f"board.json 줄(잠든 방·셸은 줄이 아니다): {sorted(by)}")
+check(by["room:p/work"]["state"] == "working" and by["room:p/work"]["title"] == "작업 지시"
+      and by["room:p/work"]["progress"] == "🔧 테스트 중" and by["room:p/work"]["assignee"] == "p/work", f"일하는 방: {by.get('room:p/work')}")
+check(by["room:p/ask"]["state"] == "needs_input" and by["room:p/team"]["state"] == "waiting", "질문 대기=needs_input · 하위 에이전트=waiting")
+check(by["room:p/team/agent:a1"]["parent"] == "room:p/team" and by["room:p/team/agent:a1"]["assignee"] == "researcher"
+      and by["room:p/team/agent:a1"]["state"] == "working", f"하위 에이전트 줄: {by.get('room:p/team/agent:a1')}")
+check(not (ms.marina_home() / "board.json.tmp").exists(), "임시 파일은 rename 으로 사라진다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

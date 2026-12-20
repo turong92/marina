@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 import marina_discord_boxes
+import marina_board_agents
+import marina_board
 import marina_engine
 import marina_session as ms
 
@@ -87,28 +89,6 @@ def owner_ids(cfg: dict[str, Any]) -> list[str]:
     return out
 
 
-def claude_usage() -> list[dict[str, Any]]:
-    try:
-        import marina_discord_usage        # discord 자기 사본(분리 B) — 대시보드 코드를 안 부른다
-        return marina_discord_usage.claude_windows()
-    except Exception:
-        return []
-
-
-_usage_cache: dict[str, Any] = {"at": 0.0, "val": []}
-
-
-def _row_account(rec: dict[str, Any], alive: bool) -> str:
-    """방 줄 계정 — 떠 있으면 실제로 띄운 계정, 잠들었으면 다음에 깨어날 계정(토큰이 없으면 a 로 뜨니 a)."""
-    if rec.get("kind") in ms.CHAT_KINDS or not marina_engine.engine_of(rec).HAS_ACCOUNTS:     # 제미나이 방의 account-running("gemini")은 계정이 아니다
-        return ms.ACCOUNT_DEFAULT
-    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    if alive:
-        return ms.running_account(sd)
-    n = ms.account_of(sd)
-    return n if ms.account_token_file(n) is not None else ms.ACCOUNT_DEFAULT
-
-
 _TOPIC_ACCOUNT = ms.TOPIC_ACCOUNT     # 정규식은 marina_session 에 하나(📦 보관 접두와 순서를 같이 맞추려고)
 
 
@@ -152,60 +132,6 @@ def account_tick() -> None:
         (sd / "account-label-shown").write_text(label + "\n", encoding="utf-8")
 
 
-def account_usage() -> dict[str, list[dict[str, Any]]]:
-    """토큰 계정(a 말고)마다 5시간·주간 창 — 응답 헤더로 읽고 10분 캐시(marina_discord_usage.token_windows)."""
-    out: dict[str, list[dict[str, Any]]] = {}
-    try:
-        import marina_discord_usage
-        for n in ms.accounts()[1:]:
-            f = ms.account_token_file(n)
-            if f is not None:
-                out[n] = marina_discord_usage.token_windows(n, f, ms.accounts_dir())
-    except Exception as exc:
-        _log(f"account_usage failed: {type(exc).__name__}")
-    return out
-
-
-LOGIN_WARN_S = 3 * 86400     # 로그인 만료가 이만큼 안으로 오면 #상태 사용량 줄에 🔑(형 2026-11-17 "갱신해야되는거도 상태 채널에")
-LOGIN_TTL = 600.0            # claude auth status 는 프로세스 하나 — 10분에 한 번만
-TOKEN_LIFE_S = 365 * 86400   # claude setup-token 토큰은 1년
-_login_cache: dict[str, Any] = {"at": 0.0, "a": 0.0}
-
-
-def _parse_login_expiry(out: str) -> float:
-    """claude auth status(JSON)의 loginExpiresAt → epoch. 모르면 0."""
-    try:
-        v = json.loads(out).get("loginExpiresAt")
-        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp() if v else 0.0
-    except (ValueError, TypeError, AttributeError):
-        return 0.0
-
-
-def login_expiry() -> dict[str, float]:
-    """계정별 로그인 만료 시각. a = claude auth status(10분 캐시), 토큰 계정 = 토큰 파일 만든 때 + 1년."""
-    now = time.time()
-    if now - _login_cache["at"] > LOGIN_TTL:
-        _login_cache["at"] = now
-        def probe() -> None:      # 뒤에서 — #상태 갱신 루프를 claude 기동(수 초)만큼 막지 않게. 이번 판은 지난 값
-            try:
-                env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
-                r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=20,
-                                   cwd=str(Path.home()), env=env)
-                _login_cache["a"] = _parse_login_expiry(r.stdout)
-            except (OSError, subprocess.SubprocessError):
-                pass
-        _spawn_bg(probe)
-    out = {ms.ACCOUNT_DEFAULT: float(_login_cache["a"])}
-    for n in ms.accounts()[1:]:
-        f = ms.account_token_file(n)
-        if f is not None:
-            try:
-                out[n] = f.stat().st_mtime + TOKEN_LIFE_S
-            except OSError:
-                pass
-    return out
-
-
 LOGIN_RENEW_RETRY_S = 6 * 3600   # 자동 연장이 실패하면(Aside 꺼짐 등) 이만큼 뒤에 다시 — 🔑 경고는 #상태에 계속 남는다
 _renew_state: dict[str, Any] = {"at": float("-inf"), "running": False}
 
@@ -220,27 +146,20 @@ def _run_login_renew() -> bool:
 def login_renew_tick(now: float, expiry=None, run=None, spawn=None) -> bool:
     """A 계정 로그인 만료가 사흘 안이면 묻지 않고 자동으로 연장한다(형 2026-11-17 "나한테 물어보지말고 너가 자동으로 연장").
     뒤 스레드에서 한 번에 하나, 실패하면 6시간 뒤 다시. 성공하면 만료 캐시를 비워 #상태 🔑 가 바로 사라지게."""
-    exp = float(((expiry or login_expiry)() or {}).get(ms.ACCOUNT_DEFAULT) or 0)
-    if not exp or exp - now > LOGIN_WARN_S or _renew_state["running"] or now - _renew_state["at"] < LOGIN_RENEW_RETRY_S:
+    exp = float(((expiry or marina_board.login_expiry)() or {}).get(ms.ACCOUNT_DEFAULT) or 0)
+    if not exp or exp - now > marina_board.LOGIN_WARN_S or _renew_state["running"] or now - _renew_state["at"] < LOGIN_RENEW_RETRY_S:
         return False
     _renew_state.update(at=now, running=True)
     def job() -> None:
         try:
             if (run or _run_login_renew)():
-                _login_cache["at"] = 0.0
+                marina_board._login_cache["at"] = 0.0
         except Exception as exc:
             _log(f"login_renew job failed: {type(exc).__name__}")
         finally:
             _renew_state["running"] = False
     (spawn or _spawn_bg)(job)
     return True
-
-
-def _usage() -> list[dict[str, Any]]:
-    now = time.time()
-    if now - _usage_cache["at"] > USAGE_TTL:
-        _usage_cache.update(at=now, val=claude_usage())
-    return _usage_cache["val"]
 
 
 _SPINNER = re.compile(r"^\S\s+\S.*…\s*\((?:\d|esc to interrupt)")
@@ -300,106 +219,6 @@ def _claude_ctx_percent(rec: dict[str, Any]) -> float | None:
         return None
 
 
-_BG_SHELL = re.compile(r"Command running in background with ID: (\w+)")
-_BG_AGENT = re.compile(r"agentId: (\w+)")
-_BG_MOVED = re.compile(r"moved to the background \(ID: (\w+)\)")   # 시간 초과로 하네스가 백그라운드로 옮긴 명령(실측)
-_MONITOR_START = re.compile(r"Monitor started \(task (\w+)(?:, (?:timeout (\d+)ms|expires in ([^)]*)))?")
-_MONITOR_DEFAULT_S = 3600.0        # 만료 시각을 못 읽으면 이만큼 지나야 끝난 것으로(막는 쪽)
-_TASK_DONE = re.compile(r"<task-id>(\w+)</task-id>.*?<status>(\w+)</status>", re.S)
-
-
-def _texts(content: Any) -> list[str]:
-    if isinstance(content, str):
-        return [content]
-    if isinstance(content, list):
-        return [str(b.get("text") or "") for b in content if isinstance(b, dict)]
-    return []
-
-
-def background_tasks(transcript: Path) -> list[dict[str, Any]]:
-    """지금 뒤에서 도는 일(백그라운드 셸·서브에이전트) = 기록에서 시작됨 − 끝남 알림. 기록 끝 2MB 만 본다."""
-    started, done = _scan_tasks(transcript)
-    return [t for i, t in started.items() if i not in done]
-
-
-def _scan_tasks(transcript: Path, monitors: "dict[str, dict[str, Any]] | None" = None) -> tuple[dict[str, dict[str, Any]], set[str]]:
-    """monitors 를 주면 Monitor 도구로 건 감시({id: {"at": 시작 시각(0=모름), "ttl": 만료까지 초}})도 채운다 — 셸·에이전트 목록과는 따로(대시보드 표시를 안 바꾼다)."""
-    try:
-        data = _tail_text(transcript)          # 끝 2MB 만 seek 로(통째로 읽지 않는다)
-    except OSError:
-        return {}, set()
-    descs: dict[str, str] = {}
-    bg_use: dict[str, str] = {}          # tool_use_id → 'shell'|'agent' (백그라운드로 띄운 것만, 리뷰 I1)
-    started: dict[str, dict[str, Any]] = {}
-    done: set[str] = set()
-    for raw in data.splitlines():
-        if "<task-id>" in raw:
-            for m in _TASK_DONE.finditer(raw.replace("\\n", "\n")):
-                if m.group(2) != "running":
-                    done.add(m.group(1))
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        content = ((row.get("message") or {}) if isinstance(row, dict) else {}).get("content")
-        if not isinstance(content, list):
-            continue
-        for b in content:
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
-                descs[str(b.get("id"))] = str(b["input"].get("description") or b.get("name") or "")
-                if b["input"].get("run_in_background") and b.get("name") in ("Bash", "Agent", "Task"):
-                    bg_use[str(b.get("id"))] = "shell" if b.get("name") == "Bash" else "agent"
-                elif b.get("name") == "Bash":
-                    bg_use[str(b.get("id"))] = "moved"
-                if b.get("name") == "Monitor":
-                    bg_use[str(b.get("id"))] = "monitor"
-                if b.get("name") in ("TaskStop", "KillShell", "KillBash"):    # 손으로 끈 건 알림이 없다(실측)
-                    done.add(str(b["input"].get("task_id") or b["input"].get("shell_id") or b["input"].get("bash_id") or ""))
-            elif b.get("type") == "tool_result":
-                # 백그라운드로 띄운 도구의 결과만 — 동기 에이전트 결과·파일 내용 속 같은 글자는 무시(리뷰 I1)
-                kind = bg_use.get(str(b.get("tool_use_id")))
-                if not kind:
-                    continue
-                if kind == "monitor":
-                    for t in _texts(b.get("content")):
-                        m = _MONITOR_START.search(t)
-                        if m and monitors is not None:
-                            monitors[m.group(1)] = {"at": _row_time(row), "ttl": float(m.group(2)) / 1000.0 if m.group(2) else _MONITOR_DEFAULT_S}
-                    continue
-                rx = {"shell": _BG_SHELL, "agent": _BG_AGENT, "moved": _BG_MOVED}[kind]
-                for t in _texts(b.get("content")):
-                    for m in rx.finditer(t):
-                        started[m.group(1)] = {"id": m.group(1), "kind": "agent" if kind == "agent" else "shell",
-                                               "desc": descs.get(str(b.get("tool_use_id")), "")}
-    return started, done
-
-
-def _task_output(transcript: Path, task_id: str) -> Path | None:
-    base = Path(os.environ.get("MARINA_CLAUDE_TMP") or "/private/tmp")
-    hits = list(base.glob(f"claude-*/{transcript.parent.name}/{transcript.stem}/tasks/{task_id}.output"))
-    return hits[0] if hits else None
-
-
-def _agent_last_words(transcript: Path, task_id: str) -> str:
-    p = transcript.parent / transcript.stem / "subagents" / f"agent-{task_id}.jsonl"
-    try:
-        lines = p.read_bytes()[-300_000:].decode("utf-8", "replace").splitlines()
-    except OSError:
-        return ""
-    for raw in reversed(lines):
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if row.get("type") == "assistant":
-            t = " ".join(x for x in _texts((row.get("message") or {}).get("content")) if x).strip()
-            if t:
-                return t
-    return ""
-
-
 _SHELLS = re.compile(r"(?:· |\b)(\d+) shells?\b")
 
 
@@ -447,116 +266,6 @@ def _pane_team(name: str) -> list[dict[str, Any]]:
     return out
 
 
-AGENT_STALL = 600.0      # 에이전트 기록이 이만큼 안 움직이면 '일하는 중'이 아니라 '멈춤'(화면의 마지막 진행 문구는 그대로 남는다)
-_IDLE_WORD = re.compile(r"\bidle\s*$")
-
-
-def _mark_agents(tr: Path | None, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """에이전트마다 state — work(일함) · rest(화면에 idle, 끝났거나 쉼) · stall(기록이 AGENT_STALL 넘게 안 움직임, age 초).
-    판정할 신호가 없으면(기록 파일을 못 찾음) 일하는 것으로 둔다 — 없는 걸 있다고 숨기지 않게."""
-    d = tr.parent / tr.stem / "subagents" if tr else None
-    names: dict[str, float] = {}
-    if d:
-        try:
-            for m in d.glob("agent-*.meta.json"):
-                try:
-                    nm = str((json.loads(m.read_text()) or {}).get("name") or "")
-                    names[nm] = max(names.get(nm, 0.0), m.with_name(m.name[:-len(".meta.json")] + ".jsonl").stat().st_mtime)
-                except (OSError, ValueError, AttributeError):
-                    pass
-        except OSError:
-            pass
-    now = time.time()
-    for t in tasks:
-        if t["kind"] != "agent":
-            continue
-        t["state"] = "work"
-        if t.get("pane") and _IDLE_WORD.search(t["desc"]):
-            t["state"] = "rest"
-            continue
-        mt = names.get(str(t.get("name") or t["id"]))
-        if mt is None and d and not t.get("pane"):
-            try:
-                mt = (d / f"agent-{t['id']}.jsonl").stat().st_mtime
-            except OSError:
-                pass
-        if mt is not None and now - mt > AGENT_STALL:
-            t["state"], t["age"] = "stall", now - mt
-    return tasks
-
-
-def _working(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [t for t in tasks if t.get("state", "work") == "work"]
-
-
-def live_tasks(rec: dict[str, Any]) -> list[dict[str, Any]]:
-    """기록만 믿으면 틀린다 — 재시작으로 죽은 셸은 끝남 알림이 없다(실측). 셸은 화면의 'N shell' 수만큼(최근 것),
-    에이전트는 지금 세션이 뜬 뒤 기록이 움직인 것만."""
-    tr = _session_transcript(rec)
-    if not tr:
-        return _mark_agents(None, _pane_team(str(rec.get("tmux") or "")))
-    started, done = _scan_tasks(tr)
-    tasks = [t for i, t in started.items() if i not in done]
-    n = _pane_shells(str(rec.get("tmux") or ""))
-    shells = [t for t in tasks if t["kind"] == "shell"]
-    keep = {t["id"] for t in (shells[-n:] if n else [])}
-    born = _session_born(str(rec.get("tmux") or ""))
-    for t in tasks:
-        if t["kind"] == "agent":
-            # 지금 세션(tmux)이 뜬 뒤에 움직인 에이전트만 — 그 전 것은 재시작으로 죽었다(알림이 안 와 있을 뿐)
-            p = tr.parent / tr.stem / "subagents" / f"agent-{t['id']}.jsonl"
-            try:
-                if p.stat().st_mtime >= born:
-                    keep.add(t["id"])
-            except OSError:
-                pass
-    out = [t for t in tasks if t["id"] in keep]
-    seen = {t["id"] for t in out}
-    out += [t for t in _recent_agents(tr, born) if t["id"] not in seen and t["id"] not in done]
-    return _mark_agents(tr, out + _pane_team(str(rec.get("tmux") or "")))
-
-
-AGENT_FRESH = 300.0      # 빌드·긴 도구 호출로 몇 분 조용한 에이전트도 — 끝난 것은 끝남 알림으로 뺀다(리뷰 I2)
-
-
-def _recent_agents(tr: Path, born: float = 0.0, fresh: float = AGENT_FRESH) -> list[dict[str, Any]]:
-    """subagents/ 에서 최근 움직인 에이전트 = 도는 중. 띄운 줄이 기록 끝 2MB 밖이거나(긴 세션) 팀·중첩 에이전트라
-    agentId 형식이 아니어도 잡힌다(실사용: ovation 19MB 기록, 팀장 에이전트가 띄운 손자 에이전트). 설명은 .meta.json."""
-    d = tr.parent / tr.stem / "subagents"
-    now, out = time.time(), []
-    try:
-        files = list(d.glob("agent-*.jsonl"))
-    except OSError:
-        return []
-    for f in files:
-        try:
-            m = f.stat().st_mtime
-        except OSError:
-            continue
-        if now - m > fresh or m < born:
-            continue
-        try:
-            meta = json.loads(f.with_suffix(".meta.json").read_text())
-        except (OSError, ValueError):
-            meta = {}
-        if not isinstance(meta, dict):
-            meta = {}
-        out.append({"id": f.stem[len("agent-"):], "kind": "agent", "desc": str(meta.get("description") or meta.get("name") or "")[:80],
-                    # 팀 에이전트의 agentType 은 붙인 이름이다 — 역할은 customAgentType 에(실측 2026-10-06)
-                    "role": str(meta.get("customAgentType") or meta.get("agentType") or ""), "model": str(meta.get("model") or ""),
-                    "name": str(meta.get("name") or "")})
-    return out
-
-
-def _has_recent_agents(rec: dict[str, Any]) -> bool:
-    """4초 판정용 — 파일이 사라지는 경합 등으로 루프를 막지 않게 실패는 '없음'(리뷰 I3)."""
-    try:
-        tr = _session_transcript(rec)
-        return bool(tr and _recent_agents(tr, _session_born(str(rec.get("tmux") or ""))))
-    except Exception:
-        return False
-
-
 _PERM = re.compile(r"^\s*❯\s*1\.\s")
 
 
@@ -567,106 +276,6 @@ def _pane_permission(name: str) -> bool:
         return False
     lines = (ms._tmux("capture-pane", "-p", "-t", name).stdout or "").rstrip().splitlines()[-12:]
     return any("Do you want to " in l for l in lines) and any(_PERM.match(l) for l in lines)
-
-
-def snapshot(full: bool = True) -> dict[str, Any]:
-    """full=False: 4초마다 도는 가벼운 판정(작업 중 여부만). ctx·사용량·서버는 그릴 때만."""
-    rows = []
-    import marina_discord_wake as mw
-    try:
-        wake_on = mw.enabled(ms.load_config())
-    except ms.SessionError:
-        wake_on = False
-    for rec in ms.load_sessions():
-        if str(rec.get("kind") or "").endswith("lobby") or not rec.get("channelId"):
-            continue
-        alive, busy = _room_busy(rec)
-        if busy and _hook_asking(rec):        # 질문 훅이 Discord 답을 기다리는 중 — 화면은 '훅 실행 중'이지만 일하는 게 아니다
-            busy = False
-        bg = alive and (_pane_shells(str(rec.get("tmux") or "")) > 0 or bool(_working(live_tasks(rec)))
-                        or (not busy and _has_recent_agents(rec)))
-        sdir = Path(str(rec.get("stateDir") or "/nonexistent"))
-        act = ms._activity_state(sdir)
-        rows.append({"ref": f"{rec.get('project')}/{rec.get('task')}", "channelId": str(rec["channelId"]),
-                     "alive": alive, "busy": busy, "bg": bg, "emoji": str(act.get("emoji") or "") if busy else "",
-                     "wakeable": (not alive) and wake_on and (Path(str(rec.get("root") or "/nonexistent")).is_dir() or bool(rec.get("archived"))),   # 글을 쓰면 깨어나는 방
-                     "ctx": _ctx_percent(rec) if alive and full else None,
-                     "tasks": live_tasks(rec) if alive and full else [],
-                     "asking": alive and full and (Path(str(rec.get("stateDir") or "/nonexistent")) / "question.json").exists(),
-                     "permission": alive and full and _pane_permission(str(rec.get("tmux") or "")),
-                     "account": _row_account(rec, alive), "codex": marina_engine.engine_of(rec).HAS_OWN_HUB,
-                     **(_turn_info(act, sdir) if busy and full else {})})
-        # (실사용 11-30) 답을 다 한 뒤 자동 압축이 돌면 지난 지시가 붙은 '작업 중'으로 보여 '아직 답변 중?'으로 읽혔다
-        if busy and full and marina_engine.engine_of(rec).WATCHES_PANE and "Compacting conversation" in _status_line(str(rec.get("tmux") or "")):
-            rows[-1].update(emoji="🗜", ask="", doing="대화 압축 중")
-    if not full:
-        # 뒤에서 도는 일(셸·팀 에이전트)도 '바쁨'으로 쳐서 #상태를 30초마다 — 끝나면 바로 보이게(입력 중 표시는 busy·도는 에이전트만)
-        return {"sessions": rows, "anyBusy": any(r["busy"] or r["bg"] for r in rows)}
-    try:
-        free = shutil.disk_usage(str(Path.home())).free
-    except OSError:
-        free = 0
-    try:
-        load = os.getloadavg()[0]
-    except OSError:
-        load = 0.0
-    use = _usage()
-    try:
-        ru = role_usage(_week_start(use))
-    except Exception:
-        ru = []
-    try:
-        stats = sys_stats()
-    except Exception:
-        stats = {}
-    try:
-        boxes = marina_discord_boxes.box_stats(ms.load_config())
-    except Exception:
-        boxes = []
-    try:
-        import marina_resources
-        resources = marina_resources.cached_text(ms.load_sessions())
-    except Exception:
-        resources = ""
-    try:
-        expiry = login_expiry()
-    except Exception:
-        expiry = {}
-    try:
-        import marina_gemini
-        gemini = marina_gemini.rate_windows()
-        agy_claude = marina_gemini.claude_windows()
-    except Exception:
-        gemini, agy_claude = [], []
-    try:
-        images = marina_gemini.images_today()
-    except Exception:
-        images = {}
-    return {**stats, "usage": use, "accountUsage": account_usage(), "loginExpiry": expiry, "roleUsage": ru, "geminiUsage": gemini, "agyClaudeUsage": agy_claude, "geminiImages": images, "diskFree": free, "load": load, "sessions": rows,
-            "boxes": boxes, "resources": resources, "hostName": str(ms.load_config().get("statusHostName") or ""),
-            "anyBusy": any(r["busy"] for r in rows)}
-
-
-def _turn_info(act: dict[str, Any], sdir: Path) -> dict[str, Any]:
-    """작업 중 줄에 붙일 것 — 받은 지시 첫 줄·시작 시각·지금 하는 일·마지막으로 도구를 쓴 뒤 지난 초(진행 훅이 activity-at 을 만진다)."""
-    def num(name: str) -> float:
-        try:
-            return float((sdir / name).read_text())
-        except (OSError, ValueError):
-            return 0.0
-    try:
-        moved = (sdir / "activity-at").stat().st_mtime
-    except OSError:
-        moved = 0.0
-    turn = num("turn-at")
-    since = act.get("since") if isinstance(act.get("since"), (int, float)) else 0.0
-    out = {"ask": str(act.get("ask") or ""), "since": since or None, "doing": str(act.get("doing") or "")}
-    if turn and since < turn - 2:
-        # 이번 턴은 디스코드에서 오지 않았다(이어받기·재촉·터미널) — 진행 훅이 안 돌아 지난 지시가 남아 있다(리뷰 I1)
-        out = {"ask": "", "since": turn, "doing": ""}
-    last = max(moved, turn)
-    out["quiet"] = max(0.0, time.time() - last) if last else None
-    return out
 
 
 def _gemini_krw() -> float:
@@ -717,7 +326,7 @@ def _count(cs: list[dict[str, Any]]) -> int:
 
 
 def _tasks_tag(r: dict[str, Any]) -> str:
-    t = _working(r.get("tasks") or [])
+    t = marina_board_agents._working(r.get("tasks") or [])
     sh, ag = sum(x["kind"] == "shell" for x in t), sum(x["kind"] == "agent" for x in t)
     tag = "  " + " ".join(([f"⏳{sh}"] if sh else []) + ([f"🤖{ag}"] if ag else [])) if t else ""
     # 본체는 쉬는데 에이전트가 멈춰 있으면 줄 끝에 ⏸ — 일하는 중으로 오해하지 않게
@@ -844,7 +453,7 @@ def _render(snap: dict[str, Any], lean: bool) -> list[dict[str, Any]]:
         elif "fiveHour" in by:
             use = f"{tag}5시간 `{_bar(pct['fiveHour'])}` {pct['fiveHour']}%{rs('fiveHour')}"
         exp = float(expiry.get(acct) or 0)
-        warn = ("" if not exp or exp - now > LOGIN_WARN_S else
+        warn = ("" if not exp or exp - now > marina_board.LOGIN_WARN_S else
                 "  ·  🔑 로그인 만료됨 — 갱신 필요" if exp <= now else f"  ·  🔑 로그인 만료 <t:{int(exp)}:R>")
         return (use or (tag + "알 수 없음")) + warn
     others = snap.get("accountUsage") or {}
@@ -868,8 +477,8 @@ def _render(snap: dict[str, Any], lean: bool) -> list[dict[str, Any]]:
     rows = [dict(r, busy=True, emoji="❓") if r.get("asking") and not r["busy"] else r for r in rows]   # 답 기다리는 질문
     rows = [dict(r, busy=True, emoji="🔐") if r.get("permission") and not r["busy"] else r for r in rows]   # 터미널 권한 창
     busy = [r for r in rows if r["busy"]]
-    bg = [r for r in rows if r["alive"] and not r["busy"] and _working(r.get("tasks") or [])]
-    idle = [r for r in rows if r["alive"] and not r["busy"] and not _working(r.get("tasks") or [])]
+    bg = [r for r in rows if r["alive"] and not r["busy"] and marina_board_agents._working(r.get("tasks") or [])]
+    idle = [r for r in rows if r["alive"] and not r["busy"] and not marina_board_agents._working(r.get("tasks") or [])]
     asleep = [r for r in rows if not r["alive"] and r.get("wakeable")]
     off = [r for r in rows if not r["alive"] and not r.get("wakeable")]
     # 메시지당 구성요소 40개(중첩 포함) — 아래 백그라운드 머리·'외 N개'·대기·잠듦·꺼짐·꼬리말 몫(9)을 남기고 넘치면 '외 N개'(리뷰 I2)
@@ -981,65 +590,6 @@ def crash_tick(rows: list[dict[str, Any]], mem: dict[str, dict[str, Any]], now: 
         mem.pop(ch, None)
         resumed += 1
         _spawn_bg(lambda rec=rec, ref=str(r.get("ref") or ""), ch=ch: _crash_resume(rec, ref, ch, now))
-
-
-def _cmd_out(argv: list[str]) -> str:
-    try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=3).stdout or ""
-    except Exception:
-        return ""
-
-
-def heavy_counts() -> "tuple[int, int] | None":
-    """무거운 명령 줄(heavy — 맥 전체에서 빌드·테스트를 동시에 몇 개만)의 (실행, 대기) 수. 줄 장치가 없으면 None.
-    상태 폴더의 파일만 읽는다(잠금은 건드리지 않는다): slot-N.json 은 자리를 쥔 동안만, waiting-<pid>.json 은 기다리는 동안만 있다.
-    죽은 프로세스가 남긴 파일은 세지 않는다."""
-    d = Path(os.environ.get("HEAVY_HOME") or Path.home() / ".local/state/heavy")
-    if not d.is_dir():
-        return None
-
-    def alive(pid: Any) -> bool:
-        try:
-            os.kill(int(pid), 0)
-            return True
-        except PermissionError:
-            return True
-        except (OSError, ValueError, TypeError, OverflowError):
-            return False
-    running = waiting = 0
-    for f in d.glob("slot-*.json"):
-        try:
-            running += alive(json.loads(f.read_text(encoding="utf-8")).get("pid"))
-        except (OSError, ValueError, AttributeError):
-            pass
-    for f in d.glob("waiting-*.json"):
-        waiting += alive(f.stem[len("waiting-"):])
-    return running, waiting
-
-
-def sys_stats() -> dict[str, Any]:
-    """CPU·메모리 — 못 읽은 값은 None(그 항목은 안 그린다). 맥 기준이고 리눅스에서는 CPU 만 나온다."""
-    out: dict[str, Any] = {"cpu": None, "ncpu": os.cpu_count() or None, "memUsed": None, "memLevel": None, "memTotal": None,
-                           "swapUsed": None, "swapTotal": None, "heavy": heavy_counts()}
-    try:                                   # 모든 프로세스의 %CPU 합 ÷ 코어 수 = 전체 중 몇 %
-        out["cpu"] = sum(float(x) for x in _cmd_out(["ps", "-A", "-o", "%cpu="]).split()) / (out["ncpu"] or 1)
-    except ValueError:
-        pass
-    m = re.search(r"free percentage:\s*(\d+)%", _cmd_out(["memory_pressure"]))
-    if m:
-        out["memUsed"] = 100.0 - float(m.group(1))
-    lv = _cmd_out(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).strip()
-    if lv.isdigit():
-        out["memLevel"] = int(lv)          # 1 정상 · 2 경고 · 4 위험(macOS 가 스스로 매긴다)
-    t = _cmd_out(["sysctl", "-n", "hw.memsize"]).strip()
-    if t.isdigit():
-        out["memTotal"] = float(t)
-    m = re.search(r"total = ([\d.]+)([MG]).*?used = ([\d.]+)([MG])", _cmd_out(["sysctl", "-n", "vm.swapusage"]))
-    if m:
-        unit = lambda u: 1 << 30 if u == "G" else 1 << 20
-        out["swapTotal"] = float(m.group(1)) * unit(m.group(2))
-        out["swapUsed"] = float(m.group(3)) * unit(m.group(4))
-    return out
 
 
 def _g(n: float) -> str:
@@ -1176,7 +726,11 @@ def dashboard_tick(st: dict[str, Any], snap: dict[str, Any] | None = None, codex
     dc = _dc(cfg)
     if not st:
         st.update(_load_state().get(key) or {})
-    snap = board_snap(snap or snapshot(), codex)
+    if not snap:
+        snap = marina_board.snapshot()
+        if not codex:
+            marina_board.write_board(snap)       # board.json — 30초 렌더가 만든 이 snapshot 으로(새 수집을 따로 돌리지 않는다)
+    snap = board_snap(snap, codex)
     comps = render(snap)
     body = json.dumps(comps, ensure_ascii=False, sort_keys=True)
     if body == st.get("body") and st.get("messageId"):
@@ -1297,8 +851,8 @@ def meter_tick(meters: dict[str, dict[str, Any]]) -> None:
     """사용량 숫자판 — 형만 보이는 빈 카테고리 이름에 5시간·주간 %."""
     cfg = ms.load_config()
     dc = _dc(cfg)
-    others = account_usage()
-    plan = [("", ms.account_label(ms.ACCOUNT_DEFAULT) if others else "", claude_usage())]      # 계정이 둘 이상이면 계정 글자를 붙인다
+    others = marina_board.account_usage()
+    plan = [("", ms.account_label(ms.ACCOUNT_DEFAULT) if others else "", marina_board.claude_usage())]      # 계정이 둘 이상이면 계정 글자를 붙인다
     plan += [(f"{n}:", ms.account_label(n), ws) for n, ws in sorted(others.items())]
     saved = _load_state()
     for pos, (prefix, label, ws) in enumerate(plan):
@@ -1428,7 +982,7 @@ def view(channel: str, user: str) -> str:
     if not _allowed(rec, channel, user, _dc(ms.load_config())):
         return "볼 권한이 없어"
     tr = _session_transcript(rec)
-    tasks = _view_agents(tr, live_tasks(rec)) if tr else []
+    tasks = _view_agents(tr, marina_board_agents.live_tasks(rec)) if tr else []
     if not tasks or not tr:
         return "지금 뒤에서 도는 일은 없어"
     parts = []
@@ -1442,7 +996,7 @@ def view(channel: str, user: str) -> str:
         if t["kind"] == "agent" and not t.get("pane") and t.get("now"):
             room = max(40, room - len(f"\n지금: {_clean(_pane_now(t['now']))}"))      # 지금: 줄도 예산에 넣는다
         if t["kind"] == "shell":
-            p = _task_output(tr, t["id"])
+            p = marina_board_agents._task_output(tr, t["id"])
             try:
                 tail = _clean(p.read_bytes()[-4000:].decode("utf-8", "replace")) if p else ""
             except OSError:
@@ -1452,7 +1006,7 @@ def view(channel: str, user: str) -> str:
         elif t.get("pane"):
             parts.append(head + (f"\n지금: {_clean(_pane_now(t['desc']))}" if t["desc"] else "\n-# 아직 말 없음"))
         else:
-            words = _clean(_words_line(_agent_last_words(tr, t["id"])))[:room]
+            words = _clean(_words_line(marina_board_agents._agent_last_words(tr, t["id"])))[:room]
             now = f"\n지금: {_clean(_pane_now(t['now']))}" if t.get("now") else ""
             parts.append(head + now + ("\n" + words if words else ("" if now else "\n-# 아직 말 없음")))
     if len(parts) == len(tasks) and len("\n".join(parts)) <= 1900:
@@ -2343,69 +1897,6 @@ ROLE_EVENTS_MAX = 20
 ROLE_ROWS = 6
 
 
-def _week_start(usage: list[dict[str, Any]]) -> float:
-    """이번 주 시작 = 주간 한도 리셋 − 7일. 모르면 최근 7일."""
-    for w in usage or []:
-        if w.get("key") == "weekly" and isinstance(w.get("resetsAt"), (int, float)):
-            return float(w["resetsAt"]) - 7 * 86400
-    return time.time() - 7 * 86400
-
-
-def role_usage(since: float) -> list[dict[str, Any]]:
-    """역할별 호출 수·토큰(입력+출력+캐시 쓰기 — 캐시 읽기는 싸서 뺀다)·모델. 많은 순, 비역할·넘친 역할은 '기타'."""
-    try:
-        with open(_role_events_path(), "rb") as fh:
-            fh.seek(0, 2)
-            fh.seek(max(0, fh.tell() - 4_000_000))
-            lines = fh.read().decode("utf-8", "replace").splitlines()
-    except OSError:
-        return []
-    agg: dict[str, dict[str, Any]] = {}
-    last: dict[str, dict[str, Any]] = {}
-    stops: list[dict[str, Any]] = []
-    for raw in lines:
-        try:
-            ev = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict) or ev.get("ev") != "stop" or float(ev.get("ts") or 0) < since:
-            continue
-        aid = ev.get("agent")
-        if aid:                                       # SendMessage 로 이어 쓰면 같은 id 로 stop 이 또 난다 — 토큰은 누적값이라 창 안 마지막 것만
-            if str(aid) in last and float(last[str(aid)].get("ts") or 0) > float(ev.get("ts") or 0):
-                continue
-            last[str(aid)] = ev
-            continue
-        stops.append(ev)                              # agent 칸 없는 옛 이벤트는 줄마다
-    stops.extend(last.values())
-    for ev in stops:
-        t = ev.get("tokens") if isinstance(ev.get("tokens"), dict) else {}
-        n = sum(int(t.get(k) or 0) for k in ("in", "out", "cache_write"))
-        if not n:
-            continue                                  # 토큰 0 = 하네스 내부·기록 못 읽음 — 통계에서 뺀다
-        role = str(ev.get("role") or "-")
-        if role == "-":                               # 비역할은 종류(Explore·general-purpose …)로, 모르면 기타(형 2026-10-04)
-            role = str(ev.get("type") or "-")
-            role = "기타" if role == "-" else role
-        a = agg.setdefault(role, {"role": role, "calls": 0, "tokens": 0, "models": []})
-        a["calls"] += 1
-        a["tokens"] += n
-        for m in ev.get("models") or []:
-            m = str(m).replace("claude-", "", 1)
-            if m not in a["models"]:
-                a["models"].append(m)
-    rows = sorted((a for a in agg.values() if a["role"] != "기타"), key=lambda a: -a["tokens"])
-    other = [agg["기타"]] if "기타" in agg else []
-    if len(rows) > ROLE_ROWS - 1:
-        extra = rows[ROLE_ROWS - 1:]
-        rows = rows[:ROLE_ROWS - 1]
-        o = other[0] if other else {"role": "기타", "calls": 0, "tokens": 0, "models": []}
-        for a in extra:
-            o["calls"] += a["calls"]; o["tokens"] += a["tokens"]
-        other = [o]
-    return rows + other
-
-
 def _role_block(rows: list[dict[str, Any]]) -> str:
     w = max([12] + [len(r["role"]) + 1 for r in rows])     # general-purpose 같은 긴 종류 이름에도 줄이 맞게
     return "### 🤖 이번 주 역할별" + "".join(
@@ -2503,7 +1994,7 @@ def _turn_mid(rec: dict[str, Any], pins: dict[str, Any], desc: Any, ts: Any) -> 
         if not desc or not tr:
             return ""
         rows = []
-        lines = _tail_text(tr, TURN_SCAN_TAIL).splitlines()
+        lines = marina_board_agents._tail_text(tr, TURN_SCAN_TAIL).splitlines()
         for ln in lines[1:] if tr.stat().st_size > TURN_SCAN_TAIL else lines:      # 잘라 읽었으면 첫 줄은 잘렸을 수 있다
             try:
                 r = json.loads(ln)
@@ -2514,7 +2005,7 @@ def _turn_mid(rec: dict[str, Any], pins: dict[str, Any], desc: Any, ts: Any) -> 
         t0 = float(ts) if isinstance(ts, (int, float)) and ts > 1e9 else 0.0
         hit = -1
         for i, r in enumerate(rows):
-            if r.get("type") != "assistant" or (t0 and _row_time(r) > t0 + 30):
+            if r.get("type") != "assistant" or (t0 and marina_board_agents._row_time(r) > t0 + 30):
                 continue
             c = (r.get("message") or {}).get("content") if isinstance(r.get("message"), dict) else None
             for b in c if isinstance(c, list) else []:
@@ -2738,67 +2229,6 @@ AGENT_WORDS_EVERY = 120.0    # 에이전트마다 — 하는 일이 바뀌어도
 AGENT_WORDS_MAX = 6          # 한 판에 올리는 줄 수 — 메시지 길이 제한(1900자) 안쪽
 
 
-def _agent_ends(path: Path) -> tuple[bytes, bytes]:
-    """기록의 앞 20KB · 끝 300KB 만 — 수십 MB 기록을 30초마다 통째로 읽지 않게(리뷰 M2)."""
-    with open(path, "rb") as fh:
-        head = fh.read(20_000)
-        size = fh.seek(0, 2)
-        fh.seek(max(0, size - 300_000))
-        return head, fh.read()
-
-
-def _agent_finished(tail: bytes) -> bool:
-    """마지막 줄이 end_turn 인 assistant = 끝난 에이전트. 동기·중첩·팀 에이전트는 끝남 알림이 본 기록에 안 찍힌다(리뷰 I2)."""
-    for raw in reversed(tail.decode("utf-8", "replace").splitlines()):
-        if not raw.strip():
-            continue
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            return False
-        return (isinstance(row, dict) and row.get("type") == "assistant"
-                and (row.get("message") or {}).get("stop_reason") == "end_turn")
-    return False
-
-
-_MODEL_USED = re.compile(r'"model"\s*:\s*"(claude-[\w.-]+)"')
-
-
-def _short_model(model: str) -> str:
-    """claude-sonnet-5-5 → 'sonnet 5.5' · claude-haiku-4-5-20251001 → 'haiku 4.5'. 이미 짧은 이름(sonnet · inherit)은 그대로."""
-    m = re.match(r"claude-([a-z]+)(?:-(\d+)(?:-(\d{1,2}))?(?!\d))?", model)
-    if not m:
-        return model
-    ver = ".".join(x for x in (m.group(2), m.group(3)) if x)
-    return m.group(1) + (f" {ver}" if ver else "")
-
-
-def _agents_running(rec: dict[str, Any], fresh: float = AGENT_FRESH) -> list[dict[str, Any]]:
-    """지금 도는 서브에이전트 + 그 기록 파일. 끝남 알림이 왔거나 기록이 end_turn 으로 끝난 것은 뺀다.
-    채팅방 세션은 Agent 도구가 없다 — 보지 않는다(혼잣말이 방 사람들에게 나가지 않게, 리뷰 M3)."""
-    name = str(rec.get("tmux") or "")
-    if rec.get("kind") in ms.CHAT_KINDS or not name or not ms.tmux_alive(name):
-        return []
-    tr = _session_transcript(rec)
-    recent = _recent_agents(tr, _session_born(name), fresh) if tr else []
-    if not tr or not recent:
-        return []
-    done = _scan_tasks(tr)[1]
-    d = tr.parent / tr.stem / "subagents"
-    out = []
-    for a in recent:
-        p = d / f"agent-{a['id']}.jsonl"
-        try:
-            tail = _agent_ends(p)[1]
-        except OSError:
-            continue
-        if a["id"] in done or _agent_finished(tail):
-            continue
-        used = _MODEL_USED.findall(tail.decode("utf-8", "replace"))      # meta 는 지정값(sonnet) — 실제 쓴 모델·버전은 기록에
-        out.append(dict(a, path=p, model=_short_model(used[-1] if used else str(a.get("model") or ""))))
-    return out
-
-
 def _one_line(text: Any) -> str:
     """첫 줄만 · 코드 펜스가 묶음 메시지를 깨지 않게(리뷰 M8)."""
     lines = str(text).strip().splitlines()
@@ -2808,7 +2238,7 @@ def _one_line(text: Any) -> str:
 def _agent_now(path: Path) -> tuple[str, float]:
     """(지금 하는 일 한 줄, 시작 시각). 마지막 assistant 줄의 마지막 조각 — 글이면 첫 줄, 도구면 설명(명령 원문은 안 쓴다)."""
     try:
-        head, tail = _agent_ends(path)
+        head, tail = marina_board_agents._agent_ends(path)
     except OSError:
         return "", 0.0
     born = 0.0
@@ -2855,7 +2285,7 @@ def agent_words_tick(st: dict[str, tuple[str, float]], now: float) -> set[str]:
         if not rec.get("channelId") or not rec.get("stateDir"):
             continue
         try:
-            agents = _agents_running(rec)
+            agents = marina_board_agents._agents_running(rec)
         except Exception as exc:
             failed = True
             _log(f"agent_words {rec.get('tmux')}: {exc!r}")
@@ -3009,26 +2439,11 @@ WAKEUP_GRACE = 120.0             # 예약 시각이 이만큼 지나도 안 울�
 RESTART_QUIET = 60.0             # 막는 이유 없는 상태가 이만큼 이어져야 재시작한다
 
 
-def _tail_text(path: Path, size: int = 2_000_000) -> str:
-    """파일 끝 size 바이트만(seek) — 수십 MB 기록을 통째로 읽지 않는다."""
-    with open(path, "rb") as fh:
-        end = fh.seek(0, 2)
-        fh.seek(max(0, end - size))
-        return fh.read().decode("utf-8", "replace")
-
-
-def _row_time(row: dict[str, Any]) -> float:
-    try:
-        return datetime.datetime.fromisoformat(str(row.get("timestamp") or "").replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
-
-
 def _live_monitors(tr: Path, born: float) -> list[str]:
     """Monitor 도구로 건 감시 중 안 끝난 것 — 끝남 알림(status)·TaskStop·만료 시각 경과로 끝난 것은 뺀다. 세션이 뜨기 전 것은 그 세션과 함께 죽었다.
     시작 시각을 못 읽으면 끝났는지 모르니 막는다."""
     mons: dict[str, dict[str, Any]] = {}
-    _started, done = _scan_tasks(tr, mons)
+    _started, done = marina_board_agents._scan_tasks(tr, mons)
     now = time.time()
     out = []
     for tid, m in mons.items():
@@ -3087,14 +2502,14 @@ def _pending_crons(tr: Path | None, born: float = 0.0) -> list[str]:
             if not isinstance(row, dict):
                 continue
             if row.get("type") == "system" and row.get("subtype") == "scheduled_task_fire":
-                fires.append(_row_time(row))
+                fires.append(marina_board_agents._row_time(row))
                 continue
             content = (row.get("message") or {}).get("content")
             for b in content if isinstance(content, list) else []:
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use" and b.get("name") == "CronCreate":
-                    at = _row_time(row)
+                    at = marina_board_agents._row_time(row)
                     inp = b.get("input") if isinstance(b.get("input"), dict) else {}
                     if not at or at >= born:
                         created[str(b.get("id") or "")] = {"job": "", "at": at, "once": inp.get("recurring") is False, "cron": inp.get("cron") or ""}
@@ -3132,7 +2547,7 @@ def _pending_wakeup(tr: Path | None, born: float = 0.0) -> float:
     if not tr:
         return 0.0
     due = 0.0
-    for raw in _tail_text(tr).splitlines():
+    for raw in marina_board_agents._tail_text(tr).splitlines():
         if '"ScheduleWakeup"' not in raw and '"scheduled_task_fire"' not in raw:
             continue
         try:
@@ -3152,7 +2567,7 @@ def _pending_wakeup(tr: Path | None, born: float = 0.0) -> float:
             if inp.get("stop"):
                 due = 0.0
                 continue
-            at = _row_time(row)
+            at = marina_board_agents._row_time(row)
             if not at:
                 due = time.time() + WAKEUP_GRACE      # 시각을 못 읽으면 막는 쪽
             elif at < born:
@@ -3181,7 +2596,7 @@ def _turn_in_progress(tr: Path | None, after: float = 0.0) -> bool:
     if tr.name.startswith("rollout-"):                # 코덱스 rollout — 열린 턴(task_started 뒤 끝 표시 없음)
         import marina_codex
         return marina_codex.turn_busy(tr, after=after)
-    for raw in reversed(_tail_text(tr, 300_000).splitlines()):
+    for raw in reversed(marina_board_agents._tail_text(tr, 300_000).splitlines()):
         try:
             row = json.loads(raw)
         except ValueError:
@@ -3195,7 +2610,7 @@ def _turn_in_progress(tr: Path | None, after: float = 0.0) -> bool:
             continue
         if kind == "user" and "[Request interrupted by user" in raw:
             return False
-        at = _row_time(row) or tr.stat().st_mtime
+        at = marina_board_agents._row_time(row) or tr.stat().st_mtime
         return time.time() - at < TURN_STALE
     return False
 
@@ -3217,7 +2632,7 @@ def _restart_blockers(rec: dict[str, Any]) -> list[str]:
         out.append("작업 중")
     if _turn_in_progress(tr, marina_engine.engine_of(rec).born_after(name)):                        # 화면·turn-at 이 놓친 긴 턴(2026-10-07 사고)
         out.append("턴 진행 중")
-    t = live_tasks(rec) if alive else []
+    t = marina_board_agents.live_tasks(rec) if alive else []
     if t:
         out.append(f"백그라운드 {len(t)}")
     shells = marina_engine.engine_of(rec).shells(name) if alive else 0     # 기록(끝 2MB)이 놓친 셸도 — 화면에 N shell 이 보이면 그것으로 막는다
@@ -3230,7 +2645,7 @@ def _restart_blockers(rec: dict[str, Any]) -> list[str]:
         if _pane_permission(name):                   # 서브에이전트 권한 창은 perm-*.json 이 안 생긴다
             out.append("권한 창 기다림")
     # 화면 말고 작업 기록으로도 — 백그라운드·이름 붙은 팀 에이전트, 안 끝났으면 30분까지 조용해도 일하는 중
-    agents = _agents_running(rec, RESTART_AGENT_FRESH)
+    agents = marina_board_agents._agents_running(rec, RESTART_AGENT_FRESH)
     if agents:
         out.append(f"에이전트 {len(agents)}개 일하는 중")
     due = _pending_wakeup(tr, _session_born(name) if alive else 0.0)
@@ -3514,7 +2929,7 @@ def _exhausted(windows: "list[dict[str, Any]] | None") -> bool:
 
 
 def _all_account_usage() -> dict[str, list[dict[str, Any]]]:
-    return dict(account_usage(), **{ms.ACCOUNT_DEFAULT: _usage()})
+    return dict(marina_board.account_usage(), **{ms.ACCOUNT_DEFAULT: marina_board._usage()})
 
 
 def _say_channel(ch: str, text: str) -> None:
@@ -4514,7 +3929,7 @@ class Loop:
             _log(f"idle 실패: {exc!r}")
         self.last_panel = panel_tick(self.last_panel, now)
         self.last_forum_archive = forum_archive_tick(self.last_forum_archive, now)
-        light = snapshot(full=False)
+        light = marina_board.snapshot(full=False)
         typing_tick(light, self.ty, now, self.live)
         try:
             crash_tick(light["sessions"], self.crashed, now)

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_session as ms
+import marina_board_agents
 import marina_discord_bot as mb
 import marina_engine
 import marina_discord_wake as mw
@@ -107,7 +108,7 @@ def _transcript_last_ts(rec: dict[str, Any]) -> float:
             continue
         if not isinstance(row, dict) or row.get("type") not in ("user", "assistant"):
             continue
-        ts = mb._row_time(row) or 0.0
+        ts = marina_board_agents._row_time(row) or 0.0
         if row.get("type") == "user":
             text = _user_text(row).lstrip()
             if (row.get("isMeta") or row.get("isCompactSummary") or text.startswith(ms.KEEPALIVE_MARK)
@@ -726,7 +727,7 @@ def _compact_boundary_after(rec: dict[str, Any], since: float) -> bool:
             row = json.loads(raw)
         except ValueError:
             continue
-        if isinstance(row, dict) and row.get("subtype") == "compact_boundary" and (mb._row_time(row) or 0.0) > since:
+        if isinstance(row, dict) and row.get("subtype") == "compact_boundary" and (marina_board_agents._row_time(row) or 0.0) > since:
             return True
     return False
 

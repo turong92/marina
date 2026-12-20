@@ -16,6 +16,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
 fd, mh = Path(sys.argv[1]), Path(sys.argv[2])
 fails = []
 def check(cond, msg):
@@ -24,7 +25,7 @@ def log():
     return [json.loads(l) for l in (fd / "log.jsonl").read_text().splitlines()]
 cfg = ms.load_config()
 rec = ms.find_session("proj/feat/a"); sd = Path(rec["stateDir"]); ch = rec["channelId"]
-mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0},
+marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0},
                            {"key": "weekly", "label": "주간", "usedPercent": 6.0}]
 
 check(mb.owner_ids(cfg) == ["U1"], f"형 = 개발 프로젝트 allow: {mb.owner_ids(cfg)}")
@@ -65,7 +66,7 @@ base = ms._tmux_base()
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)   # new 가 띄운 가짜 claude 대신
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c", "printf 'esc to interrupt 는 대화 내용일 뿐\\n✢ Schlepping… (5m 41s · ↓ 3k tokens)\\n  ⎿  ☐ 1\\n     ☐ 2\\n     ☐ 3\\n     ☐ 4\\n     ☐ 5\\n     ☐ 6\\n     ☐ 7\\n     ☐ 8\\n\\n────\\n❯ \\n────\\n  [Opus]\\n'; exec cat -v"], check=True)
 time.sleep(0.5)
-snap = mb.snapshot()
+snap = marina_board.snapshot()
 me = next(s for s in snap["sessions"] if s["ref"] == "proj/feat/a")
 check(me["busy"] is True, f"작업 중 판정: {me}")
 # (실사용) 막 받은 Discord 메시지 알림 줄('← discord · …')이 표시 줄과 입력창 사이에 끼어도 작업 중
@@ -79,7 +80,7 @@ subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf '✽ Compacting conversation… (3m 47s · ↓ 5.1k tokens)\\n  ⎿  Tip: x\\n────\\n❯ \\n────\\n'; exec cat -v"], check=True)
 time.sleep(0.5)
-cp = next(s for s in mb.snapshot()["sessions"] if s["ref"] == "proj/feat/a")
+cp = next(s for s in marina_board.snapshot()["sessions"] if s["ref"] == "proj/feat/a")
 check(cp["busy"] and cp["emoji"] == "🗜" and cp["doing"] == "대화 압축 중" and not cp["ask"], f"압축 중 표시: {cp}")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
@@ -160,31 +161,31 @@ check(int(vow.get("BOT1", {}).get("allow", 0)) & mb._MANAGE, "숫자판: 봇은 
 wk = meters["weekly"]
 n = len(log()); mb.meter_tick(meters)
 check(not any(x["m"] in ("POST", "PATCH", "DELETE") for x in log()[n:]), "같은 숫자면 이름 안 바꿈(이름 변경은 10분 2회 제한)")
-mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
+marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
 n = len(log()); mb.meter_tick(meters)
 check(not any(x["m"] == "PATCH" for x in log()[n:]), "이름은 10분에 한 번만(재시작해도 기억, 리뷰 M5)")
 wk["renamedAt"] = time.time() - 601; n = len(log()); mb.meter_tick(meters)
 ren = [x for x in log()[n:] if x["m"] == "PATCH"]
 check(len(ren) == 1 and ren[0]["p"] == f"/channels/{wk['channelId']}" and "주간 7%" in ren[0]["b"]["name"], f"바뀐 것만 이름 변경: {ren}")
 # 5시간 리셋 시각은 고정 시각(이름은 10분 2회만 바뀌어 '몇 시간 후'는 금방 틀린다)
-mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0, "resetsAt": 1792315200}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
+marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0, "resetsAt": 1792315200}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
 wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
 hm = time.strftime("%H:%M", time.localtime(1792315200))
 ren = [x for x in log()[n:] if x["m"] == "PATCH"]
 check(ren and ren[0]["b"]["name"] == f"📊 주간 7% (5시간 20% ↻{hm})", f"5시간 리셋 시각: {ren}")
 # 주간 창이 빠져도 같은 칸 하나를 5시간으로 고쳐 쓴다 — 칸을 새로 만들거나 둘로 늘리지 않는다(리뷰 I1)
-mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 30.0, "resetsAt": 1792315200}]
+marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 30.0, "resetsAt": 1792315200}]
 wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
 new = [x for x in log()[n:] if x["m"] in ("POST", "PATCH", "DELETE")]
 check(len(new) == 1 and new[0]["m"] == "PATCH" and new[0]["b"]["name"] == f"📊 5시간 30% ↻{hm}", f"5시간만이면 같은 칸: {new}")
-mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
+marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
 # 합친 칸이 안 다루는 옛 칸(코덱스 w60 같은 창)은 지운다(리뷰 I2)
 mb._save_section("codex:w60", {"channelId": "OLDW60", "kind": 4, "name": "📊 코덱스 w60 3%"})
 n = len(log()); mb._meter_pair(mb._dc(cfg), cfg, {}, mb._load_state(), "codex:", "코덱스", [{"key": "weekly", "usedPercent": 1}], 0)
 check(any(x["m"] == "DELETE" and x["p"] == "/channels/OLDW60" for x in log()[n:]), "옛 코덱스 창 칸 지움")
 # 봇이 못 만지는 채널(403 Missing Access)이 되면 새로 만든다
 (fd / "forbid").write_text(wk["channelId"])
-mb.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 9.0}]
+marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 9.0}]
 old_id = wk["channelId"]; wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
 check(wk["channelId"] != old_id and any(x["m"] == "POST" and x["b"].get("type") == 4 for x in log()[n:]), f"접근 불가면 다시 만듦: {wk}")
 (fd / "forbid").unlink()
@@ -229,18 +230,18 @@ check((sd / "acked").read_text().strip() == "9001", "멈춘 지시엔 진행 이
 check("모르는" in mb.interrupt("C-none", "U1", "1"), "세션 없는 채널")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]])
 check("쉬고" in mb.interrupt(ch, "U1", "9002"), "꺼진 세션엔 키를 안 보낸다")
-row0 = [r for r in mb.snapshot(full=False)["sessions"] if r["channelId"] == str(ch)][0]
+row0 = [r for r in marina_board.snapshot(full=False)["sessions"] if r["channelId"] == str(ch)][0]
 check(row0["alive"] is False and row0["wakeable"] is True, f"꺼져 있고 폴더가 있으면 깨울 수 있는 방: {row0}")
 cfgp = ms.config_path(); cfg_keep = cfgp.read_text(); cfgp.write_text(json.dumps(dict(json.loads(cfg_keep), wake=False)))
-check([r for r in mb.snapshot(full=False)["sessions"] if r["channelId"] == str(ch)][0]["wakeable"] is False, "깨우기를 끄면 그냥 꺼짐")
+check([r for r in marina_board.snapshot(full=False)["sessions"] if r["channelId"] == str(ch)][0]["wakeable"] is False, "깨우기를 끄면 그냥 꺼짐")
 cfgp.write_text(cfg_keep)
 root_keep = Path(rec["root"]); root_keep.rename(str(root_keep) + ".gone")
-check([r for r in mb.snapshot(full=False)["sessions"] if r["channelId"] == str(ch)][0]["wakeable"] is False, "폴더가 없으면 못 깨운다")
+check([r for r in marina_board.snapshot(full=False)["sessions"] if r["channelId"] == str(ch)][0]["wakeable"] is False, "폴더가 없으면 못 깨운다")
 Path(str(root_keep) + ".gone").rename(root_keep)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                         "printf '✢ Schlepping… (9s) 는 위쪽 대화 내용\\n1\\n2\\n3\\n4\\n5\\n6\\n7\\n✻ Worked for 3m\\n────\\n❯ \\n────\\n'; exec cat"], check=True)
 time.sleep(0.5)
-me = next(s for s in mb.snapshot(full=False)["sessions"] if s["ref"] == "proj/feat/a")
+me = next(s for s in marina_board.snapshot(full=False)["sessions"] if s["ref"] == "proj/feat/a")
 check(me["alive"] is True and me["busy"] is False, f"끝난 화면(입력창 위에 도는 표시 없음)은 대기: {me}")
 check("쉬고" in mb.interrupt(ch, "U1", "9003"), "쉬는 세션엔 Esc 를 안 보낸다(입력 중인 글이 지워지지 않게)")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]])

@@ -16,6 +16,7 @@ import calendar, json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board_agents
 fd, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 fails = []
 def check(cond, msg):
@@ -53,8 +54,8 @@ cve.write_text("\n".join([
 ]) + "\n")
 agents = [{"id": "qa1", "desc": "한 바퀴 눌러 보기", "path": qa, "role": "qa", "model": "sonnet 5.5", "name": "w12-qa"},
           {"id": "a84559d9f6eba0085", "desc": "취약점 점검", "path": cve, "role": "researcher"}]
-real_running = mb._agents_running
-mb._agents_running = lambda r: agents if r.get("stateDir") == str(sd) else []
+real_running = marina_board_agents._agents_running
+marina_board_agents._agents_running = lambda r: agents if r.get("stateDir") == str(sd) else []
 # effort 는 기록에 없다 — role-hook 시작 이벤트에서(역할 에이전트만 남는다)
 Path(os.environ["ROLE_EVENTS"]).write_text(json.dumps({"ev": "start", "agent": "qa1", "role": "qa", "model": "sonnet", "effort": "medium"}) + "\n"
                                            + "{깨진 줄\n" + json.dumps({"ev": "start", "agent": "a84559d9f6eba0085", "role": "-", "model": "inherit", "effort": ""}) + "\n")
@@ -122,12 +123,12 @@ n = len(log()); mb.agent_words_tick(st3, now=base + 5030)
 check(len(thread_posts(n)) == 1 and len(st3) == 9, "넘친 줄은 다음 판에 올라온다")
 # 한 세션을 못 읽은 판에는 상태를 지우지 않는다(다음 판 중복 방지)
 def boom(r): raise RuntimeError("x")
-mb._agents_running = boom
+marina_board_agents._agents_running = boom
 mb.agent_words_tick(st3, now=base + 5060)
 check(len(st3) == 9, "읽기 실패한 판은 상태 유지")
 
 # (리뷰 I1) 말 줄도 부모 mid 스레드로 — 자식 기록 옆 .meta.json 의 parentAgentId 로 부모를 찾는다(기록 .jsonl 을 json 으로 읽지 않는다)
-mb._agents_running = lambda r: agents if r.get("stateDir") == str(sd) else []
+marina_board_agents._agents_running = lambda r: agents if r.get("stateDir") == str(sd) else []
 (sd / "agent-threads.json").write_text(json.dumps({"par": {"mid": "9000", "ts": time.time()}}))
 kid = tmp / "agent-kid.jsonl"; kid.write_text(row("assistant", [{"type": "text", "text": "자식이 일한다"}]) + "\n")
 (tmp / "agent-kid.meta.json").write_text(json.dumps({"description": "자식", "parentAgentId": "par"}))
@@ -139,7 +140,7 @@ check(len(posted) == 1 and "자식이 일한다" in posted[0]["content"], f"자�
 check(json.loads((sd / "agent-threads.json").read_text()).get("kid", {}).get("mid") == "9000", "자식도 고정됨")
 
 # 실제 _agents_running — 끝난 에이전트(기록이 end_turn 으로 끝남)·끝남 알림 온 것·채팅방 세션은 뺀다
-mb._agents_running = real_running
+marina_board_agents._agents_running = real_running
 proj = tmp / "projects" / "p"; sub = proj / "S1" / "subagents"; sub.mkdir(parents=True)
 tr = proj / "S1.jsonl"; tr.write_text(row("user", "hi") + "\n")
 (sub / "agent-run1.jsonl").write_text(json.dumps({"type": "assistant", "timestamp": T0, "message": {"role": "assistant",
@@ -154,7 +155,7 @@ tr = proj / "S1.jsonl"; tr.write_text(row("user", "hi") + "\n")
 ms.tmux_alive = lambda name: True
 mb._session_transcript = lambda r: tr
 mb._session_born = lambda name: 0.0
-got = mb._agents_running(dict(rec, tmux="t"))
+got = marina_board_agents._agents_running(dict(rec, tmux="t"))
 got = sorted(got, key=lambda a: a["id"])
 check([a["id"] for a in got] == ["gp1", "run1"] and got[1]["desc"] == "도는 일" and got[1]["path"] == sub / "agent-run1.jsonl",
       f"끝난(end_turn) 팀 에이전트는 빼고 도는 것만: {got}")
@@ -163,11 +164,11 @@ check(got[1].get("name") == "flaky-public" and mb._agent_tag("a84559d9f6eba0085"
 check((got[1].get("role"), got[1].get("model")) == ("developer", "haiku 4.5"),
       f"팀 에이전트는 이름이 아니라 역할 · 모델은 meta 의 지정값이 아니라 기록에 찍힌 실제 모델(버전까지): {got[1]}")
 check((got[0].get("role"), got[0].get("model")) == ("general-purpose", "opus 5.5"), f"모델 버전: {got[0]}")
-check([mb._short_model(x) for x in ("claude-sonnet-5-5", "claude-fable-5-1", "sonnet", "inherit", "")] ==
+check([marina_board_agents._short_model(x) for x in ("claude-sonnet-5-5", "claude-fable-5-1", "sonnet", "inherit", "")] ==
       ["sonnet 5.5", "fable 5.1", "sonnet", "inherit", ""], "모델 이름 줄이기")
-check(mb._agents_running(dict(rec, tmux="t", kind=sorted(ms.CHAT_KINDS)[0])) == [], "채팅방 세션은 안 본다")
+check(marina_board_agents._agents_running(dict(rec, tmux="t", kind=sorted(ms.CHAT_KINDS)[0])) == [], "채팅방 세션은 안 본다")
 ms.tmux_alive = lambda name: False
-check(mb._agents_running(dict(rec, tmux="t")) == [], "꺼진 세션은 안 본다")
+check(marina_board_agents._agents_running(dict(rec, tmux="t")) == [], "꺼진 세션은 안 본다")
 
 # '입력 중…' — 작업 중인 채널 + 에이전트가 도는 채널. 뒤에 셸만 떠 있는 채널(bg)은 아니다
 ty = {}

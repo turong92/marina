@@ -1979,8 +1979,8 @@ def _clear_locked(s: dict[str, Any], sd: Path, dc: "Discord", ids: list[str]) ->
 def _running_agent_ids(s: dict[str, Any]) -> set[str]:
     """지금 뒤에서 도는 서브에이전트 id들(봇의 판정을 그대로 쓴다). 판정을 못 하면 빈 집합 — 스레드를 접는 쪽으로."""
     try:
-        import marina_discord_bot as mb
-        return {str(a["id"]) for a in mb._agents_running(s)}
+        import marina_board_agents
+        return {str(a["id"]) for a in marina_board_agents._agents_running(s)}
     except Exception:
         return set()
 

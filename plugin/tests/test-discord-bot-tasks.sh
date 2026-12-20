@@ -16,6 +16,8 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
+import marina_board_agents
 fd = Path(sys.argv[1])
 fails = []
 def check(cond, msg):
@@ -53,7 +55,7 @@ w(use("t1", "Bash", {"command": "sleep 999", "description": "prod 정리", "run_
   use("t6", "Bash", {"command": "sleep 9999", "description": "DMS 기다리기"}),
   res("t6", "Command did not complete within its 600s timeout and was moved to the background (ID: bmoved1). Output is being written to: z"))
 
-tasks = mb.background_tasks(tr)
+tasks = marina_board_agents.background_tasks(tr)
 got = {(t["id"], t["kind"], t["desc"]) for t in tasks}
 check(got == {("bshell1", "shell", "prod 정리"), ("aagent1", "agent", "코드 리뷰"), ("bmoved1", "shell", "DMS 기다리기")},
       f"도는 일 = 시작 − 끝남(자동으로 옮겨진 것 포함): {tasks}")
@@ -70,8 +72,8 @@ subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c", "printf '✻ Cooked for 3s · 1 shell still running\\n────\\n❯ \\n────\\n'; exec cat"], check=True)
 time.sleep(0.5)
 os.utime(sub / "agent-aagent1.jsonl")      # 세션이 뜬 뒤 움직인 에이전트(실제 순서) — tmux 생성 시각은 초 단위
-mb.claude_usage = lambda: []
-snap = mb.snapshot()
+marina_board.claude_usage = lambda: []
+snap = marina_board.snapshot()
 me = next(s for s in snap["sessions"] if s["ref"] == "proj/feat/a")
 check(me["busy"] is False and len(me["tasks"]) == 2, f"쉬는 중 + 도는 일 2: {me}")
 comps = mb.render(snap)
@@ -109,21 +111,21 @@ subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c", "printf '✻ Cooked for 3s\n────\n❯ \n────\n  ⏵⏵ bypass permissions on\n'; exec cat"], check=True)
 time.sleep(0.5)
 old = time.time() - 600; os.utime(sub / "agent-aagent1.jsonl", (old, old))   # 세션(tmux)이 뜨기 전 기록 = 지난 프로세스의 것(재시작으로 죽음)
-check(mb.live_tasks(rec) == [], f"화면에 셸 없음 + 에이전트 기록 멈춤 → 도는 일 없음: {mb.live_tasks(rec)}")
+check(marina_board_agents.live_tasks(rec) == [], f"화면에 셸 없음 + 에이전트 기록 멈춤 → 도는 일 없음: {marina_board_agents.live_tasks(rec)}")
 w(use("t9", "TaskStop", {"task_id": "bshell1"}))
-check(all(t["id"] != "bshell1" for t in mb.background_tasks(tr)), "TaskStop 으로 끈 셸은 끝난 것")
+check(all(t["id"] != "bshell1" for t in marina_board_agents.background_tasks(tr)), "TaskStop 으로 끈 셸은 끝난 것")
 w(note("bshell1", "completed"), note("aagent1", "completed"))
-check(mb.background_tasks(tr) == [], "끝나면 사라진다")
+check(marina_board_agents.background_tasks(tr) == [], "끝나면 사라진다")
 check("없어" in mb.view(ch, "U1"), "도는 일이 없으면 그렇게 말한다")
 # (실사용) SendMessage 로 맡긴 팀 에이전트 — 화면 아래 에이전트 목록에만 보인다 → 🤖 로, 그리고 바쁜 걸로 쳐서 #상태를 30초마다
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf '✻ Worked\\n────\\n❯ \\n────\\n  ⏵⏵ bypass · ← for agents\\n  ⏺ main\\n  ◯ wall-mockups-2  Read and follow your brief\\n'; exec cat"], check=True)
 time.sleep(0.5)
-lt = mb.live_tasks(rec)
+lt = marina_board_agents.live_tasks(rec)
 check(any(t["kind"] == "agent" and t["id"] == "wall-mockups-2" and "brief" in t["desc"] for t in lt), f"팀 에이전트도 🤖: {lt}")
-light = next(s for s in mb.snapshot(full=False)["sessions"] if s["ref"] == "proj/feat/a")
-check(light.get("bg") is True and mb.snapshot(full=False)["anyBusy"] is True, f"뒤에서 도는 일이 있으면 #상태 30초 갱신: {light}")
+light = next(s for s in marina_board.snapshot(full=False)["sessions"] if s["ref"] == "proj/feat/a")
+check(light.get("bg") is True and marina_board.snapshot(full=False)["anyBusy"] is True, f"뒤에서 도는 일이 있으면 #상태 30초 갱신: {light}")
 # (실사용 2026-10-23) 🤖 숫자는 '지금 일하는' 에이전트만 — 멈춘 것(기록이 오래 안 움직임)·쉬는 것(idle)은 따로 보인다
 def team(*rows):
     subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
@@ -140,14 +142,14 @@ sub_agent("zlive", "live-one", 5)
 team("◯ developer  Appending notes to r119-notes.md 1h 19m 11s · ↓ 14",
      "◯ dev-chunk2  청킹 상한을 벤더별로 올린다 idle",
      "◯ live-one  Reading files 5s")
-t = txt(mb.render(mb.snapshot()))
+t = txt(mb.render(marina_board.snapshot()))
 check("🤖1" in t and "🤖3" not in t, f"🤖 숫자는 일하는 것만: {t}")
 check("💤 dev-chunk2 쉼" in t, f"쉬는 팀 에이전트는 흐리게 한 줄: {t}")
 check("⏸ developer · 멈춤 16h" in t, f"멈춘 에이전트는 '멈춘 지'로: {t}")
 check("1h 19m" not in t and "청킹 상한" not in t, f"일한 시간·옛 진행 문구는 안 보인다: {t}")
 team("◯ developer  Appending notes to r119-notes.md 1h 19m 11s · ↓ 14",
      "◯ dev-chunk2  청킹 상한을 벤더별로 올린다 idle")
-t = txt(mb.render(mb.snapshot()))
+t = txt(mb.render(marina_board.snapshot()))
 check("🤖" not in t.split("-#")[0] and f"<#{ch}>  ⏸" in t, f"본체도 쉬고 에이전트도 멈췄으면 줄 끝 ⏸: {t}")
 check("### ⏳ 백그라운드 0" not in t and "### ⏳ 백그라운드 1" not in t, f"일하는 게 없으면 백그라운드가 아니다: {t}")
 if fails:

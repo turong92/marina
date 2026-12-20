@@ -144,11 +144,11 @@ def account_label(rec: Dict[str, Any], account: str) -> Tuple[str, bool]:
 
 def usage_windows(account: str = "") -> List[Dict[str, Any]]:
     """기본 계정(a)은 bot 의 claude_usage, 토큰 계정은 bot account_usage 와 같은 길(토큰이 없으면 빈 목록).
-    시험이 mb.claude_usage 를 갈아 끼우므로 부를 때 찾는다."""
-    import marina_discord_bot as mb
+    시험이 marina_board.claude_usage 를 갈아 끼우므로 부를 때 찾는다."""
+    import marina_board
     import marina_session as ms
     if not account or account == ms.ACCOUNT_DEFAULT:
-        return mb.claude_usage()
+        return marina_board.claude_usage()
     f = ms.account_token_file(account)
     if f is None:
         return []

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_session as ms
+import marina_board_agents
 import marina_discord_bot as mb
 import marina_engine
 
@@ -123,7 +124,7 @@ def seen_ids(rec: dict[str, Any]) -> set[str]:
     if not tr:
         return set()
     try:
-        return {m.group(2) for m in ms._CHANNEL_TAG.finditer(mb._tail_text(tr))}
+        return {m.group(2) for m in ms._CHANNEL_TAG.finditer(marina_board_agents._tail_text(tr))}
     except OSError:
         return set()
 
@@ -462,7 +463,7 @@ def _busy_reason(rec: dict[str, Any]) -> str:
         return "방금 뜬 세션"                   # 첫 지시를 받는 중 — 훅 판정이 비어 있다
     if _num(sd, "turn-at") > _num(sd, "stopped-at"):
         return "턴이 도는 중"
-    if mb._agents_running(rec):
+    if marina_board_agents._agents_running(rec):
         return "하위 에이전트가 도는 중"
     if (sd / "question.json").exists():
         return "질문 카드가 떠 있음"

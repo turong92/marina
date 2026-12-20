@@ -19,15 +19,16 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
 FD, T = Path(os.environ["FD"]), Path(os.environ["TMPROOT"])
 fails = []
 def check(c, m):
     if not c: fails.append(m)
 def log(): return [json.loads(l) for l in (FD / "log.jsonl").read_text().splitlines()]
-mb.claude_usage = lambda: [{"key": "weekly", "label": "주간", "usedPercent": 6.0}]
-mb.account_usage = lambda: {}
-mb.role_usage = lambda *a, **k: []
-mb.sys_stats = lambda: {}
+marina_board.claude_usage = lambda: [{"key": "weekly", "label": "주간", "usedPercent": 6.0}]
+marina_board.account_usage = lambda: {}
+marina_board.role_usage = lambda *a, **k: []
+marina_board.sys_stats = lambda: {}
 
 cx = ms.find_session("proj/feat/cxroom"); cl = ms.find_session("proj/feat/clroom")
 CX, CL = f"<#{cx['channelId']}>", f"<#{cl['channelId']}>"

@@ -14,6 +14,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board_agents
 fails = []
 def check(cond, msg):
     if not cond: fails.append(msg)
@@ -32,7 +33,7 @@ tr.write_text(row({"type": "user", "message": {"role": "user", "content": tag("1
               + row({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "r", "name": R, "input": {}}]}})
               + row({"type": "system", "subtype": "turn_duration"}))
 os.utime(tr, (old, old))
-mb.live_tasks = lambda r: []
+marina_board_agents.live_tasks = lambda r: []
 
 # ── 막는 이유 ──
 (sd / "stopped-at").write_text(str(time.time() - 100))
@@ -43,9 +44,9 @@ check("작업 중" in " ".join(mb.restart_blockers(rec)), "받은 순간부터 �
 check("작업 중" not in " ".join(mb.restart_blockers(rec)), "(리뷰 I1) Esc 등으로 턴 끝 기록이 안 남아도 10분 지나고 화면이 쉬면 안 막는다")
 ms.hook_prompt({"hook_event_name": "UserPromptSubmit", "prompt": tag("2"), "transcript_path": str(tr)})
 (sd / "stopped-at").write_text(str(time.time() + 1))
-mb.live_tasks = lambda r: [{"id": "b1", "kind": "shell", "desc": "x"}]
+marina_board_agents.live_tasks = lambda r: [{"id": "b1", "kind": "shell", "desc": "x"}]
 check("백그라운드" in " ".join(mb.restart_blockers(rec)), "백그라운드 셸")
-mb.live_tasks = lambda r: []
+marina_board_agents.live_tasks = lambda r: []
 (sd / "question.json").write_text("{}")
 check("질문" in " ".join(mb.restart_blockers(rec)), "질문 버튼 대기"); (sd / "question.json").unlink()
 (sd / "perm-aaaaaaaaaaaa.json").write_text("{}")
@@ -135,11 +136,11 @@ finally:
 tr.write_text(base_rows); os.utime(tr, (old, old))
 
 # 판정 중 예외 = 모르면 죽이지 않는다
-_orig_ar = mb._agents_running
+_orig_ar = marina_board_agents._agents_running
 def boom(*a, **k): raise OSError("기록 못 읽음 " + "x" * 200)
-mb._agents_running = boom
+marina_board_agents._agents_running = boom
 check("판정 실패(OSError: 기록 못 읽음" in blockers() and "x" * 81 not in blockers(), f"판정 중 예외면 막는다(예외 메시지 앞 80자): {blockers()}")
-mb._agents_running = _orig_ar; mb._session_born = _born
+marina_board_agents._agents_running = _orig_ar; mb._session_born = _born
 # (실사용) SendMessage 로 맡긴 팀 에이전트가 일하는 중 — 화면 아래 에이전트 목록(⏺ main / ◯ …)
 base = ms._tmux_base()
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)

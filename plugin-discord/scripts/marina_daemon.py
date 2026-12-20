@@ -179,7 +179,8 @@ _DISCORD_PLUGIN = "marina-discord@marina-dev"
 _PREFLIGHT_MODULES = ("marina_session", "marina_discord_rest", "marina_tmux", "marina_accounts", "marina_daemon", "marina_discord_bot", "marina_discord_ask", "marina_outgoing_guard", "marina_share", "marina_discord_usage",
                        "marina_discord_launchd", "marina_discord_wake", "marina_discord_idle",
                        "marina_discord_brief", "marina_codex", "marina_gemini", "marina_engine", "marina_engine_claude",
-                       "marina_discord_boxes", "marina_discord_tools", "marina_discord_deliver")
+                       "marina_discord_boxes", "marina_discord_tools", "marina_discord_deliver",
+                       "marina_board", "marina_board_agents")
 
 
 def _claude_home() -> Path:

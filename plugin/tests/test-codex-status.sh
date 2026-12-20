@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
 import marina_discord_idle as mi
 import marina_discord_wake as mw
 import marina_discord_usage as du
@@ -54,10 +55,10 @@ def last_argv():
     calls = sorted((p for p in Path(os.environ["FAKE_CODEX_OUT"]).iterdir() if (p / "argv").exists()), key=lambda p: p.stat().st_mtime)
     return [a.decode() for a in (calls[-1] / "argv").read_bytes().split(b"\0")[:-1]]
 
-mb.claude_usage = lambda: []
-mb.account_usage = lambda: {}
-mb.role_usage = lambda *a, **k: []
-mb.sys_stats = lambda: {}
+marina_board.claude_usage = lambda: []
+marina_board.account_usage = lambda: {}
+marina_board.role_usage = lambda *a, **k: []
+marina_board.sys_stats = lambda: {}
 
 rec = rec_of("st"); sd = Path(rec["stateDir"]); ch = rec["channelId"]; tmux = rec["tmux"]
 ro = next(f for f in Path(os.environ["MARINA_CODEX_SESSIONS"]).glob("*/*/*/rollout-*.jsonl")
@@ -74,13 +75,13 @@ append(ro, ev("user_message", message=tag))
 # 1) 바쁨·ctx — rollout 이 task_started 뿐이어도 바쁨, ctx 는 rollout 계산값, complete 가 오면 쉼
 append(ro, ev("task_started", turn_id="t1"),
        ev("token_count", info={"total_token_usage": {"total_tokens": 100}, "last_token_usage": {"total_tokens": 100}, "model_context_window": 1000}, rate_limits=None))
-row = next(r for r in mb.snapshot()["sessions"] if r["channelId"] == str(ch))
+row = next(r for r in marina_board.snapshot()["sessions"] if r["channelId"] == str(ch))
 want = du.context_percent(ro, "codex")
 check(want is not None, "픽스처 ctx 계산값이 있어야 한다")
 check(row["alive"] and row["busy"] is True, f"rollout 이 일하는 중이면 busy: {row}")
 check(row["ctx"] == want, f"ctx = rollout 계산값: {row['ctx']} != {want}")
 append(ro, ev("task_complete", turn_id="t1"))
-row = next(r for r in mb.snapshot()["sessions"] if r["channelId"] == str(ch))
+row = next(r for r in marina_board.snapshot()["sessions"] if r["channelId"] == str(ch))
 check(row["busy"] is False, f"complete 뒤엔 쉼: {row}")
 check(mb._turn_in_progress(ro) is False, "_turn_in_progress: complete 뒤엔 아님")
 append(ro, ev("task_started", turn_id="t2"))
@@ -144,7 +145,7 @@ append(ro, ev("task_complete", turn_id="new"))
 _orig = mc.rollout_of
 mc.rollout_of = lambda r: (_ for _ in ()).throw(OSError("archive 로 옮겨짐"))
 try:
-    rows = mb.snapshot(full=False)["sessions"]
+    rows = marina_board.snapshot(full=False)["sessions"]
     check(any(r["channelId"] == str(ch) for r in rows), "코덱스 예외에도 snapshot 은 돈다")
 finally:
     mc.rollout_of = _orig

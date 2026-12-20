@@ -15,6 +15,8 @@ import json, os, re, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
+import marina_board_agents
 import marina_discord_usage as mu
 fails = []
 def check(cond, msg):
@@ -63,7 +65,7 @@ def pane(text):
     subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c", f"printf '{text}'; exec cat"], check=True)
     time.sleep(0.5)
 for f in sub.glob("agent-*.jsonl"): os.utime(f)
-mb.claude_usage = lambda: []
+marina_board.claude_usage = lambda: []
 HEAD = "✻ Worked\\n────\\n❯ \\n────\\n  ⏵⏵ bypass · ← for agents\\n  ⏺ main\\n"
 pad = " " * 40
 # 기록 에이전트 2 + 화면 목록 2(같은 에이전트) → 2줄
@@ -91,7 +93,7 @@ heads = [l for l in out.splitlines() if l.startswith("🤖")]
 check(len(heads) == 2 and len(set(heads)) == 2 and "#anon" in heads[0] and "#anon-b" in heads[1], f"같은 설명 둘 → 구분: {heads}")
 # 개수 판정은 그대로 — live_tasks 는 합치기만(화면 줄도 센다)
 pane(HEAD + f"  ◯ anon  Awaiting other-module test results{pad}\\n  ◯ helper-9  Exporting time helpers{pad}\\n")
-lt = mb.live_tasks(rec)
+lt = marina_board_agents.live_tasks(rec)
 check(len(lt) == 4, f"live_tasks 개수 불변(기록 2 + 화면 2): {[(t['id'], t['desc']) for t in lt]}")
 rb = mb.restart_blockers(rec) if hasattr(mb, "restart_blockers") else None
 check(rb is None or any("백그라운드 4" in x for x in rb), f"막는 판정 불변: {rb}")
@@ -124,21 +126,21 @@ out = mb.view(ch, "U1")
 check("**둘째 일 정확**\n지금: 둘째 일 정확" in out and "**첫번째 일**\nw1" in out and "**첫번째 일**\n지금" not in out, f"설명이 같은 항목에 붙는다(역할 순서가 아니라): {out}")
 
 # ── 4) 글자 예산: 지금: 줄도 계산하고, 넘치면 마지막에 "… 외 N개"
-real_live = mb.live_tasks
+real_live = marina_board_agents.live_tasks
 def fake_agent(i):
     aid = f"bud{i:02d}"
     (sub / f"agent-{aid}.jsonl").write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "말" * 300}]}}) + "\n")
     return {"kind": "agent", "id": aid, "desc": f"예산 작업 {i:02d}", "now": "상" * 300}
 tasks14 = [fake_agent(i) for i in range(14)]
-mb.live_tasks = lambda r: [dict(t) for t in tasks14]
+marina_board_agents.live_tasks = lambda r: [dict(t) for t in tasks14]
 out = mb.view(ch, "U1")
 heads = [l for l in out.splitlines() if l.startswith("🤖")]
 m = re.search(r"\n… 외 (\d+)개$", out)
 check(len(out) <= 1900 and m and len(heads) + int(m.group(1)) == 14, f"넘치면 마지막 줄에 외 N개(보인 {len(heads)} + N = 14, 길이 {len(out)}): {out[-80:]!r}")
-mb.live_tasks = lambda r: [dict(t) for t in tasks14[:2]]
+marina_board_agents.live_tasks = lambda r: [dict(t) for t in tasks14[:2]]
 out = mb.view(ch, "U1")
 check("… 외" not in out and len([l for l in out.splitlines() if l.startswith("🤖")]) == 2, f"다 들어가면 외 N개 없음: {out}")
-mb.live_tasks = real_live
+marina_board_agents.live_tasks = real_live
 mb._session_born = _real_born
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)

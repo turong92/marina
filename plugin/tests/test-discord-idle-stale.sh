@@ -10,6 +10,7 @@ import os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board_agents
 import marina_discord_idle as mi
 import marina_discord_wake as mw
 fails = []
@@ -58,8 +59,8 @@ mb.restart_blockers = real_rb
 mb._pane_shells = lambda name: 1
 mb._room_busy = lambda r: (True, False)
 mb._turn_in_progress = lambda *a: False
-mb.live_tasks = lambda r: []
-mb._agents_running = lambda *a: []
+marina_board_agents.live_tasks = lambda r: []
+marina_board_agents._agents_running = lambda *a: []
 mb._pending_wakeup = lambda *a: 0
 mb._pending_crons = lambda *a: False
 mb._live_monitors = lambda *a: False

@@ -14,6 +14,8 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
+import marina_board_agents
 import marina_discord_idle as mi
 import marina_discord_wake as mw
 fails = []
@@ -30,7 +32,7 @@ def prep(ref, sid):
     return rec, Path(rec["stateDir"]), tr
 a, sda, tra = prep("proj/feat/a", "aaaaaaaa-0000-1111-2222-333344445555")
 b, sdb, trb = prep("proj/feat/b", "bbbbbbbb-0000-1111-2222-333344445555")
-mb.live_tasks = lambda r: []
+marina_board_agents.live_tasks = lambda r: []
 mb._spawn_type = lambda *a, **k: None     # 캐시 손쓰기(keep_tick)가 실제 입력을 치지 않게 — 그건 test-discord-cache-keep 이 본다
 mi._work_stale = lambda *a: False     # 기록이 오래 멈춘 백그라운드는 test-discord-idle-stale 이 본다 — 여기선 '일하는 중'이 막는지만
 empty = [True]; attached = [False]
@@ -86,9 +88,9 @@ check(any("깨울 수 없는 방" in w for w in mi.verdict(a, A, later)), "깨�
 acc.write_text(keep_acc)
 pane[0] = "일반 대화 화면\n❯ \n"
 check(mi.verdict(a, A, later) == [], "선택 창이 없으면 그대로 통과")
-mb.live_tasks = lambda r: [{"id": "b1", "kind": "shell", "desc": "x"}]
+marina_board_agents.live_tasks = lambda r: [{"id": "b1", "kind": "shell", "desc": "x"}]
 check(any("백그라운드" in w for w in mi.verdict(a, A, later)), "restart_blockers 재사용 — 백그라운드 셸")
-mb.live_tasks = lambda r: []
+marina_board_agents.live_tasks = lambda r: []
 (sda / "question.json").write_text("{}")
 check("질문 답 기다림" in mi.verdict(a, A, later), "질문 대기")
 (sda / "question.json").unlink()
@@ -234,9 +236,9 @@ check(T == 20.0, "표본 간격 20초")
 idler = mi.Idler(started=STARTED)
 check(idler.tick(later) is None and ms.tmux_alive(a["tmux"]) and ms.tmux_alive(b["tmux"]), "처음 본 순간엔 안 내린다(조용한 시간 재기 시작)")
 check(idler.tick(later + 5) is None and idler.last_tick == later, "20초 안의 틱은 건너뛴다(속도 제한은 Idler 안)")
-mb.live_tasks = lambda r: [{"id": "b1", "kind": "shell", "desc": "x"}] if r["task"] == "feat/a" else []
+marina_board_agents.live_tasks = lambda r: [{"id": "b1", "kind": "shell", "desc": "x"}] if r["task"] == "feat/a" else []
 check(idler.tick(later + T) is None and "proj/feat/a" not in idler.clear_since and "proj/feat/b" in idler.clear_since, "20초 — 막힌 방은 리셋, 조용한 방은 이어진다")
-mb.live_tasks = lambda r: []
+marina_board_agents.live_tasks = lambda r: []
 check(idler.tick(later + 2 * T) is None and idler.clear_since["proj/feat/a"] == later + 2 * T, "풀린 방은 그때부터 다시 잰다")
 log_path = ms.marina_home() / "discord-idle.log"
 at_kill = []
@@ -349,12 +351,12 @@ check(argvs and "--after-idle" in argvs[0] and "1234" in argvs[0], f"내린 직�
 mi.subprocess.Popen = real_popen
 # ── 연결부: Loop.view 를 두 번 불러도 한 번만 내리고, idle 모듈이 깨져도 #상태·typing 은 계속 ──
 mi._spawn_wake = lambda channel: None
-mb.live_tasks = lambda r: []; mb.restart_blockers = lambda r: []; mb.restart_status = lambda: None
+marina_board_agents.live_tasks = lambda r: []; mb.restart_blockers = lambda r: []; mb.restart_status = lambda: None
 mi._attached = lambda name: False; mb._input_empty = lambda name: True; mi._pane_tail = lambda name: ""
 for r_ in ("proj/feat/a", "proj/feat/b"):
     ms.cmd_start(r_)
 ran = []
-mb.panel_tick = lambda last, now: last; mb.snapshot = lambda full=False: {"anyBusy": False, "sessions": []}
+mb.panel_tick = lambda last, now: last; marina_board.snapshot = lambda full=False: {"anyBusy": False, "sessions": []}
 mb.typing_tick = lambda *a, **k: ran.append("typing"); mb.pane_perm_tick = lambda: ran.append("perm"); mb.role_events_tick = lambda: ran.append("role")
 mb.agent_words_tick = lambda *a, **k: {}; mb.should_render = lambda *a, **k: False; ms.reconcile_gone = lambda now: []
 loop = mb.Loop(); loop.proc = type("P", (), {"poll": lambda self: None})()

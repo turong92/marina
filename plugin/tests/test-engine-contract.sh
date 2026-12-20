@@ -241,6 +241,7 @@ check(mg.deliver_missed.__module__ == "marina_gemini" and callable(mc.deliver_mi
 
 # 기록 묶음 — 엔진별 기록 위치·컨텍스트 %·못 답한 글이 옮기기 전 호출부와 같다(기록 없음 → None)
 import marina_discord_bot as mb
+import marina_board
 check(mb._session_transcript(crec) == mc.rollout_of(crec) and mc.transcript_of(crec) == mc.rollout_of(crec), "코덱스 transcript_of")
 check(mb._session_transcript(grec) == mg.transcript_of(grec) and mg.ctx_percent(grec) is None and mc.ctx_percent(crec) is None, "제미나이 transcript·% 기록 없음")
 import pathlib
@@ -281,16 +282,16 @@ check(mc.account_label(crec, "b") == ("코덱스", True), "코덱스 account_lab
 check(ec.account_label(dev_rec, ms.ACCOUNT_DEFAULT) == (ms.account_label(ms.ACCOUNT_DEFAULT), False), "클로드 기본 계정은 표시 안 함")
 check(ec.account_label(dev_rec, "b") == (ms.account_label("b"), True), "클로드 다른 계정은 표시")
 _w = [{"label": "x", "usedPercent": 1.0}]
-_rc, _rg, _cu = mc.rate_windows, mg.rate_windows, mb.claude_usage
+_rc, _rg, _cu = mc.rate_windows, mg.rate_windows, marina_board.claude_usage
 mc.rate_windows = lambda recs, account, now=None: [dict(_w[0], account=account)]
 mg.rate_windows = lambda run=None, wait=False: _w
-mb.claude_usage = lambda: _w
+marina_board.claude_usage = lambda: _w
 _lc = ms.load_config
 ms.load_config = lambda: {}
 check(mc.usage_windows("c")[0]["account"] == "c" and mc.usage_windows()[0]["account"] == mc.DEFAULT_ACCOUNT, "코덱스 usage_windows 계정")
 ms.load_config = _lc
 check(mg.usage_windows() == _w and ec.usage_windows() == _w, "제미나이·클로드 usage_windows 위임(부를 때 찾는다)")
-mc.rate_windows, mg.rate_windows, mb.claude_usage = _rc, _rg, _cu
+mc.rate_windows, mg.rate_windows, marina_board.claude_usage = _rc, _rg, _cu
 # 클로드 usage_windows 는 계정을 본다 — 기본(a)·빈 값은 claude_usage, 토큰 계정은 token_windows, 토큰 없으면 []
 import marina_discord_usage as _du
 _tf, _tw = ms.account_token_file, _du.token_windows
@@ -298,9 +299,9 @@ ms.account_token_file = lambda n: None
 check(ec.usage_windows("b") == [], "클로드 b: 토큰 없으면 빈 목록")
 ms.account_token_file = lambda n: Path("/x/tok")
 _du.token_windows = lambda n, f, d: [{"label": "b-" + n}]
-mb.claude_usage = lambda: _w
+marina_board.claude_usage = lambda: _w
 check(ec.usage_windows("b") == [{"label": "b-b"}] and ec.usage_windows(ms.ACCOUNT_DEFAULT) == _w and ec.usage_windows("") == _w, "클로드 usage_windows 계정별")
-ms.account_token_file, _du.token_windows, mb.claude_usage = _tf, _tw, _cu
+ms.account_token_file, _du.token_windows, marina_board.claude_usage = _tf, _tw, _cu
 # DISCORD_TOOLS — 코덱스·제미나이는 같은 한 벌, 클로드는 공식 플러그인이라 없음. 제미나이 discord_tool 은 코덱스에 위임
 check(ec.DISCORD_TOOLS == [] and mc.DISCORD_TOOLS and mc.DISCORD_TOOLS is dt.DISCORD_TOOLS and mg.DISCORD_TOOLS is dt.DISCORD_TOOLS, "DISCORD_TOOLS")
 _dtool = dt.discord_tool

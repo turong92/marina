@@ -9,6 +9,7 @@ set -euo pipefail
 
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
 import marina_discord_bot as mb
+import marina_board
 import marina_discord_boxes as mbx
 fails = []
 def check(c, m):
@@ -48,22 +49,22 @@ import json, os, tempfile
 from pathlib import Path
 with tempfile.TemporaryDirectory() as d:
     os.environ["HEAVY_HOME"] = d
-    check(mb.heavy_counts() == (0, 0), f"빈 폴더: {mb.heavy_counts()}")
+    check(marina_board.heavy_counts() == (0, 0), f"빈 폴더: {marina_board.heavy_counts()}")
     me = os.getpid()
     Path(d, "slot-0.json").write_text(json.dumps({"pid": me, "label": "gradlew test"}))
     Path(d, "slot-1.json").write_text(json.dumps({"pid": 99999999, "label": "죽은 것"}))
     Path(d, "slot-2.json").write_text("{깨진")
     Path(d, f"waiting-{me}.json").write_text("{}")
     Path(d, "waiting-99999999.json").write_text("{}")
-    check(mb.heavy_counts() == (1, 1), f"산 것만 센다: {mb.heavy_counts()}")
-    line = mb.footer(dict({"diskFree": 120 * G}, heavy=mb.heavy_counts()))
+    check(marina_board.heavy_counts() == (1, 1), f"산 것만 센다: {marina_board.heavy_counts()}")
+    line = mb.footer(dict({"diskFree": 120 * G}, heavy=marina_board.heavy_counts()))
     check("· 🧪 실행 1 · 대기 1 ·" in line, f"아랫줄: {line}")
     check("🧪" not in mb.footer({"diskFree": G, "heavy": (0, 0)}) and "🧪" not in mb.footer({"diskFree": G}), "아무것도 없으면 안 그린다")
     check(mb.footer({"diskFree": G, "heavy": (2, 0)}).count("대기") == 0, "대기가 없으면 실행만")
 os.environ["HEAVY_HOME"] = "/nonexistent/heavy"
-check(mb.heavy_counts() is None, "줄 장치가 없는 맥은 None")
+check(marina_board.heavy_counts() is None, "줄 장치가 없는 맥은 None")
 # 실제 읽기 — 형태만(이 맥이든 리눅스든 죽지 않는다)
-s = mb.sys_stats()
+s = marina_board.sys_stats()
 check(set(s) == {"cpu", "ncpu", "memUsed", "memLevel", "memTotal", "swapUsed", "swapTotal", "heavy"}, f"키: {s}")
 check(sys.platform != "darwin" or (s["memTotal"] and s["memTotal"] > 1 << 30), f"맥이면 메모리 전체(hw.memsize): {s}")
 check(all(v is None or isinstance(v, (int, float)) for k, v in s.items() if k != "heavy"), f"숫자 또는 None: {s}")

@@ -26,3 +26,5 @@ marina_accounts
 marina_daemon
 marina_discord_boxes
 marina_discord_roomsend
+marina_board
+marina_board_agents

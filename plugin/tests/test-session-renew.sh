@@ -18,6 +18,7 @@ import fcntl, json, os, re, subprocess, sys, time, types
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board_agents
 import marina_discord_wake as mw
 fails = []
 def check(c, m):
@@ -114,10 +115,10 @@ check(mw.starts_new_session(rec, M(trig), awake=False, dc=dc) == "", "잠든 방
 (sd / "turn-at").write_text(str(now - 600)); (sd / "stopped-at").write_text(str(now + 5))
 check(mw.starts_new_session(rec, M(trig), dc=dc), "마지막 턴 끝보다 이르게 쓴 글(줄 서 있던 글) → 같은 세션")
 (sd / "stopped-at").write_text(str(now - 500))
-real_agents = mb._agents_running
-mb._agents_running = lambda r: [{"id": "x"}]
+real_agents = marina_board_agents._agents_running
+marina_board_agents._agents_running = lambda r: [{"id": "x"}]
 check(mw.starts_new_session(rec, M(trig), dc=dc), "하위 에이전트가 도는 중 → 같은 세션")
-mb._agents_running = real_agents
+marina_board_agents._agents_running = real_agents
 (sd / "question.json").write_text("{}")
 check(mw.starts_new_session(rec, M(trig), dc=dc), "질문 카드가 떠 있음 → 같은 세션")
 (sd / "question.json").unlink()
@@ -291,10 +292,10 @@ r = mw.cmd_renew("proj/feat/a", trig["id"])
 check(r == "fell-back" and pane_pid() == pid0 and cur().get("sessionId") == sid0 and typed, f"잠금 안 재확인: 턴이 돌면 안 내린다: {r} {typed}")
 (sd / "turn-at").unlink()
 typed.clear()
-real_agents = mb._agents_running
-mb._agents_running = lambda r: [{"id": "x"}]
+real_agents = marina_board_agents._agents_running
+marina_board_agents._agents_running = lambda r: [{"id": "x"}]
 r = mw.cmd_renew("proj/feat/a", trig["id"])
-mb._agents_running = real_agents
+marina_board_agents._agents_running = real_agents
 check(r == "fell-back" and pane_pid() == pid0 and typed, f"하위 에이전트가 돌면 안 내린다: {r}")
 
 # 내린 줄 알았는데 안 내려진 방(tmux_stop 이 안 먹음)을 새 세션으로 치지 않는다(탄생 시각 확인)

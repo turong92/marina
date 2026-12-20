@@ -17,6 +17,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_board
 import marina_discord_usage as mu
 out = Path(sys.argv[1])
 fails = []
@@ -234,8 +235,8 @@ snap["loginExpiry"] = {"a": now + 30 * 86400, "b": now - 10}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
 check(top.count("🔑") == 1 and "만료됨" in top and top.index("🔑") > top.index("B 주간"), f"B 만료됨: {top}")
 # 만료 시각 읽기: A = claude auth status 의 loginExpiresAt, 토큰 계정 = 토큰 파일 만든 때 + 1년(setup-token)
-check(mb._parse_login_expiry('{"loggedIn": true, "loginExpiresAt": "2026-12-16T16:02:53.782Z"}') == 1797436973.782, "auth status 파싱")
-check(mb._parse_login_expiry("not json") == 0.0 and mb._parse_login_expiry('{"loggedIn": false}') == 0.0, "모르면 0")
+check(marina_board._parse_login_expiry('{"loggedIn": true, "loginExpiresAt": "2026-12-16T16:02:53.782Z"}') == 1797436973.782, "auth status 파싱")
+check(marina_board._parse_login_expiry("not json") == 0.0 and marina_board._parse_login_expiry('{"loggedIn": false}') == 0.0, "모르면 0")
 snap.pop("loginExpiry")
 # 자동 연장(형 2026-11-17 "물어보지말고 자동으로 연장"): 사흘 안이면 한 번 돌리고, 실패하면 6시간 뒤에야 다시
 ran = []
@@ -245,8 +246,8 @@ check(not rt(1000.0, 1000.0 + 10 * 86400) and not ran, "멀면 안 함")
 check(not rt(1000.0, 0.0) and not ran, "모르면 안 함")
 check(rt(1000.0, 1000.0 + 86400, ok=False) and ran == [1000.0], "사흘 안이면 연장 시도")
 check(not rt(2000.0, 1000.0 + 86400) and len(ran) == 1, "실패 뒤 6시간 안엔 다시 안 함")
-mb._login_cache["at"] = 99.0
-check(rt(1000.0 + mb.LOGIN_RENEW_RETRY_S + 1, 1000.0 + 86400) and len(ran) == 2 and mb._login_cache["at"] == 0.0, "6시간 뒤 다시 · 성공하면 만료 캐시 비움")
+marina_board._login_cache["at"] = 99.0
+check(rt(1000.0 + mb.LOGIN_RENEW_RETRY_S + 1, 1000.0 + 86400) and len(ran) == 2 and marina_board._login_cache["at"] == 0.0, "6시간 뒤 다시 · 성공하면 만료 캐시 비움")
 snap["accountUsage"] = {}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
 check("A 주간" not in top and "(5시간" in top, f"계정 하나면 계정 글자 없음: {top}")
