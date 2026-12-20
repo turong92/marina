@@ -214,7 +214,7 @@ def tmux_start(name: str, cwd: Path, argv: list[str], env_extra: dict[str, str],
         if phrase:                 # 업데이트·신뢰 창 같은 막는 화면 — 입력을 조용히 삼키는 방을 만들지 않는다
             ms.tmux_stop(name)
             raise mst.SessionError(f"{engine[1]}가 '{phrase}' 창에서 멈춰 있어")
-    _save_launch_env(env_extra.get("DISCORD_STATE_DIR") or "")
+    ms._save_launch_env(env_extra.get("DISCORD_STATE_DIR") or "")
 
 
 _LAUNCH_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "JAVA_HOME", "SDKMAN_DIR")   # 읽고 적고 입히는 키는 이것뿐 — 토큰이 든 변수는 만지지 않는다

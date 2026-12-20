@@ -74,7 +74,12 @@ def _mcp_hop(line: str) -> None:
     ok = _HOP_OK.get(str(new))
     if ok is None:
         try:
-            ok = "MARINA_MCP_REPLAY" in (new / "marina_room_mcp.py").read_text(encoding="utf-8") and mdm._preflight(new)[0]
+            def _marked(name: str) -> bool:
+                try:
+                    return "MARINA_MCP_REPLAY" in (new / name).read_text(encoding="utf-8")
+                except OSError:
+                    return False
+            ok = (_marked("marina_session.py") or _marked("marina_room_mcp.py")) and mdm._preflight(new)[0]
         except OSError:
             ok = False
         _HOP_OK[str(new)] = ok

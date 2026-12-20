@@ -390,6 +390,8 @@ _STDIN_HOOKS = {
     "hook-rm-guard": ("marina_guards", "hook_rm_guard"),
     "hook-activity-run": ("marina_hooks_activity", "hook_activity"),
 }
+# MARINA_MCP_REPLAY — 표식용 주석. 배포 전에 뜬 방의 옛 MCP 서버는 새 설치본의 marina_session.py 에서 이 문자열을 찾아
+# "갈아탈 줄 아는 코드"인지 판단한다(본체는 marina_room_mcp 로 옮겼다). 지우면 떠 있던 방이 새 코드로 못 갈아탄다.
 # 자기 종료 코드를 정하는 훅·알림 — 세션 오류 안내를 붙이지 않는다
 _DIRECT = {
     "hook-typing": ("marina_hooks_activity", "cli_hook_typing"),
@@ -536,6 +538,13 @@ def main(argv: list[str] | None = None) -> int:
         return _run_stdin_hook(a)
     if a.cmd in _DIRECT:
         mod, fn = _DIRECT[a.cmd]
+        if mod == "marina_gemini_hook":      # 전역 agy 플러그인의 훅·MCP — import 가 깨져도 막지 않는다(PreToolUse·Stop 은 allow)
+            try:
+                getattr(importlib.import_module(mod), fn)(a)
+            except Exception:
+                if a.cmd == "hook-gemini":
+                    print(json.dumps({"decision": "allow"} if a.event in ("PreToolUse", "Stop") else {}))
+            return 0
         rc = getattr(importlib.import_module(mod), fn)(a)
         return 0 if rc is None else rc
     if a.cmd in ("mcp-lobby", "mcp-chat"):

@@ -66,5 +66,19 @@ if len(lines) != 2 or "hop_probe" not in json.dumps(lines[-1], ensure_ascii=Fals
     print("FAIL: 깨진 새 코드로 넘어가 답을 잃었다", r.stdout[-400:], r.stderr[-400:]); sys.exit(1)
 if list(Path(env.get("MARINA_HOME", tmp)).glob("mcp-replay-*")):
     print("FAIL: 넘김 파일이 남았다"); sys.exit(1)
+
+# 표식이 marina_session.py 에만 있는 새 코드(E5 전 배치)로도 갈아탄다 — 배포 전에 뜬 방의 옛 서버가 새 코드를 알아봐야 한다
+split = cache / "ddd444" / "scripts"
+shutil.copytree(src, split, ignore=shutil.ignore_patterns("__pycache__"))
+sm = split / "marina_room_mcp.py"
+sm.write_text(sm.read_text(encoding="utf-8").replace('"MARINA_MCP_REPLAY"', '"MARINA_MCP_" + "REPLAY"') + probe, encoding="utf-8")
+ss = split / "marina_session.py"
+ss.write_text(ss.read_text(encoding="utf-8") + "\n# MARINA_MCP_REPLAY\n", encoding="utf-8")
+(home / "plugins" / "installed_plugins.json").write_text(json.dumps({"plugins": {"marina-discord@marina-dev": [
+    {"scope": "user", "installPath": str(split.parent), "lastUpdated": "2026-11-10T02:00:00Z"}]}}))
+r = subprocess.run([sys.executable, str(old / "marina_session.py"), "mcp-chat"], input=req(1, "initialize", {}) + call(2),
+                   env=env, capture_output=True, text=True, timeout=60)
+if '"NEW-CODE"' not in r.stdout:
+    print("FAIL: 표식이 marina_session.py 에만 있는 새 코드로 갈아타지 않았다", r.stdout[-400:], r.stderr[-400:]); sys.exit(1)
 PY
 echo "PASS test-session-mcp-hop"
