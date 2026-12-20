@@ -461,8 +461,17 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
                 first = first(channel_id)
             except Exception:
                 first = ""
-        ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
-                   notify_ref=f"{project}/{task}")
+        import marina_accounts as mac
+        _acct, route_why, undo_route = mac.route_launch(sdir)        # 새 방 첫 기동 — 여유 있는 계정으로(세션 라우팅)
+        try:
+            ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
+                       notify_ref=f"{project}/{task}")
+        except Exception as exc:
+            if route_why != "headroom":
+                raise
+            undo_route()                                               # 고른 계정으로 못 떴다 — 지금 규칙으로 한 번 더
+            ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
+                       notify_ref=f"{project}/{task}")
     except Exception as exc:
         mst.remove_state_dir(sdir)
         if channel_id:

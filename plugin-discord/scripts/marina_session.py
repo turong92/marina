@@ -420,6 +420,7 @@ _CMDS = {
     "daemon-install": ("marina_daemon", "cli_daemon_install"),
     "say": ("marina_discord_wake", "cli_say"),
     "renew": ("marina_discord_wake", "cli_renew"),
+    "route": ("marina_accounts", "cli_route"),
     "room-send": ("marina_discord_wake", "cli_room_send"),
     "remind-run": ("marina_discord_brief", "cli_remind_run"),
     "brief-install": ("marina_discord_brief", "cli_brief"),
@@ -490,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("ref")
     p.add_argument("mid")
     p.add_argument("--target-sid", default="", help="새로 열지 않고 이 대화로 돌아간다(옛 지시의 포럼 글)")
+    p = sub.add_parser("route", help="이 방이 지금 새로 뜨면 어느 계정인지(계정·라벨·이유) 한 줄 — 읽기만, 아무것도 안 쓴다")
+    p.add_argument("ref")
     sub.add_parser("brief-install", help="~/.marina/brief.json 의 시각에 방에 글을 넣는 LaunchAgent(marina.brief) 설치 — 시각을 바꾸면 다시 실행")
     sub.add_parser("brief-uninstall", help="예약 브리핑 LaunchAgent 해제")
     sub.add_parser("brief-status", help="예약 브리핑 설정·등록 상태")

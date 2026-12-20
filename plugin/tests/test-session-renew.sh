@@ -588,6 +588,93 @@ r = mw.wake_forum_post("F1", "U1", fp["id"])
 check(cur().get("sessionId") == sid0 and r != "renewed", f"꺼진 방의 옛 포럼 글은 갈아타지 않는다: {r}")
 switch({"rooms": ["*"]})
 
+# ══ 구독 고르기 연결(세션 라우팅 T2b) — 새 세션·새 방 첫 기동에서만 pick_account ══
+import contextlib, io
+import marina_accounts as mac
+accd = ms.accounts_dir(); accd.mkdir(parents=True, exist_ok=True)
+(accd / "b.token").write_text("sk-ant-oat-TEST-B\n"); (accd / "b.token").chmod(0o600)
+def usage(a_wk, b_wk):
+    t = time.time()
+    w = lambda wk: [{"key": "fiveHour", "usedPercent": 10.0, "resetsAt": t + 3600}, {"key": "weekly", "usedPercent": wk, "resetsAt": t + 3 * 86400}]
+    (accd / "state.json").write_text(json.dumps({"at": t, "freeAt": {}, "windows": {"a": w(a_wk), "b": w(b_wk)}}))
+def rd(n):
+    p = sd / n
+    return p.read_text().strip() if p.exists() else None
+mw._start_with_launch_env = real_start
+# 1) 새 세션: 여유 있는 b 로 뜨고 account-last·running 에만 적힌다 — account·account-origin 은 그대로
+rec = fresh(); usage(80.0, 20.0)
+for n in ("account", "account-origin", "account-last", "account-running"): (sd / n).unlink(missing_ok=True)
+before = len(events())
+r = mw.cmd_renew("proj/feat/a", trig["id"])
+check(r == "renewed" and rd("account-last") == "b" and rd("account-running") == "b", f"headroom b: {r} {rd('account-last')} {rd('account-running')}")
+check(rd("account") is None and rd("account-origin") is None, "고정·origin 은 안 만든다")
+e = [x for x in events() if x.get("type") == "new-session"][-1]
+check(len(events()) == before + 1 and e.get("engine") == "claude" and e.get("account") == "B" and e.get("routeWhy") == "headroom" and e.get("why"), f"new-session 필드: {e}")
+kill_settles()
+# 2) 고정 방은 그대로(pinned)
+rec = fresh(); usage(80.0, 20.0); ms.set_account(sd, "a"); (sd / "account-running").unlink(missing_ok=True)
+r = mw.cmd_renew("proj/feat/a", trig["id"])
+e = [x for x in events() if x.get("type") == "new-session"][-1]
+check(r == "renewed" and rd("account-running") == "a" and rd("account") == "a" and e.get("routeWhy") == "pinned", f"고정 방: {r} {rd('account-running')} {e}")
+kill_settles(); ms.clear_account(sd)
+# 3) 사용량 모름(no-usage)이면 지금 규칙 그대로 — 파일을 미리 쓰지 않는다
+rec = fresh(); (accd / "state.json").unlink(); (sd / "account-last").unlink(missing_ok=True)
+seen = []
+def spy(ref, d, first, adopt=True):
+    seen.append(rd("account-last")); return real_start(ref, d, first, adopt=adopt)
+mw._start_with_launch_env = spy
+r = mw.cmd_renew("proj/feat/a", trig["id"])
+e = [x for x in events() if x.get("type") == "new-session"][-1]
+check(seen == [None] and e.get("routeWhy") == "no-usage" and e.get("account") == "A", f"no-usage: {seen} {e}")
+kill_settles()
+# 4) resume(--target-sid)에선 안 부른다
+rec = fresh(); usage(80.0, 20.0); (sd / "account-last").unlink(missing_ok=True); seen.clear()
+r = mw.cmd_renew("proj/feat/a", trig["id"], target_sid=sid1)
+e = [x for x in events() if x.get("type") == "new-session"][-1]
+check(seen == [None] and "routeWhy" not in e, f"resume 은 안 고른다: {seen} {e}")
+kill_settles()
+# 5) 고른 계정(b)으로 못 뜨면 지금 규칙(a)으로 한 번 더 — 실패 경로(옛 세션 resume)는 그 뒤에만
+rec = fresh(); usage(80.0, 20.0); (sd / "account-last").unlink(missing_ok=True); seen.clear()
+def flaky_b(ref, d, first, adopt=True):
+    seen.append(rd("account-last"))
+    if len(seen) == 1: raise ms.SessionError("b 로 못 띄움")
+    return real_start(ref, d, first, adopt=adopt)
+mw._start_with_launch_env = flaky_b
+r = mw.cmd_renew("proj/feat/a", trig["id"])
+e = [x for x in events() if x.get("type") == "new-session"][-1]
+check(r == "renewed" and seen == ["b", None] and rd("account-running") == "a" and e.get("account") == "A" and e.get("routeWhy") == "headroom-retry",
+      f"고른 계정 실패 → 지금 규칙으로 재기동: {r} {seen} {e}")
+kill_settles()
+mw._start_with_launch_env = real_start
+# 6) route dry-run — 계정·라벨·why 한 줄, 아무 파일도 안 쓴다
+rec = fresh(); usage(80.0, 20.0)
+for n in ("account", "account-origin", "account-last", "account-running"): (sd / n).unlink(missing_ok=True)
+snap = lambda: {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in list(sd.iterdir()) + list(accd.iterdir()) if p.is_file()}
+s0 = snap(); buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = ms.main(["route", "proj/feat/a"])
+check(rc == 0 and buf.getvalue().split() == ["b", "B", "headroom"] and snap() == s0, f"route: {rc} {buf.getvalue()!r}")
+# 7) 새 방 첫 기동(cmd_new) — 고른 b 로, 실패하면 지금 규칙으로 한 번 더
+import marina_room_new as mrn
+real_tmux_start, real_marina_start = ms.tmux_start, mrn.mla.marina_start
+mrn.mla.marina_start = lambda wt: ""
+calls7 = []
+def fake_tmux_start(name, cwd, argv, env, notify_ref="", account="", boom=[True]):
+    s = Path(env["DISCORD_STATE_DIR"])
+    calls7.append(((s / "account-last").read_text().strip() if (s / "account-last").exists() else None, env.get(ms.ACCOUNT_TOKEN_ENV)))
+    if len(calls7) == 1 and FAIL_FIRST[0]: raise ms.SessionError("tmux 실패")
+ms.tmux_start = fake_tmux_start
+FAIL_FIRST = [False]
+usage(80.0, 20.0)
+rn = ms.cmd_new("proj", "feat/c1", start=False)
+check(len(calls7) == 1 and calls7[0][0] == "b" and calls7[0][1] and calls7[0][1].endswith("b.token"), f"새 방은 b 로: {calls7}")
+check(not (Path(rn["stateDir"]) / "account").exists() and not (Path(rn["stateDir"]) / "account-origin").exists(), "새 방도 고정·origin 은 안 만든다")
+calls7.clear(); FAIL_FIRST[0] = True
+rn = ms.cmd_new("proj", "feat/c2", start=False)
+check(len(calls7) == 2 and calls7[0][0] == "b" and calls7[1] == (None, None), f"새 방 b 실패 → 지금 규칙(a)으로 한 번 더: {calls7}")
+ms.tmux_start = real_tmux_start; mrn.mla.marina_start = real_marina_start
+(accd / "state.json").unlink(missing_ok=True); (accd / "b.token").unlink()
+
 ms.tmux_stop(tmux); kill_settles()
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)

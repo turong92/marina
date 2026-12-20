@@ -319,7 +319,7 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
                         continue
                     if isinstance(m, dict) and m.get("author"):
                         msgs.append(dict(m, channel_id=ch))
-            return _renew_locked(rec, cfg, sd, dc, msgs, ids, target_sid, first)
+            return _renew_locked(rec, cfg, sd, dc, msgs, ids, target_sid, first, route=True)
     except Exception as exc:
         mb._log(f"renew {ref}: 예상 밖 오류 {type(exc).__name__}: {str(exc)[:300]}")
         try:
@@ -334,8 +334,11 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
 
 
 def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, msgs: "list[dict[str, Any]]", ids: "list[str]",
-                  target_sid: str = "", first: str = "", older: int = 0, unanswered: bool = False, why: str = "", note: str = "") -> str:
-    """방 잠금을 쥔 채 갈아탄다. renewed | fell-back(실패 — 옛 세션이 글을 받음) | failed:…(옛 세션도 못 받음)."""
+                  target_sid: str = "", first: str = "", older: int = 0, unanswered: bool = False, why: str = "", note: str = "",
+                  route: bool = False) -> str:
+    """방 잠금을 쥔 채 갈아탄다. renewed | fell-back(실패 — 옛 세션이 글을 받음) | failed:…(옛 세션도 못 받음).
+    route=True(cmd_renew 만): 새 대화를 열 때 여유 있는 계정으로 띄운다(세션 라우팅) — resume(target_sid)·잠든 방 wake 는 안 고른다."""
+    import marina_accounts as mac
     import marina_discord_wake as mw
     ch, name, ref, now = str(rec["channelId"]), str(rec.get("tmux") or ""), f"{rec.get('project')}/{rec.get('task')}", time.time()
     mid = ids[-1] if ids else ""
@@ -351,6 +354,7 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
         plain += "\n\n" + note
     alive = ms.tmux_alive(name)
     new_sid = ""
+    picked: "tuple[str, Any, str] | None" = None     # (why, undo, 계정) — 새 대화일 때만 고른다
     try:
         if not ids or (not msgs and not first):
             raise mst.SessionError("트리거 글을 못 읽음")
@@ -363,11 +367,23 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
             ms.tmux_stop(name)
         killed_at = int(time.time())
         _update_session(rec, sessionId=new_sid, forkedFrom="")
-        try:
-            started, failed = mw._start_with_launch_env(ref, sd, text, adopt=not target_sid)
-        except Exception as exc:
-            started, failed = [], [f"{ref}: {exc}"]
-        if not (started or (ms.tmux_alive(name) and mb._session_born(name) >= killed_at)):
+        if route and not target_sid and mac.routable(rec):
+            r_acct, r_why, r_undo = mac.route_launch(sd)
+            picked = (r_why, r_undo, r_acct)
+        def start() -> "tuple[list[str], list[str]]":
+            try:
+                return mw._start_with_launch_env(ref, sd, text, adopt=not target_sid)
+            except Exception as exc:
+                return [], [f"{ref}: {exc}"]
+        def up() -> bool:
+            return bool(started or (ms.tmux_alive(name) and mb._session_born(name) >= killed_at))
+        started, failed = start()
+        if not up() and picked and picked[0] == "headroom":       # 고른 계정으로 못 떴다 — 지금 규칙 계정으로 한 번 더
+            mb._log(f"renew {ref}: 고른 계정으로 못 떠 지금 규칙으로 다시: {(failed[0] if failed else '')[:200]}")
+            picked[1]()
+            picked = ("headroom-retry", picked[1], mac.account_of(sd))
+            started, failed = start()
+        if not up():
             raise mst.SessionError(failed[0].split(": ", 1)[-1] if failed else "새 세션이 안 떴어")
     except Exception as exc:
         mb._log(f"renew {ref}: 새 세션 실패 — 옛 세션으로 받음: {str(exc)[:300]}")
@@ -397,8 +413,11 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
         if old_sid and old_sid != new_sid:
             past.append({"sessionId": old_sid, "endedAt": now, "mid": mid})
         _update_session(rec, pastSessions=past[-PAST_SESSIONS_KEEP:])
-        mrs.append_room_event(mst.marina_home(), {"ts": now, "type": "new-session", "from": ref, "old": old_sid, "new": new_sid, "mid": mid,
-                                             "why": why or ("옛 지시의 포럼 글" if target_sid else "새 지시")})
+        ev = {"ts": now, "type": "new-session", "from": ref, "old": old_sid, "new": new_sid, "mid": mid,
+              "why": why or ("옛 지시의 포럼 글" if target_sid else "새 지시")}
+        if picked:                  # 어느 계정으로 왜 — 실제로 뜬 계정(account-running)을 적는다. why 는 위에서 이미 쓰는 이름이라 routeWhy
+            ev.update(engine="claude", account=mac.account_label(mac._read_name(sd / "account-running") or picked[2]), routeWhy=picked[0])
+        mrs.append_room_event(mst.marina_home(), ev)
         mw._save_woke(sd, at=now, ok=True, delivered=done)
         mw._spawn_settle(ch, marked, time.time())
         mb._log(f"renew {ref}: {old_sid[:8]} → {new_sid[:8]}")

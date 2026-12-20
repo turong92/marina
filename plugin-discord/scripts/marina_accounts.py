@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Callable
 import json
 import re
 import marina_room_store as mst
@@ -258,3 +259,57 @@ def pick_account(sdir: "Path | None", now: float, state: "dict | None" = None) -
         if s is not None and s > best_score:
             best, best_score = n, s
     return (best, "headroom") if best else (now_rule(), "all-busy")
+
+
+def route_launch(sdir: Path, now: "float | None" = None) -> "tuple[str, str, Callable[[], None]]":
+    """새 세션·새 방 첫 기동 직전에 부른다 — (계정, why, undo). headroom 이면 고른 계정을 account-last·account-running 에만 적어
+    session_env 가 그 계정으로 띄우게 한다(account·account-origin 은 안 건드린다 — account_return_tick 과 다투지 않게).
+    undo() 는 그 두 파일을 원래대로 돌린다(고른 계정으로 못 떴을 때 지금 규칙으로 다시 띄우는 용).
+    잠시 옮긴 방(account-origin 있음)은 되돌림이 맡으니 고르지 않는다(why=moved). 그 밖의 why 는 지금 규칙 그대로 — 파일을 안 쓴다."""
+    import time
+    sdir = Path(sdir)
+    now = time.time() if now is None else now
+    if (sdir / ACCOUNT_ORIGIN).exists():
+        return mla.launch_choice(account_of(sdir)), "moved", lambda: None
+    name, why = pick_account(sdir, now)
+    if why != "headroom":
+        return name, why, lambda: None
+    files = [sdir / "account-running", sdir / ACCOUNT_LAST]
+    prev = {}
+    for f in files:
+        try:
+            prev[f] = f.read_text(encoding="utf-8")
+        except OSError:
+            prev[f] = None
+        f.write_text(name + "\n", encoding="utf-8")
+    def undo() -> None:
+        for f, txt in prev.items():
+            if txt is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_text(txt, encoding="utf-8")
+    return name, why, undo
+
+
+def cli_route(a: Any) -> int:
+    """`marina session route <방>` — dry-run. 이 방이 지금 새로 뜨면 어느 계정인지(계정 · 라벨 · why)만 한 줄로. 아무것도 안 쓴다."""
+    import time
+    import marina_session as ms
+    rec = ms.find_session(a.ref)
+    if rec.get("kind") in ms.CHAT_KINDS or not _is_claude_rec(rec):
+        print("- - 클로드 개발 방이 아니라 고르지 않는다")
+        return 0
+    name, why = pick_account(Path(str(rec.get("stateDir") or "")), time.time())
+    print(f"{name} {account_label(name)} {why}")
+    return 0
+
+
+def _is_claude_rec(rec: "dict") -> bool:
+    import marina_engine
+    return marina_engine.engine_name(rec) == "claude"
+
+
+def routable(rec: "dict") -> bool:
+    """새 세션·새 방 첫 기동에서 계정을 고를 방인가 — 클로드 개발 방(채팅방·로비·코덱스·제미나이 제외)."""
+    import marina_session as ms
+    return rec.get("kind") not in ms.CHAT_KINDS and _is_claude_rec(rec)
