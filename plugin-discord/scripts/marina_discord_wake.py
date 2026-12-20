@@ -53,6 +53,10 @@ from marina_discord_roomsend import (
 )
 import marina_forum as mfo
 import marina_hooks_turn as mht
+import marina_room_life as mrl
+import marina_room_rules as mru
+import marina_room_store as mst
+import marina_room_threads as mth
 
 WAKE_RECENT_S = 600.0          # 이번 글 앞 이만큼 안의 못 읽은 글까지 한 지시로(연달아 쓴 글)
 WAKE_PROMPT_MAX = 8000         # 바이트 — shlex.quote 로 감싼 뒤의 길이. tmux 가 한 명령으로 받는 길이 한도 안쪽(스펙 §10-3)
@@ -69,7 +73,7 @@ def enabled(cfg: dict[str, Any]) -> bool:
 
 
 def _seen_path() -> Path:
-    return ms.marina_home() / "discord-wake-seen"
+    return mst.marina_home() / "discord-wake-seen"
 
 
 def mark_seen() -> None:
@@ -111,7 +115,7 @@ def _woke(rec: dict[str, Any]) -> dict[str, Any]:
 def _save_woke(sd: Path, **kv: Any) -> None:
     d = _woke({"stateDir": str(sd)})
     d.update(kv)
-    ms._write_json(sd / "woke.json", d)
+    mst._write_json(sd / "woke.json", d)
 
 
 def allow_list(rec: dict[str, Any]) -> "list[str] | None":
@@ -132,14 +136,14 @@ def seen_ids(rec: dict[str, Any]) -> set[str]:
     if not tr:
         return set()
     try:
-        return {m.group(2) for m in ms._CHANNEL_TAG.finditer(marina_board_agents._tail_text(tr))}
+        return {m.group(2) for m in mth._CHANNEL_TAG.finditer(marina_board_agents._tail_text(tr))}
     except OSError:
         return set()
 
 
 def base_id(rec: dict[str, Any]) -> str:
     tr = mb._session_transcript(rec)
-    ids = [i for i in (ms.inbound_messages(tr, ms.room_chans(rec)) if tr else []) if i.isdigit()]
+    ids = [i for i in (ms.inbound_messages(tr, mth.room_chans(rec)) if tr else []) if i.isdigit()]
     cands = [int(i) for i in ids[-1:]]
     b = str(_woke(rec).get("baseId") or "")
     if b.isdigit():
@@ -164,15 +168,15 @@ def missed(rec: dict[str, Any], dc: Any, since: float, trigger: str = "", thread
     sd = str(rec.get("stateDir") or "/nonexistent")
     if base:        # 스레드는 그 자체가 채널이라 부모 조회에 안 나온다 — 마지막 활동이 늦은 것부터 몇 개를 같이 본다
         tids = ([str(thread)] if str(thread or "").isdigit() else [])
-        tids += [t for t in reversed(ms.room_thread_ids(sd)) if t not in tids][:WAKE_THREADS_MAX]
+        tids += [t for t in reversed(mth.room_thread_ids(sd)) if t not in tids][:WAKE_THREADS_MAX]
         dead = []
         for t in tids:
             try:
                 rows += [dict(r, channel_id=str(r.get("channel_id") or t)) for r in dc.get_messages(t, base)]
-            except ms.SessionError as exc:
-                if isinstance(exc, ms.DiscordError) and exc.code == 404:
+            except mst.SessionError as exc:
+                if isinstance(exc, mst.DiscordError) and exc.code == 404:
                     dead.append(t)                    # 지워진 스레드가 훑을 자리를 영구히 먹지 않게(리뷰 I-B)
-        ms.forget_room_threads(sd, dead)              # 한 번에 — 이름 있는 주제 스레드는 남긴다(리뷰 I-3·S-3)
+        mth.forget_room_threads(sd, dead)              # 한 번에 — 이름 있는 주제 스레드는 남긴다(리뷰 I-3·S-3)
     if trigger and not any(str(r.get("id")) == str(trigger) for r in rows):
         one = dc.get_message(thread or ch, trigger)
         if one.get("author"):
@@ -230,7 +234,7 @@ def _react(dc: Any, ch: str, mid: str, add: str = "", remove: str = "") -> None:
         if e:
             try:
                 fn(ch, mid, e)
-            except ms.SessionError:
+            except mst.SessionError:
                 pass
 
 
@@ -248,8 +252,8 @@ def _calls_mention_bot(cfg: dict[str, Any], channel: str, message: str) -> bool:
     if not marina_mention.listening():
         return False
     try:
-        body = str((ms.Discord(ms.read_token(cfg))._req("GET", f"/channels/{channel}/messages/{message}") or {}).get("content") or "")
-    except ms.SessionError:
+        body = str((ms.Discord(mst.read_token(cfg))._req("GET", f"/channels/{channel}/messages/{message}") or {}).get("content") or "")
+    except mst.SessionError:
         return False
     return bool(marina_mention.leading(body))           # 맨 앞 멘션만 봇 몫, 가운데 멘션은 방이 받는다
 
@@ -260,16 +264,16 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
     if not rec:
         return "ignored:unknown"
     if str(thread or "").isdigit():      # 켜져 있어도(= 아래에서 alive 로 빠져도) 적는다 — 훅이 이 글을 이 방 지시로 보게
-        ms.remember_room_thread(str(rec.get("stateDir") or "/nonexistent"), str(thread))
+        mth.remember_room_thread(str(rec.get("stateDir") or "/nonexistent"), str(thread))
     try:
         cfg = ms.load_config()
-    except ms.SessionError:
+    except mst.SessionError:
         return "ignored:noconfig"
     if not enabled(cfg):
         return "ignored:off"
     try:
-        ms._promote_headless(rec)            # 옛 헤드리스 제미나이 기록(tmux·상태 폴더 없음) — 안 채우면 허용 목록을 못 읽어 글이 조용히 버려진다(리뷰 C1)
-    except ms.SessionError as exc:
+        mrl._promote_headless(rec)            # 옛 헤드리스 제미나이 기록(tmux·상태 폴더 없음) — 안 채우면 허용 목록을 못 읽어 글이 조용히 버려진다(리뷰 C1)
+    except mst.SessionError as exc:
         return "failed:" + str(exc)[:200]
     allow = allow_list(rec)
     if allow is None or (user and allow and str(user) not in allow):
@@ -304,11 +308,11 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(entry.get("channelId"))), None)
     if not rec:
         return "ignored:unknown"
-    if rec.get("kind") in ms.CHAT_KINDS:      # 제한 세션은 받지 않는다 — 글쓴이가 확인되지 않은 글이 '덧붙임' 으로 쳐지면 사칭이 된다(room_send 와 같은 선)
+    if rec.get("kind") in mru.CHAT_KINDS:      # 제한 세션은 받지 않는다 — 글쓴이가 확인되지 않은 글이 '덧붙임' 으로 쳐지면 사칭이 된다(room_send 와 같은 선)
         return "ignored:restricted-room"
     try:
         cfg = ms.load_config()
-    except ms.SessionError:
+    except mst.SessionError:
         return "ignored:noconfig"
     if not enabled(cfg):
         return "ignored:off"
@@ -319,7 +323,7 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
         dc = mb._dc(cfg)
         body = _clean(str((dc._req("GET", f"/channels/{post}/messages/{message}") or {}).get("content") or ""))
         title = _clean(str((dc._req("GET", f"/channels/{post}") or {}).get("name") or ""))
-    except ms.SessionError as exc:
+    except mst.SessionError as exc:
         mb._log(f"wake 포럼 글 {post}: Discord 읽기 실패 {exc}")
         return "failed:discord"
     if not body:
@@ -330,18 +334,18 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
         text += f" (답은 방 채널({entry['channelId']})에 reply_to={entry['mid']})"
     name = f"{rec.get('project')}/{rec.get('task')}"
     old_sid = str(entry.get("sessionId") or "")
-    if old_sid and old_sid != ms._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN and mht.session_per_task_on(rec) \
+    if old_sid and old_sid != mth._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN and mht.session_per_task_on(rec) \
             and (not ms.tmux_alive(str(rec.get("tmux") or "")) or not _busy_reason(rec)):
         r = cmd_renew(name, str(message), target_sid=old_sid, first=text)      # 쉬는 방 + 옛 지시의 글 — 그 대화로 돌아가 덧붙임을 첫 지시로
         if not (r == "busy" or r.startswith("failed:")) or ms.tmux_alive(str(rec.get("tmux") or "")):
             return r                      # 넘겼거나(한 줄로 옛 세션이 받음) — 아니면 아래 덧붙임 길(실패하면 포럼 글에 ⚠️)
     try:
         return _deliver(rec, name, text)
-    except ms.SessionError as exc:
+    except mst.SessionError as exc:
         mb._log(f"wake 포럼 글 {post}: 못 넣음 {exc}")
         try:                              # 형이 알아야 한다 — 콘솔 로그만 남으면 글이 조용히 사라진다(원문은 로그에만)
             dc.send_message(str(post), "⚠️ 이 글을 방 세션에 넣지 못했어 — 잠시 뒤 다시 쓰거나 방 채널에 직접 말해 줘")
-        except ms.SessionError:
+        except mst.SessionError:
             pass
         return "failed:" + str(exc)[:200]
 
@@ -359,7 +363,7 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
         since = (snowflake_ts(message) if message.isdigit() else now) - WAKE_RECENT_S
     try:
         msgs, older = missed(rec, dc, since, trigger=message, thread=thread)
-    except ms.SessionError as exc:
+    except mst.SessionError as exc:
         mb._log(f"wake {ch}: Discord 읽기 실패 {exc}")
         if getattr(exc, "code", 0) == 404 and not message:     # 지워진 채널(훑기 — 트리거 글 404 는 글만 지워진 것일 수 있다) — 다시 훑어도 영영 없다. 쿨다운만 남기고 재시도하지 않는다(2026-11-09 점검: 재시작마다 4채널×6번)
             _save_woke(sd, at=now, ok=False, why="channel gone (404)")
@@ -375,11 +379,11 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
     _react(dc, lch, lid, add=WAKE_EMOJI)
     try:
         dc._req("POST", f"/channels/{ch}/typing")
-    except ms.SessionError:
+    except mst.SessionError:
         pass
     ref = f"{rec.get('project')}/{rec.get('task')}"
     try:
-        note = ms.idle_docker_note(sd) if rec.get("kind") not in ms.CHAT_KINDS else ""
+        note = ms.idle_docker_note(sd) if rec.get("kind") not in mru.CHAT_KINDS else ""
     except Exception:
         note = ""
     if renew:                                   # 새 지시 — 새 세션(인계 포함). 실패하면 옛 세션이 받는다
@@ -405,7 +409,7 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
         try:
             dc.send_message(ch, WAKE_FAIL_NOTICE)         # 원문(로컬 경로 등)은 채널에 올리지 않는다 — 로그에만
             notice_at = now
-        except ms.SessionError:
+        except mst.SessionError:
             pass
     _save_woke(sd, at=now, ok=False, why=why[:300], noticeAt=notice_at)
     mb._log(f"wake {ref}: 실패 {why[:200]}")
@@ -445,24 +449,24 @@ def say(ref: str, message: str, source: str = "say") -> str:
     rec = ms.find_session(ref)
     name = f"{rec.get('project')}/{rec.get('task')}"
     if rec.get("kind") != "chat":
-        raise ms.SessionError(f"{name} 은 채팅방이 아니야 — say 는 채팅방 전용이야")
+        raise mst.SessionError(f"{name} 은 채팅방이 아니야 — say 는 채팅방 전용이야")
     text = SAY_NOTES[source].format(ch=rec["channelId"], text=_clean(message))
     sd, tmux = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("tmux") or "")
     if not sd.is_dir():
-        raise ms.SessionError(f"{name}: 상태 폴더가 없어")
+        raise mst.SessionError(f"{name}: 상태 폴더가 없어")
     with ms.room_lock(sd) as got:
         if not got:
-            raise ms.SessionError(f"{name}: 다른 쪽이 이 방을 켜거나 내리는 중이야 — 잠시 뒤에 다시")
+            raise mst.SessionError(f"{name}: 다른 쪽이 이 방을 켜거나 내리는 중이야 — 잠시 뒤에 다시")
         if not ms.tmux_alive(tmux):
             started, failed = _start_with_launch_env(name, sd, text)
             if started:
                 _save_woke(sd, at=time.time(), ok=True, delivered=[])
                 return "started"
             if not ms.tmux_alive(tmux):
-                raise ms.SessionError(f"{name}: 방을 못 띄웠어 — {(failed[0] if failed else '알 수 없는 이유')[:200]}")
+                raise mst.SessionError(f"{name}: 방을 못 띄웠어 — {(failed[0] if failed else '알 수 없는 이유')[:200]}")
     # 이미 떠 있다 — 잠금은 놓고(쉬는 순간을 기다리는 동안 재시작·깨우기를 막지 않게) 입력창에 친다
     if not marina_discord_slash.run_slash(tmux, text, str(rec["channelId"]), "", timeout=marina_discord_input.type_timeout(text)):
-        raise ms.SessionError(f"{name}: 입력창에 못 쳤어(계속 바쁘거나 꺼짐)")
+        raise mst.SessionError(f"{name}: 입력창에 못 쳤어(계속 바쁘거나 꺼짐)")
     # 한 번이라도 입력창이 비어 보이면 들어간 것. 끝까지 남아 있으면(또는 화면을 못 읽어 애매하면) 확인 못 한 쪽 — 들어갔다고 지어내지 않는다
     for i in range(SAY_CHECK_TRIES):
         if not _left_in_input(tmux, text):
@@ -491,7 +495,7 @@ def wake_settle(channel: str, started: float, wait: bool = True, ended: float = 
     delivered = set(_woke(rec).get("delivered") or [])
     try:
         msgs, _ = missed(rec, mb._dc(ms.load_config()), since=float(started) - 5.0)
-    except ms.SessionError:
+    except mst.SessionError:
         return "ok"
     now = time.time()
     late = [m for m in msgs if str(m["id"]) not in delivered
@@ -593,8 +597,8 @@ def run_sweep(since: float, resume: bool = False) -> list[str]:
     """훑기 한 번 + Discord 실패·방 수 제한으로 남았으면 1분 뒤부터 최대 5번 다시. 전역 잠금으로 동시에 하나만."""
     import fcntl
     try:
-        ms.marina_home().mkdir(parents=True, exist_ok=True)
-        lk = open(ms.marina_home() / "sweep.lock", "w")
+        mst.marina_home().mkdir(parents=True, exist_ok=True)
+        lk = open(mst.marina_home() / "sweep.lock", "w")
         fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return []

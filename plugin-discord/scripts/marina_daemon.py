@@ -12,11 +12,12 @@ import subprocess
 import sys
 import threading
 import time
+import marina_room_store as mst
 
 
 def daemon_pid_path() -> Path:
     import marina_session as ms
-    return ms.marina_home() / "discord-daemon.pid"
+    return mst.marina_home() / "discord-daemon.pid"
 
 
 _DAEMON_ENV_KEEP = ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "SHELL", "SSH_AUTH_SOCK")
@@ -33,7 +34,7 @@ def _daemon_env() -> dict[str, str]:
     import marina_session as ms
     env = {k: v for k, v in os.environ.items() if k in _DAEMON_ENV_KEEP or k.startswith(("LC_", "MARINA_"))}
     env["PATH"] = daemon_path()
-    env["MARINA_HOME"] = str(ms.marina_home())
+    env["MARINA_HOME"] = str(mst.marina_home())
     env["PYTHONUNBUFFERED"] = "1"
     env[BOT_MARK] = "1"                              # nohup 으로 띄운 데몬도 '데몬' 이다(launchd 는 SUPERVISED 로 이미 안다)
     env.pop("MARINA_DISCORD_SUPERVISED", None)       # launchd 자식이라는 표식은 떼어 띄운 데몬에 물려주지 않는다 — 물려주면 핸드오프가 아무도 안 띄운다
@@ -42,7 +43,7 @@ def _daemon_env() -> dict[str, str]:
 
 def _spawn_daemon(entry: "list[str] | None" = None) -> int:
     import marina_session as ms
-    log_path = ms.marina_home() / "discord-daemon.log"
+    log_path = mst.marina_home() / "discord-daemon.log"
     try:
         if log_path.stat().st_size > 1 << 20:        # 1MB 넘으면 새로(리뷰 M7)
             log_path.unlink()
@@ -51,7 +52,7 @@ def _spawn_daemon(entry: "list[str] | None" = None) -> int:
     log = open(log_path, "a")
     # cwd 를 홈으로 — 세션 워크트리를 cwd 로 물면 그 워크트리가 지워진 뒤 고아 리퍼가 데몬을 죽인다(리뷰 I2)
     proc = subprocess.Popen([*(entry or ms._hook_entry()), "daemon"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                            start_new_session=True, cwd=str(ms.marina_home()), env=_daemon_env())
+                            start_new_session=True, cwd=str(mst.marina_home()), env=_daemon_env())
     return proc.pid
 
 
@@ -103,7 +104,7 @@ def _launchd_program(entry: "list[str] | None" = None) -> "list[str] | None":
     """LaunchAgent 가 돌릴 명령. 고정 입구일 때만 — 작업 트리 파일을 가리키면 그 워크트리를 지우는 순간 봇이 죽는다."""
     import marina_session as ms
     head = entry or ms._hook_entry()
-    shim = str(ms.marina_home() / "bin" / "marina-session-hook")
+    shim = str(mst.marina_home() / "bin" / "marina-session-hook")
     return [shim, "daemon"] if head == [shim] else None
 
 
@@ -120,8 +121,8 @@ def ensure_daemon(entry: "list[str] | None" = None) -> str:
         return "running"
     import fcntl
     try:
-        ms.marina_home().mkdir(parents=True, exist_ok=True)
-        lk = open(ms.marina_home() / "discord-daemon.spawn.lock", "w")
+        mst.marina_home().mkdir(parents=True, exist_ok=True)
+        lk = open(mst.marina_home() / "discord-daemon.spawn.lock", "w")
         fcntl.flock(lk, fcntl.LOCK_EX)
     except OSError:
         return "running"
@@ -245,7 +246,7 @@ def self_update_tick(now: float, installed: "bool | None" = None, run=None, pref
     run = run or _run_claude
     preflight = preflight or _preflight
     new_sha = new_sha or _marketplace_sha
-    sf = ms.marina_home() / "discord-update.json"
+    sf = mst.marina_home() / "discord-update.json"
     try:
         st = json.loads(sf.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -254,8 +255,8 @@ def self_update_tick(now: float, installed: "bool | None" = None, run=None, pref
         return "skip:not-due"
     import fcntl
     try:                                             # runtime 자동 업데이트와 같은 공용 잠금(리뷰 M3) — 잡혀 있으면 다음 분에
-        ms.marina_home().mkdir(parents=True, exist_ok=True)
-        lk = open(ms.marina_home() / "plugin-update.lock", "w")
+        mst.marina_home().mkdir(parents=True, exist_ok=True)
+        lk = open(mst.marina_home() / "plugin-update.lock", "w")
         fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return "skip:busy"
@@ -344,8 +345,8 @@ def _daemon_adopt_launchd() -> bool:
         if not program or ld.supervised() or ld.supervisor() != "launchd" or ld.off_mark().exists():
             return False
         import fcntl
-        ms.marina_home().mkdir(parents=True, exist_ok=True)
-        with open(ms.marina_home() / "discord-daemon.spawn.lock", "w") as lk:    # ensure_daemon 과 같은 잠금 — 훅이 동시에 등록하지 않게
+        mst.marina_home().mkdir(parents=True, exist_ok=True)
+        with open(mst.marina_home() / "discord-daemon.spawn.lock", "w") as lk:    # ensure_daemon 과 같은 잠금 — 훅이 동시에 등록하지 않게
             fcntl.flock(lk, fcntl.LOCK_EX)
             return not ld.ensure(program).startswith("failed")
     except Exception:
@@ -354,7 +355,7 @@ def _daemon_adopt_launchd() -> bool:
 
 def _trim_daemon_log() -> None:
     import marina_session as ms
-    p = ms.marina_home() / "discord-daemon.log"
+    p = mst.marina_home() / "discord-daemon.log"
     try:
         if p.stat().st_size > 1 << 20:
             os.truncate(p, 0)
@@ -375,14 +376,14 @@ def _daemon_handoff() -> None:
         return          # launchd(KeepAlive)가 새 코드로 다시 띄운다 — 직접 띄우면 둘이 된다(스펙 §3.4)
     # 고정 입구로 — 이 프로세스는 옛 설치본이라 _hook_entry() 가 자기 경로(옛 코드)를 돌려준다. 그러면 옛 데몬이
     # 1분마다 다시 뜬다(실배포 2026-10-04). 입구는 부를 때마다 설치 목록의 최신을 찾는다
-    shim = ms.marina_home() / "bin" / "marina-session-hook"
+    shim = mst.marina_home() / "bin" / "marina-session-hook"
     ms.ensure_daemon([str(shim)] if shim.is_file() and os.access(shim, os.X_OK) else None)
 
 
 def _ensure_daemon_quiet() -> None:
     import marina_session as ms
     try:
-        if ms.config_path().exists():
+        if mst.config_path().exists():
             ms.ensure_daemon()
     except Exception:
         pass
