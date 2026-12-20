@@ -10,6 +10,7 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
 import time
 import marina_resources as mr
 import marina_discord_bot as mb
+import marina_discord_meters
 fails = []
 def check(c, m):
     if not c: fails.append(m)
@@ -146,22 +147,23 @@ check(not mr._BUSY.is_set(), "Thread.start 실패 뒤에도 BUSY 해제")
 
 # render: 본체 + 꼬리말이 4000자를 넘지 않게 — 넘치면 자원 줄부터 뺀다
 import marina_discord_bot as mb2
+import marina_discord_meters
 def body_of(n): return [{"type": 10, "content": "x" * n}]
 mb2._render = lambda snap, lean: body_of(3700)
 sn = {"diskFree": G, "resources": "### 🔥 " + "y" * 140}
 out = mb2.render(sn)
-check(sn["resources"] and mb2._chars(out) + len(mb2.footer(sn)) < 4000, "한도 안이면 자원 줄을 둔다")
+check(sn["resources"] and mb2._chars(out) + len(marina_discord_meters.footer(sn)) < 4000, "한도 안이면 자원 줄을 둔다")
 mb2._render = lambda snap, lean: body_of(3880)
 sn = {"diskFree": G, "resources": "### 🔥 " + "y" * 300}
 out = mb2.render(sn)
-check(sn["resources"] == "" and mb2._chars(out) + len(mb2.footer(sn)) < 4000, f"넘치면 자원 줄을 뺀다: {mb2._chars(out) + len(mb2.footer(sn))}")
+check(sn["resources"] == "" and mb2._chars(out) + len(marina_discord_meters.footer(sn)) < 4000, f"넘치면 자원 줄을 뺀다: {mb2._chars(out) + len(marina_discord_meters.footer(sn))}")
 
 # 꼬리말: 맥 섹션(제목 + 디스크 줄) → 박스 줄 → 많이 쓰는 곳 표, 표가 없으면 안 그린다
 G_ = 1 << 30
-line = mb.footer({"diskFree": 120 * G_, "resources": "### 🔥 많이 쓰는 곳\n```\na/b 90%\n```", "boxes": [{"name": "윈도우", "up": False}]})
+line = marina_discord_meters.footer({"diskFree": 120 * G_, "resources": "### 🔥 많이 쓰는 곳\n```\na/b 90%\n```", "boxes": [{"name": "윈도우", "up": False}]})
 ls = line.split("\n")
 check(len(ls) == 7 and ls[0] == "### 🖥 맥" and ls[1].startswith("-# 디스크") and ls[2] == "-# 윈도우 꺼짐" and ls[3] == "### 🔥 많이 쓰는 곳" and ls[5] == "a/b 90%", f"줄 순서: {ls}")
-check(mb.footer({"diskFree": G_}).count("\n") == 1, "표가 없으면 줄을 더하지 않는다(맥 제목 + 디스크 줄)")
+check(marina_discord_meters.footer({"diskFree": G_}).count("\n") == 1, "표가 없으면 줄을 더하지 않는다(맥 제목 + 디스크 줄)")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); raise SystemExit(1)
 PY

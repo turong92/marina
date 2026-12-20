@@ -189,8 +189,9 @@ check(c("📦 보관됨 · 🔑 B · 방 설명", archived=False) == "🔑 B · 
 check(c(c("방", archived=True), archived=True) == "📦 보관됨 · 방", "두 번 붙여도 한 번")
 check(len(c("x" * 2000, archived=True)) <= 1024, "1024 자 한도")
 import marina_discord_bot as mb
+import marina_discord_meters
 import marina_board
-check(mb._TOPIC_ACCOUNT.pattern == ms.TOPIC_ACCOUNT.pattern, "계정 접두 정규식은 하나")
+check(marina_discord_meters._TOPIC_ACCOUNT.pattern == ms.TOPIC_ACCOUNT.pattern, "계정 접두 정규식은 하나")
 
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
@@ -273,6 +274,7 @@ ms.restore_archived_worktree = lambda r: (_n.append(1), _orig_restore(r))
 ms.cmd_start("", all_=True)
 check(not _n and not root.exists(), f"start --all 은 보관 방을 건너뜀: {_n}")
 import marina_discord_bot as mb, marina_discord_wake as mw
+import marina_discord_meters
 import marina_board
 mw.enabled = lambda cfg: True
 row = next(r for r in marina_board.snapshot(full=False)["sessions"] if r["ref"] == "proj/feat/h")

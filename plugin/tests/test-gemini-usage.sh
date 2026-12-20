@@ -13,6 +13,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_gemini as mg
 import marina_discord_bot as mb
+import marina_discord_meters
 FD = Path(os.environ["FD"])
 fails = []
 def check(c, m):
@@ -88,7 +89,7 @@ mg._cache.clear()
 snap["geminiUsage"] = []
 check("제미나이" not in json.dumps(mb.render(snap), ensure_ascii=False), "창이 없으면 제미나이 줄 없음")
 # 코덱스 판엔 제미나이 줄을 안 붙인다
-cs = mb.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {}, "geminiUsage": ws, "agyClaudeUsage": ws}, codex=True)
+cs = marina_discord_meters.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {}, "geminiUsage": ws, "agyClaudeUsage": ws}, codex=True)
 check("agy 클로드" not in json.dumps(mb.render(cs), ensure_ascii=False), "코덱스 판엔 agy 클로드 없음")
 check("제미나이" not in json.dumps(mb.render(cs), ensure_ascii=False), "코덱스 판엔 제미나이 없음")
 
@@ -96,13 +97,13 @@ check("제미나이" not in json.dumps(mb.render(cs), ensure_ascii=False), "코�
 def creates(since): return [x for x in log()[since:] if x["m"] == "POST" and x["p"] == "/guilds/G1/channels"]
 mg.rate_windows = lambda run=None: ws
 n = len(log()); meters = {}
-mb.gemini_meter_tick(meters)
+marina_discord_meters.gemini_meter_tick(meters)
 names = sorted(c["b"]["name"] for c in creates(n) if c["b"].get("type") == 4)
 check(len(names) == 1 and names[0].startswith("📊 제미나이 주간 27% (5시간 60% ↻"), f"제미나이 숫자판 한 칸: {names}")
-n = len(log()); mb.gemini_meter_tick(meters)
+n = len(log()); marina_discord_meters.gemini_meter_tick(meters)
 check([x for x in log()[n:] if x["m"] in ("POST", "PATCH")] == [], "10분 안 재호출은 요청 0")
 mg.rate_windows = lambda run=None: []
-n = len(log()); mb.gemini_meter_tick({})
+n = len(log()); marina_discord_meters.gemini_meter_tick({})
 check(not creates(n), "창 없으면 숫자판 POST 0")
 
 # 5) 오늘 그린 그림 장수 — gemini-image 가 남긴 기록(구독 agy · GCP 대체)을 한국 날짜로 센다(형 2026-12-03)

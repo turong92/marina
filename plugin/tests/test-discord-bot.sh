@@ -16,6 +16,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_meters
 import marina_discord_input
 import marina_engine_claude
 import marina_board
@@ -34,7 +35,7 @@ check(mb.owner_ids(cfg) == ["U1"], f"형 = 개발 프로젝트 allow: {mb.owner_
 
 # ── #상태 대시보드 ──
 st = {}
-mb.dashboard_tick(st)
+marina_discord_meters.dashboard_tick(st)
 made = [x for x in log() if x["m"] == "POST" and x["p"] == "/guilds/G1/channels" and x["b"].get("name") == "상태"]
 check(len(made) == 1, f"#상태 생성: {made}")
 ow = {o["id"]: o for o in made[0]["b"]["permission_overwrites"]} if made else {}
@@ -56,10 +57,10 @@ check("주간 `█░░░░░░░░░` 6% (5시간 20%)" in body and "5�
 check("### 🔧 작업 중 0" in body and f"### 💤 대기 1\n`   -  proj` <#{ch}>" in body, f"섹션 + 고정폭 칸 + 끝에 채널 링크: {body}")
 check("디스크" in body and "갱신" in body.splitlines()[-1], "디스크·시각은 꼬리말")
 check(posts and posts[0]["b"].get("allowed_mentions") == {"parse": []}, "멘션 알림 없음")
-n = len(log()); mb.dashboard_tick(st)
+n = len(log()); marina_discord_meters.dashboard_tick(st)
 check(not any(x["m"] in ("POST", "PATCH") for x in log()[n:]), "내용이 같으면 안 건드린다")
 old = {"channelId": st["channelId"], "messageId": "old-text", "body": "x"}
-n = len(log()); mb.dashboard_tick(old)
+n = len(log()); marina_discord_meters.dashboard_tick(old)
 check(any(x["m"] == "DELETE" and x["p"].endswith("/messages/old-text") for x in log()[n:])
       and any(x["m"] == "POST" and x["b"].get("flags") == 1 << 15 for x in log()[n:]), "예전 글자 형식 메시지는 지우고 새로 올린다")
 
@@ -89,7 +90,7 @@ subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf '✽ Forming… (7s · thinking)\\n← discord · u: 안녕\\n────\\n❯ \\n────\\n'; exec cat -v"], check=True)
 time.sleep(0.5)
 check(snap["anyBusy"] is True, "작업 중 세션 있음")
-n = len(log()); mb.dashboard_tick(st)
+n = len(log()); marina_discord_meters.dashboard_tick(st)
 patches = [x for x in log()[n:] if x["m"] == "PATCH" and x["p"] == f"/channels/{st['channelId']}/messages/{st['messageId']}"]
 pc = patches[0]["b"]["components"] if patches else []
 busy_sec = [c for c in pc if c.get("type") == 9]
@@ -126,12 +127,12 @@ worst = {"usage": [{"key": "weekly", "label": "주간", "usedPercent": 40, "rese
 check(mb._count(mb.render(worst)) + 1 <= 40, f"모든 구역(작업 중·백그라운드·역할별·대기·잠듦·꺼짐)이 넘쳐도 40개 한도 안: {mb._count(mb.render(worst)) + 1}")
 # '입력 중…' 은 10초면 꺼진다 — 작업 중인 세션 채널에 8초마다 다시 보낸다(쉬는 세션엔 안 보냄)
 ty = {}
-n = len(log()); mb.typing_tick(snap, ty, now=1000)
+n = len(log()); marina_discord_meters.typing_tick(snap, ty, now=1000)
 typ = [x["p"] for x in log()[n:] if x["m"] == "POST" and x["p"].endswith("/typing")]
 check(typ == [f"/channels/{ch}/typing"], f"작업 중 채널에만 입력 중: {typ}")
-n = len(log()); mb.typing_tick(snap, ty, now=1005)
+n = len(log()); marina_discord_meters.typing_tick(snap, ty, now=1005)
 check(not any(x["p"].endswith("/typing") for x in log()[n:]), "8초 안엔 다시 안 보낸다")
-n = len(log()); mb.typing_tick(snap, ty, now=1009)
+n = len(log()); marina_discord_meters.typing_tick(snap, ty, now=1009)
 check(any(x["p"].endswith("/typing") for x in log()[n:]), "8초 지나면 다시")
 
 # 언제 다시 그리나 — 신호(턴 시작·끝, 세션 켜짐·꺼짐)는 바로, 작업 중이면 30초마다, 쉬면 안 그린다
@@ -150,7 +151,7 @@ mh_state["weekly"] = {"channelId": "OLDVOICE", "name": "📊 주간 5%", "rename
 mh_state["fiveHour"] = {"channelId": "OLD5H", "kind": 4, "name": "📊 5시간 1%", "renamedAt": 0}   # 예전 5시간 칸 — 합치며 지운다
 (mh / "discord-bot.json").write_text(json.dumps(mh_state))
 meters = {}
-n0 = len(log()); mb.meter_tick(meters)
+n0 = len(log()); marina_discord_meters.meter_tick(meters)
 check(any(x["m"] == "DELETE" and x["p"] == "/channels/OLDVOICE" for x in log()[n0:]), "예전 음성 숫자판은 지운다")
 vc = [x for x in log()[n0:] if x["m"] == "POST" and x["p"] == "/guilds/G1/channels"]
 names = [x["b"]["name"] for x in vc]
@@ -161,34 +162,34 @@ check(int(vow.get("G1", {}).get("deny", 0)) & ms._VIEW, "숫자판: @everyone �
 check(int(vow.get("U1", {}).get("allow", 0)) & ms._VIEW, "숫자판: 형은 봄")
 check(int(vow.get("BOT1", {}).get("allow", 0)) & mb._MANAGE, "숫자판: 봇은 이름을 바꿀 수 있다")
 wk = meters["weekly"]
-n = len(log()); mb.meter_tick(meters)
+n = len(log()); marina_discord_meters.meter_tick(meters)
 check(not any(x["m"] in ("POST", "PATCH", "DELETE") for x in log()[n:]), "같은 숫자면 이름 안 바꿈(이름 변경은 10분 2회 제한)")
 marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
-n = len(log()); mb.meter_tick(meters)
+n = len(log()); marina_discord_meters.meter_tick(meters)
 check(not any(x["m"] == "PATCH" for x in log()[n:]), "이름은 10분에 한 번만(재시작해도 기억, 리뷰 M5)")
-wk["renamedAt"] = time.time() - 601; n = len(log()); mb.meter_tick(meters)
+wk["renamedAt"] = time.time() - 601; n = len(log()); marina_discord_meters.meter_tick(meters)
 ren = [x for x in log()[n:] if x["m"] == "PATCH"]
 check(len(ren) == 1 and ren[0]["p"] == f"/channels/{wk['channelId']}" and "주간 7%" in ren[0]["b"]["name"], f"바뀐 것만 이름 변경: {ren}")
 # 5시간 리셋 시각은 고정 시각(이름은 10분 2회만 바뀌어 '몇 시간 후'는 금방 틀린다)
 marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0, "resetsAt": 1792315200}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
-wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
+wk["renamedAt"] = 0; n = len(log()); marina_discord_meters.meter_tick(meters)
 hm = time.strftime("%H:%M", time.localtime(1792315200))
 ren = [x for x in log()[n:] if x["m"] == "PATCH"]
 check(ren and ren[0]["b"]["name"] == f"📊 주간 7% (5시간 20% ↻{hm})", f"5시간 리셋 시각: {ren}")
 # 주간 창이 빠져도 같은 칸 하나를 5시간으로 고쳐 쓴다 — 칸을 새로 만들거나 둘로 늘리지 않는다(리뷰 I1)
 marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 30.0, "resetsAt": 1792315200}]
-wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
+wk["renamedAt"] = 0; n = len(log()); marina_discord_meters.meter_tick(meters)
 new = [x for x in log()[n:] if x["m"] in ("POST", "PATCH", "DELETE")]
 check(len(new) == 1 and new[0]["m"] == "PATCH" and new[0]["b"]["name"] == f"📊 5시간 30% ↻{hm}", f"5시간만이면 같은 칸: {new}")
 marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 7.4}]
 # 합친 칸이 안 다루는 옛 칸(코덱스 w60 같은 창)은 지운다(리뷰 I2)
 mb._save_section("codex:w60", {"channelId": "OLDW60", "kind": 4, "name": "📊 코덱스 w60 3%"})
-n = len(log()); mb._meter_pair(mb._dc(cfg), cfg, {}, mb._load_state(), "codex:", "코덱스", [{"key": "weekly", "usedPercent": 1}], 0)
+n = len(log()); marina_discord_meters._meter_pair(mb._dc(cfg), cfg, {}, mb._load_state(), "codex:", "코덱스", [{"key": "weekly", "usedPercent": 1}], 0)
 check(any(x["m"] == "DELETE" and x["p"] == "/channels/OLDW60" for x in log()[n:]), "옛 코덱스 창 칸 지움")
 # 봇이 못 만지는 채널(403 Missing Access)이 되면 새로 만든다
 (fd / "forbid").write_text(wk["channelId"])
 marina_board.claude_usage = lambda: [{"key": "fiveHour", "label": "5시간", "usedPercent": 20.0}, {"key": "weekly", "label": "주간", "usedPercent": 9.0}]
-old_id = wk["channelId"]; wk["renamedAt"] = 0; n = len(log()); mb.meter_tick(meters)
+old_id = wk["channelId"]; wk["renamedAt"] = 0; n = len(log()); marina_discord_meters.meter_tick(meters)
 check(wk["channelId"] != old_id and any(x["m"] == "POST" and x["b"].get("type") == 4 for x in log()[n:]), f"접근 불가면 다시 만듦: {wk}")
 (fd / "forbid").unlink()
 s2 = json.loads((mh / "discord-bot.json").read_text())
@@ -301,18 +302,18 @@ mb._spawn = P
 mb.BOT_DIR = mh / "botdir"
 mb.bot_command = lambda cfg: {"argv": ["bun", "bot.ts"], "cwd": str(mb.BOT_DIR), "env": {}, "bun": "bun"}
 (mb.BOT_DIR / "node_modules").mkdir(parents=True)
-mb.dashboard_tick = lambda st: calls.append("dash"); mb.meter_tick = lambda st: calls.append("week"); ms.reconcile_gone = lambda now: calls.append("gone") or []
+marina_discord_meters.dashboard_tick = lambda st: calls.append("dash"); marina_discord_meters.meter_tick = lambda st: calls.append("week"); ms.reconcile_gone = lambda now: calls.append("gone") or []
 # 리뷰 M6: #상태 그리기가 계속 실패해도 사라진 워크트리 정리·잠금은 돈다
-_dt = mb.dashboard_tick
-mb.dashboard_tick = lambda st: (_ for _ in ()).throw(RuntimeError("render boom"))
+_dt = marina_discord_meters.dashboard_tick
+marina_discord_meters.dashboard_tick = lambda st: (_ for _ in ()).throw(RuntimeError("render boom"))
 bad = mb.Loop(); bad.started = 0
 try:
     bad.view(time.time())
 except Exception:
     pass
 check("gone" in calls, f"그리기가 터져도 reconcile 은 먼저 돈다: {calls}")
-calls.clear(); mb.dashboard_tick = _dt
-mb.dashboard_tick = lambda st: calls.append("dash")
+calls.clear(); marina_discord_meters.dashboard_tick = _dt
+marina_discord_meters.dashboard_tick = lambda st: calls.append("dash")
 lp = mb.Loop(); t0 = time.time() + 5
 check(lp.step(t0) is True and calls == [["bun", "bot.ts"], "gone", "dash", "week"], f"첫 바퀴(+사라진 워크트리 정리): {calls}")
 calls.clear(); lp.step(t0 + 4)

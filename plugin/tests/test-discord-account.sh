@@ -17,6 +17,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_meters
 import marina_discord_slash
 import marina_discord_failover
 import marina_discord_restart
@@ -69,36 +70,36 @@ check((sd / "account-running").read_text().strip() == "b", "띄운 계정 기록
 def fdlog():
     return [json.loads(l) for l in (Path(os.environ["FD"]) / "log.jsonl").read_text().splitlines()]
 n = len(fdlog())
-mb.account_tick()
+marina_discord_meters.account_tick()
 new = fdlog()[n:]
 check(any(x["m"] == "POST" and "B 계정" in json.dumps(x["b"], ensure_ascii=False) for x in new)
       and any(x["m"] == "PATCH" and str((x["b"] or {}).get("topic", "")).startswith("🔑 B · ") for x in new), f"전환 알림·주제: {new}")
-n = len(fdlog()); mb.account_tick()
+n = len(fdlog()); marina_discord_meters.account_tick()
 check(len(fdlog()) == n, "같은 계정이면 다시 안 알림")
 # 계정 글자가 바뀌면(labels.json) 계정은 그대로라도 주제만 다시 쓴다 — 글은 안 쓴다(형 2026-12-08 "방 제목에 B 아직 남아있는데")
 (ms.accounts_dir() / "labels.json").write_text('{"b": "O"}')
-n = len(fdlog()); mb.account_tick(); new = fdlog()[n:]
+n = len(fdlog()); marina_discord_meters.account_tick(); new = fdlog()[n:]
 check(not any(x["m"] == "POST" for x in new)
       and any(x["m"] == "PATCH" and str((x["b"] or {}).get("topic", "")).startswith("🔑 O · ") for x in new), f"글자 바뀌면 주제만: {new}")
-n = len(fdlog()); mb.account_tick()
+n = len(fdlog()); marina_discord_meters.account_tick()
 check(len(fdlog()) == n, "글자 그대로면 다시 안 고침")
 # 채널이 지워졌으면(404) 기록하고 넘어간다 — tick 마다 다시 찌르지 않게(2026-12-08 지워진 코덱스 방이 30초마다 DiscordError)
 (ms.accounts_dir() / "labels.json").write_text('{"b": "K"}')
 _ls = ms.load_sessions
 ms.load_sessions = lambda: [dict(r, channelId="GONE1") if r.get("channelId") == ch else r for r in _ls()]
-mb.account_tick(); n = len(fdlog()); mb.account_tick()
+marina_discord_meters.account_tick(); n = len(fdlog()); marina_discord_meters.account_tick()
 check(len(fdlog()) == n, f"지워진 채널은 한 번만 시도: {fdlog()[n:]}")
 ms.load_sessions = _ls
 (ms.accounts_dir() / "labels.json").unlink()
 # 한도로 바꾼 직후(failover 가 이미 '…계정으로 바꿔 이어 띄울게' 라고 알렸다)엔 주제만 고치고 글은 안 쓴다(형 2026-11-17 '상황에 안 맞는 메시지 남발')
 (sd / "account-shown").write_text("a\n"); (sd / "account-failover-at").write_text(f"{time.time()}\n")
-n = len(fdlog()); mb.account_tick(); new = fdlog()[n:]
+n = len(fdlog()); marina_discord_meters.account_tick(); new = fdlog()[n:]
 check(not any(x["m"] == "POST" for x in new) and any(x["m"] == "PATCH" for x in new), f"failover 직후엔 주제만: {new}")
 (sd / "account-failover-at").unlink()
 # Discord 는 주제 끝 공백을 잘라 '🔑 B ·' 로 저장한다 — A 로 돌아갈 때 그것도 지워야 한다(2026-11-16 qwen-claude-a-dev 가 A 인데 B 로 보임)
-check(mb._TOPIC_ACCOUNT.sub("", "🔑 B ·") == "", "끝 공백 잘린 표시도 지움")
-check(mb._TOPIC_ACCOUNT.sub("", "🔑 B · 방 설명") == "방 설명", "설명 앞 표시 지움")
-check(mb._TOPIC_ACCOUNT.sub("", "🔑 코덱스 ·") == "", "코덱스 표시도")
+check(marina_discord_meters._TOPIC_ACCOUNT.sub("", "🔑 B ·") == "", "끝 공백 잘린 표시도 지움")
+check(marina_discord_meters._TOPIC_ACCOUNT.sub("", "🔑 B · 방 설명") == "방 설명", "설명 앞 표시 지움")
+check(marina_discord_meters._TOPIC_ACCOUNT.sub("", "🔑 코덱스 ·") == "", "코덱스 표시도")
 ms.tmux_stop(rec["tmux"])
 # 토큰 파일이 사라졌으면 a 로 뜨고 기록도 a
 os.rename(ms.marina_home() / "accounts" / "b.token", ms.marina_home() / "accounts" / "b.gone")
@@ -244,13 +245,13 @@ snap.pop("loginExpiry")
 # 자동 연장(형 2026-11-17 "물어보지말고 자동으로 연장"): 사흘 안이면 한 번 돌리고, 실패하면 6시간 뒤에야 다시
 ran = []
 def rt(t, exp, ok=True):
-    return mb.login_renew_tick(t, expiry=lambda: {"a": exp}, run=lambda: ran.append(t) or ok, spawn=lambda f: f())
+    return marina_discord_meters.login_renew_tick(t, expiry=lambda: {"a": exp}, run=lambda: ran.append(t) or ok, spawn=lambda f: f())
 check(not rt(1000.0, 1000.0 + 10 * 86400) and not ran, "멀면 안 함")
 check(not rt(1000.0, 0.0) and not ran, "모르면 안 함")
 check(rt(1000.0, 1000.0 + 86400, ok=False) and ran == [1000.0], "사흘 안이면 연장 시도")
 check(not rt(2000.0, 1000.0 + 86400) and len(ran) == 1, "실패 뒤 6시간 안엔 다시 안 함")
 marina_board._login_cache["at"] = 99.0
-check(rt(1000.0 + mb.LOGIN_RENEW_RETRY_S + 1, 1000.0 + 86400) and len(ran) == 2 and marina_board._login_cache["at"] == 0.0, "6시간 뒤 다시 · 성공하면 만료 캐시 비움")
+check(rt(1000.0 + marina_discord_meters.LOGIN_RENEW_RETRY_S + 1, 1000.0 + 86400) and len(ran) == 2 and marina_board._login_cache["at"] == 0.0, "6시간 뒤 다시 · 성공하면 만료 캐시 비움")
 snap["accountUsage"] = {}
 top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
 check("A 주간" not in top and "(5시간" in top, f"계정 하나면 계정 글자 없음: {top}")

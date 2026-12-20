@@ -19,6 +19,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_meters
 import marina_board
 FD, T = Path(os.environ["FD"]), Path(os.environ["TMPROOT"])
 fails = []
@@ -50,27 +51,27 @@ def creates(since): return [x for x in log()[since:] if x["m"] == "POST" and x["
 
 # 1) 전역 #상태 — 코덱스 방이 없다. 코덱스 판 — chat-bot 카테고리 안에 #상태, 코덱스 방 줄과 주간 12%
 n = len(log()); st = {}
-mb.dashboard_tick(st)
+marina_discord_meters.dashboard_tick(st)
 body = json.dumps([x["b"] for x in msgs(n)], ensure_ascii=False)
 check(CL in body and CX not in body, f"전역 #상태: 클로드 방만: {body[:300]}")
 check(not any(c["b"].get("parent_id") for c in creates(n)), "전역 #상태 채널은 카테고리 밖")
 n = len(log()); st2 = {}
-mb.dashboard_tick(st2, codex=True)
+marina_discord_meters.dashboard_tick(st2, codex=True)
 made = [c for c in creates(n) if c["b"].get("name") == "상태"]
 check(len(made) == 1 and made[0]["b"].get("parent_id") == cat, f"코덱스 #상태 는 chat-bot 카테고리 안: {made}")
 body = json.dumps([x["b"] for x in msgs(n)], ensure_ascii=False)
 check(CX in body and CL not in body, f"코덱스 #상태: 코덱스 방만: {body[:300]}")
 check("주간" in body and "12%" in body, f"코덱스 #상태에 주간 12%: {body[:400]}")
 check(json.loads((Path(os.environ["MARINA_HOME"]) / "discord-bot.json").read_text()).get("codexDashboard", {}).get("channelId"), "codexDashboard 상태 저장")
-n = len(log()); mb.dashboard_tick(st2, codex=True)
+n = len(log()); marina_discord_meters.dashboard_tick(st2, codex=True)
 check(not msgs(n) and not creates(n), "내용이 같으면 다시 안 쓴다")
 
 # 2) 코덱스 숫자판 — type 4 카테고리 하나, 10분 안 재호출은 PATCH 0
 n = len(log()); meters = {}
-mb.codex_meter_tick(meters)
+marina_discord_meters.codex_meter_tick(meters)
 made = [c for c in creates(n) if c["b"].get("type") == 4]
 check(len(made) == 1 and made[0]["b"]["name"] == "📊 코덱스 주간 12%", f"코덱스 숫자판: {[c['b'].get('name') for c in made]}")
-n = len(log()); mb.codex_meter_tick(meters)
+n = len(log()); marina_discord_meters.codex_meter_tick(meters)
 check([x for x in log()[n:] if x["m"] in ("POST", "PATCH")] == [], "10분 안 재호출은 요청 0")
 
 # 3) rate_limits 가 없으면(rollout 없음) 숫자판을 만들지 않는다
@@ -78,18 +79,18 @@ items = ms.load_sessions()
 for x in items:
     if x["stateDir"] == cx["stateDir"]: x["sessionId"], x["rollout"] = "", ""
 ms.save_sessions(items)
-n = len(log()); mb.codex_meter_tick({})
+n = len(log()); marina_discord_meters.codex_meter_tick({})
 check(not creates(n), "rollout 이 없으면 숫자판 POST 0")
 
 # 4) 카테고리 id 가 없으면(방을 한 번도 안 만듦) 코덱스 #상태는 아무것도 안 한다
 cfgp = Path(os.environ["MARINA_HOME"]) / "discord.json"
 cfg = json.loads(cfgp.read_text()); saved_cat = cfg["codex"].pop("categoryId"); cfgp.write_text(json.dumps(cfg))
-n = len(log()); mb.dashboard_tick({}, codex=True)
+n = len(log()); marina_discord_meters.dashboard_tick({}, codex=True)
 check(len(log()) == n, "카테고리 없으면 요청 0")
 cfg["codex"]["categoryId"] = saved_cat; cfgp.write_text(json.dumps(cfg))
 # 코덱스 판엔 클로드 계정 로그인 만료(🔑)를 붙이지 않는다(리뷰 2026-11-17)
 import time as _t
-cs = mb.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {"a": _t.time() + 60}}, codex=True)
+cs = marina_discord_meters.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {"a": _t.time() + 60}}, codex=True)
 check(not cs.get("loginExpiry") and "🔑" not in json.dumps(mb.render(cs), ensure_ascii=False), "코덱스 판엔 🔑 없음")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)

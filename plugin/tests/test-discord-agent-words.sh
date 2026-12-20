@@ -16,6 +16,7 @@ import calendar, json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_meters
 import marina_discord_roles
 import marina_board_agents
 fd, tmp = Path(sys.argv[1]), Path(sys.argv[2])
@@ -175,7 +176,7 @@ check(marina_board_agents._agents_running(dict(rec, tmux="t")) == [], "꺼진 �
 ty = {}
 snap = {"sessions": [{"channelId": "1", "busy": False, "bg": True}, {"channelId": "2", "busy": False, "bg": True},
                      {"channelId": "3", "busy": True, "bg": False}]}
-n = len(log()); mb.typing_tick(snap, ty, now=1000, agents={"1"})
+n = len(log()); marina_discord_meters.typing_tick(snap, ty, now=1000, agents={"1"})
 typ = sorted(x["p"] for x in log()[n:] if x["m"] == "POST" and x["p"].endswith("/typing"))
 check(typ == ["/channels/1/typing", "/channels/3/typing"], f"작업 중 + 에이전트 도는 채널만: {typ}")
 if fails:
