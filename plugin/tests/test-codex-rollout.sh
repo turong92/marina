@@ -95,10 +95,10 @@ check(mc.inbound_ids(f, "111") == ["m1", "m2"], f"inbound_ids: 이 채널만, �
 check(mc.inbound_ids(f, "999") == [], "inbound_ids: 다른 채널")
 
 # window_label
-check(mc.window_label(300) == ("fiveHour", "5시간"), "window_label 300")
-check(mc.window_label(10080) == ("weekly", "주간"), "window_label 10080")
-check(mc.window_label(2880) == ("w2880", "2일"), "window_label 2880")
-check(mc.window_label(720) == ("w720", "12시간"), "window_label 720")
+check(du.window_label(300) == ("fiveHour", "5시간"), "window_label 300")
+check(du.window_label(10080) == ("weekly", "주간"), "window_label 10080")
+check(du.window_label(2880) == ("w2880", "2일"), "window_label 2880")
+check(du.window_label(720) == ("w720", "12시간"), "window_label 720")
 
 # rate_windows — 계정 방의 rollout 만, 가장 최근 것
 future = int(now + 3 * 86400)

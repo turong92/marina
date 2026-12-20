@@ -179,3 +179,20 @@ def adopt_after_start(rec: dict[str, Any], started: float) -> None:
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
     subprocess.Popen([sys.executable, "-c", code, str(rec.get("stateDir") or ""), str(started)], env=env,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def fill_turn_error(raw: "tuple[dict[str, Any], list[str]] | None") -> "dict[str, Any] | None":
+    """엔진이 읽은 (오류 정보, 그 턴의 사용자 글 최근순)에 채팅·mid·방 알림 대상을 채운다. 엔진은 읽기만, 채우기는 한 벌."""
+    if raw is None:
+        return None
+    import marina_discord_wake as mw
+    out = dict(raw[0], chat="", mid="", rooms=[], texts={})
+    for text in raw[1]:
+        m = ms._CHANNEL_TAG.search(text)
+        if m and not out["mid"]:
+            out["chat"], out["mid"] = m.group(1), m.group(2)
+        r = mw.ROOM_FROM.match(text)                # 방이 room-send 로 보낸 글 — 튕기면 보낸 방에 알린다
+        if r and r.group(1) != mw.NOTICE_SENDER and r.group(1) not in out["rooms"]:
+            out["rooms"].insert(0, r.group(1))
+            out["texts"][r.group(1)] = text[r.end():].strip()
+    return out

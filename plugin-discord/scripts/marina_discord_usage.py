@@ -535,3 +535,31 @@ def token_windows(name: str, token_file: Path, cache_dir: Path) -> list[dict[str
     except OSError:
         pass
     return list(c.get("windows") or [])
+
+
+def window_label(minutes: int) -> tuple[str, str]:
+    """rate_limits 창 이름: 300분 = 5시간, 10080분 = 주간, 그 밖 = N일/N시간(키는 w<분>)."""
+    if minutes == 300:
+        return "fiveHour", "5시간"
+    if minutes == 10080:
+        return "weekly", "주간"
+    if minutes % 1440 == 0:
+        return f"w{minutes}", f"{minutes // 1440}일"
+    return f"w{minutes}", f"{max(1, round(minutes / 60))}시간"
+
+
+def rate_limit_windows(raw: list[dict[str, Any]], clock: float) -> list[dict[str, Any]]:
+    """엔진이 읽은 rate_limits 창(window_minutes·used_percent·resets_at) → 표시 창 목록. resets_at 이 지났으면 0%·리셋 없음."""
+    out = []
+    for w in raw:
+        minutes = w.get("window_minutes")
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
+            continue
+        k, label = window_label(int(minutes))
+        reset = w.get("resets_at")
+        expired = isinstance(reset, (int, float)) and reset <= clock
+        win = _usage_window(k, label, 0.0 if expired else w.get("used_percent"), None if expired else reset)
+        if win:
+            out.append(win)
+    return out
+

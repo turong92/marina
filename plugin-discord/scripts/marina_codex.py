@@ -348,17 +348,6 @@ def inbound_ids(rollout: Path, channel: Any) -> list[str]:
     return [mid for mid, _ in inbound_pairs(rollout, channel)]
 
 
-def window_label(minutes: int) -> "tuple[str, str]":
-    """rate_limits 창 이름: 300분 = 5시간, 10080분 = 주간, 그 밖 = N일/N시간(키는 w<분>)."""
-    if minutes == 300:
-        return "fiveHour", "5시간"
-    if minutes == 10080:
-        return "weekly", "주간"
-    if minutes % 1440 == 0:
-        return f"w{minutes}", f"{minutes // 1440}일"
-    return f"w{minutes}", f"{max(1, round(minutes / 60))}시간"
-
-
 RATE_TAIL = 2 * 1024 * 1024
 RATE_TTL_S = 60.0
 _RATE_CACHE: "dict[tuple[str, ...], tuple[float, list[dict[str, Any]]]]" = {}
@@ -376,8 +365,9 @@ TURN_ERR_TAIL = 256 * 1024
 _LIMIT_STATUS = re.compile(r"\bstatus:? 429\b")
 
 
-def last_turn_error(rollout: Path) -> "dict[str, Any] | None":
-    """마지막 턴이 오류로 끝났으면 {turn, error, at, chat, mid} — 그 턴을 연 Discord 메시지까지. 다음 턴이 돌고 있거나 정상 끝이면 None."""
+def turn_error_raw(rollout: Path) -> "tuple[dict[str, Any], list[str]] | None":
+    """마지막 턴이 오류로 끝났으면 ({turn, error, at, limit}, 그 턴에 들어온 사용자 글 — 최근 것부터), 아니면 None. 읽기만 한다 —
+    채팅·방 알림 정보 채우기는 marina_discord_deliver.fill_turn_error 한 벌."""
     objs = _objs(_tail_lines(rollout, TURN_ERR_TAIL))
     for i in range(len(objs) - 1, -1, -1):
         o = objs[i]
@@ -391,25 +381,21 @@ def last_turn_error(rollout: Path) -> "dict[str, Any] | None":
         msg = str(err.get("message") or "알 수 없는 오류")
         out = {"turn": str(p.get("turn_id") or ""), "error": msg,
                "at": float(done) if isinstance(done, (int, float)) and not isinstance(done, bool) else _epoch(o.get("timestamp")),
-               "limit": "429" in json.dumps(err.get("codex_error_info") or {}) or bool(_LIMIT_STATUS.search(msg)),
-               "chat": "", "mid": "", "rooms": [], "texts": {}}
-        import marina_discord_wake as mw
+               "limit": "429" in json.dumps(err.get("codex_error_info") or {}) or bool(_LIMIT_STATUS.search(msg))}
+        texts: list[str] = []
         for u in reversed(objs[:i]):                    # 이 턴에 들어온 메시지들 — 앞 턴 시작을 넘어가지 않는다
             q = u.get("payload") if isinstance(u.get("payload"), dict) else {}
             if u.get("type") == "event_msg" and q.get("type") in ("task_complete", "task_started", "turn_aborted"):
                 break
-            if u.get("type") != "event_msg" or q.get("type") != "user_message":
-                continue
-            text = str(q.get("message") or "")
-            m = ms._CHANNEL_TAG.search(text)
-            if m and not out["mid"]:
-                out["chat"], out["mid"] = m.group(1), m.group(2)
-            r = mw.ROOM_FROM.match(text)                # 방이 room-send 로 보낸 글 — 튕기면 보낸 방에 알린다
-            if r and r.group(1) != mw.NOTICE_SENDER and r.group(1) not in out["rooms"]:
-                out["rooms"].insert(0, r.group(1))
-                out["texts"][r.group(1)] = text[r.end():].strip()
-        return out
+            if u.get("type") == "event_msg" and q.get("type") == "user_message":
+                texts.append(str(q.get("message") or ""))
+        return out, texts
     return None
+
+
+def last_turn_error(rollout: Path) -> "dict[str, Any] | None":
+    """마지막 턴이 오류로 끝났으면 {turn, error, at, chat, mid, rooms, texts} — 그 턴을 연 Discord 메시지까지. 다음 턴이 돌고 있거나 정상 끝이면 None."""
+    return dd.fill_turn_error(turn_error_raw(rollout))
 
 
 LIVE_TTL_S = 300.0                    # 지금 숫자는 코덱스를 하나 띄워 묻는다(2~5초) — 5분에 한 번
@@ -502,19 +488,7 @@ def rate_windows(recs: "list[dict[str, Any]]", account: str, now: "float | None"
             best = (time.time(), live)
         raw = [w for w in ((best[1].get("primary"), best[1].get("secondary")) if best else ()) if isinstance(w, dict)]
         _RATE_CACHE[key] = (time.time(), raw)
-    clock = time.time() if now is None else now
-    out = []
-    for w in raw:
-        minutes = w.get("window_minutes")
-        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
-            continue
-        k, label = window_label(int(minutes))
-        reset = w.get("resets_at")
-        expired = isinstance(reset, (int, float)) and reset <= clock
-        win = du._usage_window(k, label, 0.0 if expired else w.get("used_percent"), None if expired else reset)
-        if win:
-            out.append(win)
-    return out
+    return du.rate_limit_windows(raw, time.time() if now is None else now)
 
 
 # ── Discord 도구 — 본체는 공통 marina_discord_tools(엔진을 모른다). 어댑터 계약용 이름만 둔다 ──
