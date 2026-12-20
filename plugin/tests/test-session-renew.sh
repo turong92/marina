@@ -686,6 +686,10 @@ check(not (Path(rn["stateDir"]) / "account").exists() and not (Path(rn["stateDir
 calls7.clear(); FAIL_FIRST[0] = True
 rn = ms.cmd_new("proj", "feat/c2", start=False)
 check(len(calls7) == 2 and calls7[0][0] == "b" and calls7[1] == (None, None), f"새 방 b 실패 → 지금 규칙(a)으로 한 번 더: {calls7}")
+calls7.clear(); FAIL_FIRST[0] = False; switch({"rooms": ["other/x"]})
+rn = ms.cmd_new("proj", "feat/c4", start=False)
+check(len(calls7) == 1 and calls7[0] == (None, None), f"스위치 밖 새 방은 안 고른다(이 방만 먼저): {calls7}")
+switch({"rooms": ["*"]})
 ms.tmux_start = real_tmux_start; mrn.mla.marina_start = real_marina_start
 
 # ══ 코덱스로 할까? 버튼(세션 라우팅 B3) — 진짜 all-busy 일 때만, 방마다 한 번 ══

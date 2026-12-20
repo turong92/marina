@@ -462,7 +462,11 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
             except Exception:
                 first = ""
         import marina_accounts as mac
-        _acct, route_why, undo_route = mac.route_launch(sdir)        # 새 방 첫 기동 — 여유 있는 계정으로(세션 라우팅)
+        import marina_hooks_turn as mht
+        if mht.session_per_task_on({"project": project, "task": task}):   # 먼저 켠 방만(형 12-21 '이 방만 먼저') — 스위치 밖 방은 지금 규칙
+            _acct, route_why, undo_route = mac.route_launch(sdir)    # 새 방 첫 기동 — 여유 있는 계정으로(세션 라우팅)
+        else:
+            route_why, undo_route = "", (lambda: None)
         try:
             ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
                        notify_ref=f"{project}/{task}")
