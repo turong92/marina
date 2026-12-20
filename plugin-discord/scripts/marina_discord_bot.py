@@ -99,7 +99,7 @@ _usage_cache: dict[str, Any] = {"at": 0.0, "val": []}
 
 def _row_account(rec: dict[str, Any], alive: bool) -> str:
     """방 줄 계정 — 떠 있으면 실제로 띄운 계정, 잠들었으면 다음에 깨어날 계정(토큰이 없으면 a 로 뜨니 a)."""
-    if rec.get("kind") in ms.CHAT_KINDS or ms.is_gemini(rec):     # 제미나이 방의 account-running("gemini")은 계정이 아니다
+    if rec.get("kind") in ms.CHAT_KINDS or not marina_engine.engine_of(rec).HAS_ACCOUNTS:     # 제미나이 방의 account-running("gemini")은 계정이 아니다
         return ms.ACCOUNT_DEFAULT
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     if alive:
@@ -117,7 +117,8 @@ def account_tick() -> None:
     dc = None
     for rec in ms.load_sessions():
         kind = str(rec.get("kind") or "")
-        if kind in ms.CHAT_KINDS or ms.is_gemini(rec) or kind.endswith("lobby") or not rec.get("channelId"):
+        eng = marina_engine.engine_of(rec)
+        if kind in ms.CHAT_KINDS or not eng.HAS_ACCOUNTS or kind.endswith("lobby") or not rec.get("channelId"):
             continue
         sd = Path(str(rec.get("stateDir") or "/nonexistent"))
         if not sd.is_dir() or not ms.tmux_alive(str(rec.get("tmux") or "")):
@@ -127,9 +128,7 @@ def account_tick() -> None:
             prev = (sd / "account-shown").read_text(encoding="utf-8").strip() or ms.ACCOUNT_DEFAULT
         except OSError:
             prev = ms.ACCOUNT_DEFAULT
-        codex = ms.is_codex(rec)
-        label = "코덱스" if codex else ms.account_label(cur)     # 코덱스 계정 이름(b)을 클로드 b 계정과 헷갈리지 않게
-        shown = codex or cur != ms.ACCOUNT_DEFAULT
+        label, shown = eng.account_label(rec, cur)     # 코덱스 계정 이름(b)을 클로드 b 계정과 헷갈리지 않게 늘 "코덱스"
         try:
             prev_label = (sd / "account-label-shown").read_text(encoding="utf-8").strip()
         except OSError:
@@ -1262,8 +1261,7 @@ def board_snap(snap: dict[str, Any], codex: bool) -> dict[str, Any]:
     rows = [r for r in snap["sessions"] if bool(r.get("codex")) == codex]
     out = dict(snap, sessions=rows, anyBusy=any(r["busy"] for r in rows))
     if codex:
-        import marina_codex
-        out.update(usage=marina_codex.rate_windows(ms.load_sessions(), marina_codex.codex_cfg(ms.load_config())["account"]),
+        out.update(usage=marina_engine.engine_by_name("codex").usage_windows(),
                    accountUsage={}, loginExpiry={}, roleUsage=[], geminiUsage=[], agyClaudeUsage=[], geminiImages={})
     return out
 
@@ -1411,9 +1409,8 @@ def meter_tick(meters: dict[str, dict[str, Any]]) -> None:
 
 def codex_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
     """코덱스 사용량 숫자판 — rollout 의 rate_limits 창마다 `📊 코덱스 주간 N%`. rollout 이 없으면(창 없음) 만들지 않는다."""
-    import marina_codex
     cfg = ms.load_config()
-    windows = marina_codex.rate_windows(ms.load_sessions(), marina_codex.codex_cfg(cfg)["account"])
+    windows = marina_engine.engine_by_name("codex").usage_windows()
     if not windows:
         return
     dc = _dc(cfg)
@@ -1423,8 +1420,7 @@ def codex_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
 
 def gemini_meter_tick(meters: dict[str, dict[str, Any]]) -> None:
     """제미나이 사용량 숫자판 — `📊 제미나이 주간 N%`. agy 가 없거나 창이 없으면 만들지 않는다."""
-    import marina_gemini
-    windows = marina_gemini.rate_windows()
+    windows = marina_engine.engine_by_name("gemini").usage_windows()
     if not windows:
         return
     cfg = ms.load_config()
@@ -2298,7 +2294,7 @@ def _codex_error_one(rec: dict[str, Any], now: float) -> None:
     if err["limit"]:
         text = "⚠️ **코덱스 한도 초과로 답을 못 했어(429)**"
         try:
-            wins = marina_codex.rate_windows(ms.load_sessions(), str(rec.get("codexAccount") or marina_codex.codex_cfg(ms.load_config())["account"]))
+            wins = marina_engine.engine_of(rec).usage_windows(str(rec.get("codexAccount") or ""))
         except Exception:
             wins = []
         parts = []

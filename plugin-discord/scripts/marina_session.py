@@ -5671,10 +5671,8 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
     if name in _codex_tool_names():
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in load_sessions() if sdir and s.get("stateDir") == sdir), None)
-        if not is_codex(rec):
-            raise SessionError(f"없는 도구: {name}")
-        import marina_codex
-        return marina_codex.discord_tool(rec, name, args)
+        import marina_engine
+        return marina_engine.engine_of(rec).discord_tool(rec, name, args)      # 코덱스 방만 받는다 — 다른 엔진은 "없는 도구"
     if name == "ask_terminal":
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in load_sessions() if sdir and s.get("stateDir") == sdir), None)
@@ -5840,9 +5838,8 @@ def chat_tools_for(rec: "dict[str, Any] | None") -> list[dict[str, Any]]:
     chat = bool(rec) and (rec or {}).get("kind") == "chat"
     room_only = ("take_attachment", "make_image", "make_pdf", "remind_at", "remind_list", "remind_cancel")
     tools = [t for t in _CHAT_TOOLS_MCP if chat or t["name"] not in room_only]
-    if is_codex(rec):          # 코덱스 방엔 공식 Discord 플러그인이 없다 — 답·반응·고치기·이력·첨부 받기를 이 서버가 맡는다
-        import marina_codex
-        tools += marina_codex.DISCORD_TOOLS
+    import marina_engine
+    tools += marina_engine.engine_of(rec).DISCORD_TOOLS      # 코덱스 방엔 공식 Discord 플러그인이 없다 — 답·반응·고치기·이력·첨부 받기를 이 서버가 맡는다
     return tools
 
 

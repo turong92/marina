@@ -10,13 +10,16 @@ ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": 
 
 # 엔진 모듈이 반드시 가져야 하는 이름 — 계약 시험(plugin/tests/test-engine-contract.sh)이 세 모듈을 이걸로 검사한다
 # 하위 에이전트 묶음(E2e): HAS_SUBAGENTS = subagents/ 기록이 있는 엔진인가(없으면 그 훑기를 건너뛴다) · orphan_waits(기록, 지금) = 끝난 자식 뒤로 멈춘 부모 짝 목록.
+# 계정·사용량·도구 묶음(E2f): HAS_ACCOUNTS = 클로드 계정 풀을 쓰나 · account_label(rec, 계정)->(글자, 보일까) · usage_windows(계정="")->창 목록 ·
+# DISCORD_TOOLS = 이 서버가 방 MCP 에 더할 도구 정의 · discord_tool(rec, 이름, 인자) = 그 도구 실행(없으면 SessionError).
 # 상태 묶음(E2b): 지금 호출부가 쓰는 꼴을 그대로 둔다 — busy(rec)->(켜짐, 작업 중) · input_empty·selecting(tmux 이름) ·
 # input_holds_text(화면, 친 글) · shells(tmux 이름)->백그라운드 셸 수 · born_after(tmux 이름)->이 시각 뒤 시작한 턴만 친다 ·
 # CAPTURE_ARGS = 화면 캡처에 덧붙일 tmux 옵션(색 코드 -e). 설계의 state(rec)->dict 한 장은 E4(board)에서.
 REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
             "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
             "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid",
-            "HAS_SUBAGENTS", "orphan_waits")
+            "HAS_SUBAGENTS", "orphan_waits",
+            "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool")
 
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:
@@ -28,9 +31,14 @@ def engine_name(rec: Optional[dict[str, Any]]) -> str:
     return "claude"
 
 
+def engine_by_name(name: str) -> Any:
+    """엔진 이름("claude"·"codex"·"gemini")으로 모듈 — 방 기록 없이 계정·사용량 단위로 부를 때."""
+    return importlib.import_module(ENGINES[name])
+
+
 def engine_of(rec: Optional[dict[str, Any]]) -> Any:
     """방의 엔진 모듈 — None 을 돌려주지 않는다(클로드도 모듈이다)."""
-    return importlib.import_module(ENGINES[engine_name(rec)])
+    return engine_by_name(engine_name(rec))
 
 
 def tui_busy(mod: Any, rec: dict[str, Any]) -> "tuple[bool, bool]":

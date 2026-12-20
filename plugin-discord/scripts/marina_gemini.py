@@ -537,3 +537,20 @@ HAS_SUBAGENTS = False
 
 def orphan_waits(transcript: Path, now: float) -> "list[Dict[str, Any]]":
     return []
+
+
+# ── 계정·사용량·도구 묶음(marina_engine.REQUIRED) ──
+HAS_ACCOUNTS = False        # 방의 account-running("gemini")은 클로드 계정이 아니다
+DISCORD_TOOLS: "List[Dict[str, Any]]" = []    # 도구 목록은 gemini 훅이 코덱스 것을 직접 쓴다 — chat_tools_for 는 더하지 않는다
+
+
+def account_label(rec: "Dict[str, Any]", account: str) -> "Tuple[str, bool]":
+    return "", False
+
+
+def usage_windows(account: str = "") -> "List[Dict[str, Any]]":
+    return rate_windows()
+
+
+def discord_tool(rec: "Dict[str, Any]", name: str, args: "Dict[str, Any]") -> str:
+    raise ms.SessionError(f"없는 도구: {name}")      # chat_tool 은 코덱스 방만 받는다(제미나이 훅은 mc.discord_tool 을 직접 부른다)

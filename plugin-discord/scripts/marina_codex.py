@@ -998,3 +998,15 @@ HAS_SUBAGENTS = False
 
 def orphan_waits(transcript: Path, now: float) -> "list[dict[str, Any]]":
     return []
+
+
+# ── 계정·사용량 묶음(marina_engine.REQUIRED) — DISCORD_TOOLS·discord_tool 은 위에 이미 있다 ──
+HAS_ACCOUNTS = True
+
+
+def account_label(rec: dict[str, Any], account: str) -> "tuple[str, bool]":
+    return "코덱스", True       # 코덱스 계정 이름(b)을 클로드 b 계정과 헷갈리지 않게 늘 "코덱스"
+
+
+def usage_windows(account: str = "") -> "list[dict[str, Any]]":
+    return rate_windows(ms.load_sessions(), account or codex_cfg(ms.load_config())["account"])

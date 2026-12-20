@@ -124,3 +124,24 @@ def orphan_waits(transcript: Path, now: float) -> List[Dict[str, Any]]:
     """끝난 자식 뒤로 멈춘 부모 짝 — 스캔 본문은 아직 bot 에 있다(시험이 mb.orphan_waits 를 갈아 끼운다)."""
     import marina_discord_bot as mb
     return mb.orphan_waits(transcript, now)
+
+
+# ── 계정·사용량·도구 묶음 ──
+HAS_ACCOUNTS = True         # 클로드 계정 풀(a·b·c…)에서 골라 띄운다
+DISCORD_TOOLS: List[Dict[str, Any]] = []      # 공식 Discord 플러그인이 있어 이 서버가 더할 도구가 없다
+
+
+def account_label(rec: Dict[str, Any], account: str) -> Tuple[str, bool]:
+    """(방 제목에 붙일 계정 글자, 보여 줄까) — 기본 계정은 조용히."""
+    import marina_session as ms
+    return ms.account_label(account), account != ms.ACCOUNT_DEFAULT
+
+
+def usage_windows(account: str = "") -> List[Dict[str, Any]]:
+    import marina_discord_bot as mb          # 시험이 mb.claude_usage 를 갈아 끼우므로 부를 때 찾는다
+    return mb.claude_usage()
+
+
+def discord_tool(rec: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
+    import marina_session as ms
+    raise ms.SessionError(f"없는 도구: {name}")
