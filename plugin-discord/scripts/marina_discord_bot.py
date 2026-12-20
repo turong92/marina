@@ -35,6 +35,7 @@ TYPING_EVERY = 8.0       # Discord '입력 중…' 은 10초면 꺼진다
 BUSY_EVERY = 30.0        # 작업 중일 때만 대시보드를 이 간격으로 다시 그린다
 RECONCILE_EVERY = 60.0
 WEEKLY_EVERY = 600.0     # 채널 이름 변경은 10분 2회 제한
+BOARD_EVERY = 30.0       # board.json 갱신 주기(렌더 여부와 무관 — 화면이 staleMinutes 2 로 낡음을 판단한다)
 USAGE_TTL = 120.0
 DASHBOARD_NAME = "상태"
 BOT_DIR = Path(__file__).resolve().parent / "marina-discord-bot"
@@ -449,6 +450,7 @@ class Loop:
         self.live: set[str] = set()
         self.last_render = -1.0          # 데몬이 막 떴으면 한 번은 그린다
         self.last_weekly = -WEEKLY_EVERY
+        self.last_board = -BOARD_EVERY   # board.json 은 렌더와 따로 30초마다 쓴다(쉬는 방뿐이어도 updatedAt 이 낡지 않게)
         self.last_panel = -marina_discord_panel.PANEL_EVERY
         self.last_forum_archive = -marina_discord_panel.FORUM_ARCHIVE_EVERY
         self.last_reconcile = -RECONCILE_EVERY
@@ -680,6 +682,12 @@ class Loop:
                 marina_discord_input.stuck_input_tick(now)
             except Exception as exc:
                 _log(f"stuck_input failed: {type(exc).__name__}: {exc}")
+        if now - self.last_board >= BOARD_EVERY:
+            self.last_board = now
+            try:
+                marina_board.write_board(marina_board.snapshot())
+            except Exception as exc:
+                _log(f"board failed: {type(exc).__name__}: {exc}")
         if should_render(now, self.last_render, dirty_mtime(), light["anyBusy"]):
             self.last_render = now
             marina_discord_meters.dashboard_tick(self.dash)

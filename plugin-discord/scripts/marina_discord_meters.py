@@ -225,8 +225,6 @@ def dashboard_tick(st: dict[str, Any], snap: dict[str, Any] | None = None, codex
         st.update(mb._load_state().get(key) or {})
     if not snap:
         snap = marina_board.snapshot()
-        if not codex:
-            marina_board.write_board(snap)       # board.json — 30초 렌더가 만든 이 snapshot 으로(새 수집을 따로 돌리지 않는다)
     snap = board_snap(snap, codex)
     comps = mb.render(snap)
     body = json.dumps(comps, ensure_ascii=False, sort_keys=True)

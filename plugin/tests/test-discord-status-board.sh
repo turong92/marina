@@ -151,6 +151,19 @@ check(by["room:p/team/agent:a1"]["parent"] == "room:p/team" and by["room:p/team/
       and by["room:p/team/agent:a1"]["state"] == "working", f"하위 에이전트 줄: {by.get('room:p/team/agent:a1')}")
 check(by["room:p/idle"]["state"] == "done", f"쉬는 하위 에이전트만 있는 방은 done(#상태 그림과 같다): {by['room:p/idle']['state']}")
 check(not (ms.marina_home() / "board.json.tmp").exists(), "임시 파일은 rename 으로 사라진다")
+# (리뷰 I1) 렌더가 안 돌아도(모든 방이 쉼) Loop 가 30초마다 board.json 을 새로 쓴다 — 안 쓰면 화면이 2분 뒤 전부 낡았다고 본다
+bpath = ms.marina_home() / "board.json"
+bpath.unlink()
+marina_board.snapshot = lambda full=True: {"anyBusy": False, "sessions": []}
+marina_discord_panel.panel_tick = lambda last, now: last; marina_discord_panel.forum_archive_tick = lambda last, now: last
+mb.should_render = lambda *a, **k: False; ms.reconcile_gone = lambda now: []
+lp = mb.Loop(); lp.last_words = time.time() + 10 ** 6      # 30초 묶음(계정·failover 등)은 이 시험과 무관
+lp.view(5000.0)
+check(bpath.exists(), "렌더가 안 돌아도 board.json 이 써진다")
+bpath.unlink(); lp.view(5010.0)
+check(not bpath.exists(), "30초 안에는 다시 쓰지 않는다")
+lp.view(5031.0)
+check(bpath.exists(), "30초 뒤에는 다시 쓴다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
