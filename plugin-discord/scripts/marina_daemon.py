@@ -149,7 +149,7 @@ def _newest_scripts(me: "Path | None" = None, home: "Path | None" = None) -> "Pa
     """설치본으로 도는데 설치 목록의 최신이 이 파일이 아니면 참(업데이트됨) — 데몬이 스스로 끝나고 다음 훅이 새 코드로.
     업데이트하면 installPath 가 새 해시로 바뀌고 옛 캐시는 남으므로 '설치본인가'는 캐시 폴더 아래인지로 본다(리뷰 C1).
     최신 고르기는 셸 입구(shim)와 같은 규칙: user 범위·lastUpdated 최신."""
-    me = (me or Path(__file__)).resolve()
+    me = (me or Path(__file__).with_name("marina_session.py")).resolve()
     home = home or Path(os.environ.get("MARINA_CLAUDE_HOME") or Path.home() / ".claude")
     try:
         me.relative_to((home / "plugins" / "cache").resolve())
@@ -176,10 +176,10 @@ UPDATE_EVERY_S = 3600.0
 _DISCORD_PLUGIN = "marina-discord@marina-dev"
 
 
-_PREFLIGHT_MODULES = ("marina_session", "marina_discord_rest", "marina_tmux", "marina_accounts", "marina_discord_bot", "marina_discord_ask", "marina_outgoing_guard", "marina_share", "marina_discord_usage",
+_PREFLIGHT_MODULES = ("marina_session", "marina_discord_rest", "marina_tmux", "marina_accounts", "marina_daemon", "marina_discord_bot", "marina_discord_ask", "marina_outgoing_guard", "marina_share", "marina_discord_usage",
                        "marina_discord_launchd", "marina_discord_wake", "marina_discord_idle",
                        "marina_discord_brief", "marina_codex", "marina_gemini", "marina_engine", "marina_engine_claude",
-                       "marina_discord_boxes")
+                       "marina_discord_boxes", "marina_discord_tools", "marina_discord_deliver")
 
 
 def _claude_home() -> Path:

@@ -35,6 +35,10 @@ from typing import Any
 
 import marina_engine          # 방 엔진 어댑터 고르기 — 이 모듈은 marina_session 을 import 하지 않아 순환이 없다
 
+# 스크립트로 돌 때(__main__) 떼어 낸 모듈이 `import marina_session as ms` 하면 둘째 사본이 뜬다 — 예외 클래스·상태가
+# 갈라지므로 같은 객체로 묶는다(떼어 낸 모듈이 ms.X 로 이 파일의 이름을 부르기 때문).
+sys.modules.setdefault("marina_session", sys.modules[__name__])      # import 로 불렸으면 이미 같은 객체라 아무 일 없다
+
 # 재내보내기(marina_daemon) — move_defs.py
 from marina_daemon import (
     daemon_pid_path,
