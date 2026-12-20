@@ -242,10 +242,11 @@ ms.load_sessions = lambda: [dict(r_, kind="chat") for r_ in real_load()]
 (sd / "keep.json").unlink(missing_ok=True); K = K_(); K.keep_tick(H0 + 55 * MIN, {})
 check(len(calls) == n0, "채팅·로비 방은 제외")
 ms.load_sessions = real_load
-real_codex = ms.is_codex; ms.is_codex = lambda r_: True
+import marina_engine as _me
+real_codex = _me.engine_name; _me.engine_name = lambda r_: "codex"
 (sd / "keep.json").unlink(missing_ok=True); K = K_(); K.keep_tick(H0 + 55 * MIN, {})
 check(len(calls) == n0, "코덱스 방은 제외(추가 컨텍스트 알림을 확인할 수 없어 조용히 바꾸지 않는다)")
-ms.is_codex = real_codex
+_me.engine_name = real_codex
 # ── 알림(이유별): 사람의 첫 입력에 한 줄, 알린 뒤 기록 삭제. 캐시 유지 글은 기록을 가져가지 않는다 ──
 os.environ["DISCORD_STATE_DIR"] = str(sd); ms._ensure_daemon_quiet = lambda: None
 tr = ms.transcript_path(root, "aaaaaaaa-0000-1111-2222-333344445555"); tr.parent.mkdir(parents=True, exist_ok=True); tr.write_text("")

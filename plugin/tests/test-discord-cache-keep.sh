@@ -149,10 +149,11 @@ check(ksf(H0 + 55 * MIN) == [], "터미널로 보는 중이면 입력하지 않�
 attached[0] = False
 check(ksf(H0 + 55 * MIN, {"cacheKeep": False}) == [], "끄면 아무것도")
 K = mi.Idler(started=0.0)
-real_codex = ms.is_codex
-ms.is_codex = lambda r: True
+import marina_engine as _me
+real_codex = _me.engine_name
+_me.engine_name = lambda r: "codex"
 check(ksf(H0 + 55 * MIN) == [], "코덱스 방은 대상 아님")
-ms.is_codex = real_codex
+_me.engine_name = real_codex
 real_alive = ms.tmux_alive
 ms.tmux_alive = lambda n: False
 check(ksf(H0 + 55 * MIN) == [], "꺼진 방은 아님")
@@ -310,9 +311,9 @@ check(ks(H0 + 30) == [], "HARD: 이미 압축한 대화 구간엔 다시 안 한
 reset_room(); ctx[0] = 90.0
 (sd / "keep.json").write_text(json.dumps({"compactedFor": H0 + 20 * MIN}))
 check(ks(H0 + 30) == [], "HARD: 압축한 구간보다 새 활동이 없으면 다시 안 한다")
-reset_room(); ctx[0] = 90.0; ms.is_codex = lambda r: True
+reset_room(); ctx[0] = 90.0; _me.engine_name = lambda r: "codex"
 check(ks(H0 + 30) == [], "코덱스 방은 컨텍스트가 커도 대상 아님")
-ms.is_codex = real_codex
+_me.engine_name = real_codex
 # 입력이 안 들어갔으면(success=False) 이어서 표시도 안 남고, 못 친 뒤엔 백오프
 reset_room(); ctx[0] = 90.0
 check(ks(H0 + 30, success=False) == [ms.COMPACT_KEEP_TEXT] and "continueAfter" not in keep_json(), "입력 성공 전엔 이어서 표시를 안 남긴다")

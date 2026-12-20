@@ -238,7 +238,7 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
     allow = allow_list(rec)
     if allow is None or (user and allow and str(user) not in allow):
         return "ignored:not-allowed"
-    if not (ms.is_gemini(rec) and not thread) and _calls_mention_bot(cfg, str(thread or channel), str(message or "")):
+    if not (not marina_engine.engine_of(rec).MENTION_BOT_CHANNEL_GUARD and not thread) and _calls_mention_bot(cfg, str(thread or channel), str(message or "")):
         return "ignored:mention-bot"         # 멘션 봇이 스레드에 답한다 — 방을 깨우지 않는다(리뷰 I2)
     name = str(rec.get("tmux") or "")
     if ms.tmux_alive(name):
@@ -294,7 +294,7 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
         text += f" (답은 방 채널({entry['channelId']})에 reply_to={entry['mid']})"
     name = f"{rec.get('project')}/{rec.get('task')}"
     old_sid = str(entry.get("sessionId") or "")
-    if old_sid and old_sid != ms._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and not ms.agent_mod(rec) and ms.session_per_task_on(rec) \
+    if old_sid and old_sid != ms._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN and ms.session_per_task_on(rec) \
             and (not ms.tmux_alive(str(rec.get("tmux") or "")) or not _busy_reason(rec)):
         r = cmd_renew(name, str(message), target_sid=old_sid, first=text)      # 쉬는 방 + 옛 지시의 글 — 그 대화로 돌아가 덧붙임을 첫 지시로
         if not (r == "busy" or r.startswith("failed:")) or ms.tmux_alive(str(rec.get("tmux") or "")):
@@ -445,7 +445,7 @@ def _busy_reason(rec: dict[str, Any]) -> str:
 
 
 def _same_session_reason(rec: dict[str, Any], msg: dict[str, Any], awake: bool, dc: Any) -> str:
-    if rec.get("kind") or ms.agent_mod(rec) or not ms.session_per_task_on(rec):
+    if rec.get("kind") or not marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN or not ms.session_per_task_on(rec):
         return "클로드 개발 방이 아님(또는 새 세션 스위치 꺼짐)"
     sd, ch, mid = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("channelId") or ""), str(msg.get("id") or "")
     if str(msg.get("chat_id") or "") != ch:
@@ -1006,7 +1006,7 @@ def room_send(ref: str, message: str, sender_ref: "str | None" = None, notice: b
     wake = wake or alias_wake
     rec = ms.find_session(ref)
     name = f"{rec.get('project')}/{rec.get('task')}"
-    if rec.get("kind") and not ms.agent_mod(rec):         # 허용 목록: kind 없음(클로드 개발 방) 또는 codex·gemini 만
+    if not ms._is_dev_room(rec):         # 허용 목록: kind 없음(클로드 개발 방) 또는 codex·gemini 만
         raise ms.SessionError(f"{name} 은 개발 방이 아니야 — room-send 는 개발 방(클로드·코덱스·제미나이)끼리만 써")
     sender = room_sender() if sender_ref is None else sender_ref
     if sender == name:
@@ -1085,8 +1085,7 @@ def interrupted(rec: dict[str, Any], now: float) -> bool:
     if not (turn > num("stopped-at") and now - turn < 3600):
         return False
     tr = mb._session_transcript(rec)
-    mod = ms.agent_mod(rec) if ms.is_gemini(rec) else None      # 제미나이 transcript 는 Claude 형식이 아니다(코덱스는 지금까지대로)
-    return bool(tr and (mod.unanswered_mid(rec, tr) if mod else ms.unanswered(tr)))
+    return marina_engine.engine_of(rec).has_unanswered(rec, tr)      # 제미나이 transcript 는 Claude 형식이 아니다(코덱스는 지금까지대로 클로드 판정)
 
 
 def wake_after_idle(channel: str) -> str:

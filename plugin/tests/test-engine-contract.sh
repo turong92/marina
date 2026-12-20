@@ -135,10 +135,6 @@ genv = mg.gemini_env(sd)
 check(genv == {"DISCORD_STATE_DIR": str(sd), "MARINA_HOME": str(ms.marina_home()), "MARINA_ROOM_KIND": "gemini",
                "MARINA_CHANNELS_DIR": CH}, f"제미나이 env: {genv}")
 
-# ── 갈림길(agent_mod): 클로드·채팅은 None, 코덱스·제미나이는 각자 모듈 ──
-check(ms.agent_mod(dev_rec) is None and ms.agent_mod({"kind": "chat"}) is None, "agent_mod 클로드 방은 None")
-check(ms.agent_mod(crec) is mc and ms.agent_mod(grec) is mg, "agent_mod 코덱스·제미나이")
-
 # ── 어댑터 뼈대(marina_engine) — 세 모듈이 REQUIRED 를 다 갖고, 기존 함수와 같은 값을 낸다 ──
 import importlib
 import marina_engine as me
@@ -146,7 +142,9 @@ import marina_engine as me
 check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
                       "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
                       "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "HAS_SUBAGENTS", "orphan_waits",
-                      "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target"), f"REQUIRED: {me.REQUIRED}")
+                      "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target",
+                      "HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE", "MENTION_BOT_CHANNEL_GUARD", "HAS_OWN_HUB", "is_dev_room", "config_holder",
+                      "room_token_file", "tmux_account", "after_start", "adopt_live_session", "has_unanswered", "unanswered_on_resume", "promote_headless"), f"REQUIRED: {me.REQUIRED}")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)
@@ -328,6 +326,62 @@ check(sorted(p.name for p in root.iterdir()) == before, "코덱스·제미나이
 check(ec.boot_check("no-such-tmux") == "", "클로드 boot_check 는 \"\"")
 check(mc.boot_check.__module__ == "marina_codex" and mg.boot_check.__module__ == "marina_gemini", "boot_check 는 기존 함수")
 
+# ── E3a: 방 종류 게이트·판정을 어댑터 이름으로(ms.is_codex·is_gemini·agent_mod 대신) ──
+for _n in ("HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE"):
+    check((getattr(ec, _n), getattr(mc, _n), getattr(mg, _n)) == (True, False, False), _n)
+check((ec.MENTION_BOT_CHANNEL_GUARD, mc.MENTION_BOT_CHANNEL_GUARD, mg.MENTION_BOT_CHANNEL_GUARD) == (True, True, False), "MENTION_BOT_CHANNEL_GUARD")
+check((ec.HAS_OWN_HUB, mc.HAS_OWN_HUB, mg.HAS_OWN_HUB) == (False, True, False), "HAS_OWN_HUB")
+check(not hasattr(ms, "agent_mod") and not hasattr(ms, "is_codex") and not hasattr(ms, "is_gemini"), "ms 에 방 종류 판정 함수가 남지 않음")
+check(mc.is_room(crec) and not mc.is_room(dev_rec) and not mc.is_room(grec) and not mc.is_room(None), "코덱스 is_room")
+# 개발 방 판정 — 클로드는 kind 없음만, 코덱스·제미나이는 늘
+check((ec.is_dev_room(dev_rec), ec.is_dev_room({"kind": "chat"}), ec.is_dev_room({"kind": "dev-lobby"}), mc.is_dev_room(crec), mg.is_dev_room(grec))
+      == (True, False, False, True, True), "is_dev_room")
+check((ms._is_dev_room(dev_rec), ms._is_dev_room({"kind": "chat"}), ms._is_dev_room(crec), ms._is_dev_room(grec)) == (True, False, True, True), "ms._is_dev_room")
+# 설정 자리 — 클로드·제미나이는 프로젝트, 코덱스는 최상위 "codex"(기본값을 채워 cfg 에 건다)
+_cfg = {"projects": {"p": {"categoryId": "1"}}, "codex": {"categoryId": "9"}}
+check(ec.config_holder(_cfg, dev_rec) is _cfg["projects"]["p"] and mg.config_holder(_cfg, grec) is _cfg["projects"]["p"], "클로드·제미나이 config_holder 는 프로젝트")
+_h = mc.config_holder(_cfg, crec)
+check(_h is _cfg["codex"] and _h["categoryId"] == "9" and _h["account"] == mc.DEFAULT_ACCOUNT, "코덱스 config_holder 는 cfg['codex']")
+try:
+    ec.config_holder({"projects": {}}, dev_rec)
+    check(False, "프로젝트가 없으면 SessionError")
+except ms.SessionError:
+    pass
+check(ec.room_token_file({}, "p") is None and mc.room_token_file({}, "p") is None and mg.room_token_file.__module__ == "marina_gemini", "room_token_file")
+check((ec.tmux_account(dev_rec), mc.tmux_account(crec), mc.tmux_account(dict(crec, codexAccount="c")), mg.tmux_account(grec))
+      == ("", mc.DEFAULT_ACCOUNT, "c", "gemini"), "tmux_account")
+# 띄운 뒤 sid 줍기 — 코덱스만, sid 가 아직 없을 때만
+_seen = []
+_aas = mc.adopt_after_start
+mc.adopt_after_start = lambda rec, t: _seen.append((rec.get("task"), t))
+mc.after_start(dict(crec, sessionId=""), 5.0); mc.after_start(crec, 6.0); ec.after_start(dev_rec, 7.0); mg.after_start(grec, 8.0)
+mc.adopt_after_start = _aas
+check(_seen == [("feat/x", 5.0)], f"after_start: {_seen}")
+_adopted = []
+_ala = ms.adopt_live_session_id
+ms.adopt_live_session_id = lambda rec: _adopted.append(rec.get("task"))
+ec.adopt_live_session(dev_rec); mc.adopt_live_session(crec); mg.adopt_live_session(grec)
+ms.adopt_live_session_id = _ala
+check(_adopted == ["feat/x"], f"adopt_live_session 은 클로드만: {_adopted}")
+# 못 답한 지시 — 코덱스는 클로드용 판정(ms.unanswered)을 그대로 쓴다(코덱스 전용 판정 필요 여부는 미정), 제미나이는 unanswered_mid
+_ms_un, _mg_un = ms.unanswered, mg.unanswered_mid
+ms.unanswered = lambda tr: str(tr) == "yes"
+mg.unanswered_mid = lambda rec, tr: "7" if str(tr) == "yes" else ""
+check([ec.has_unanswered(dev_rec, Path(x)) for x in ("yes", "no")] == [True, False] and not ec.has_unanswered(dev_rec, None), "클로드 has_unanswered")
+check([mc.has_unanswered(crec, Path(x)) for x in ("yes", "no")] == [True, False] and not mc.has_unanswered(crec, None), "코덱스 has_unanswered 는 클로드 판정")
+check([mg.has_unanswered(grec, Path(x)) for x in ("yes", "no")] == [True, False] and not mg.has_unanswered(grec, None), "제미나이 has_unanswered 는 unanswered_mid")
+# 다시 띄운 뒤 이어받을 글 — 클로드는 sid 기록, 코덱스·제미나이는 rollout
+_ft, _ro, _mcu = ms.find_transcript, mc.rollout_of, mc.unanswered_mid
+ms.find_transcript = lambda sid: Path("yes") if sid == "abc" else None
+mc.rollout_of = lambda rec: Path("yes"); mc.unanswered_mid = lambda rec, tr: "9"
+check(ec.unanswered_on_resume(dict(dev_rec, sessionId="abc")) is True and ec.unanswered_on_resume(dict(dev_rec, sessionId="")) is False
+      and ec.unanswered_on_resume(dict(dev_rec, sessionId="zzz")) is False, "클로드 unanswered_on_resume")
+check(mc.unanswered_on_resume(crec) is True, "코덱스 unanswered_on_resume")
+ms.find_transcript, mc.rollout_of, mc.unanswered_mid, ms.unanswered, mg.unanswered_mid = _ft, _ro, _mcu, _ms_un, _mg_un
+# 옛 헤드리스 기록 승격 — 제미나이만 하고, tmux·상태 폴더가 이미 있으면 아무것도 안 한다
+_before = dict(grec, tmux="t", stateDir=str(sd))
+check(mg.promote_headless(_before) is None and ec.promote_headless(dev_rec) is None and mc.promote_headless(crec) is None, "promote_headless")
+check(ms._promote_headless(_before) is None, "ms._promote_headless 는 엔진에 맡긴다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails))
     sys.exit(1)

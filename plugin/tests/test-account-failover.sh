@@ -72,13 +72,14 @@ check(ms.account_of(sd) == "a", f"방 계정 a: {ms.account_of(sd)}")
 check(tick(100000.0 + 7800, usage={"a": gone}) == ["proj/feat/a"], "b 사용량 모름 → 시도")
 
 # 코덱스 방은 건드리지 않는다
-orig = ms.is_codex
-ms.is_codex = lambda r: True
+import marina_engine as _me
+orig = _me.engine_name
+_me.engine_name = lambda r: "codex"
 try:
     n = len(spawned)
     check(tick(100000.0 + 9900, usage={"a": gone, "b": ok}) == [] and len(spawned) == n, "코덱스 방 제외")
 finally:
-    ms.is_codex = orig
+    _me.engine_name = orig
 
 # 화면 판정: 한도 문구가 마지막으로 보낸 입력 뒤에 있을 때만 — 다시 띄운 뒤 기록에 남은 옛 문구로 또 바꾸지 않게(2026-11-12 daeun 화면)
 check(mb.limit_is_latest(["❯ 안녕", "  ⎿  You've hit your weekly limit · resets 12am", "❯ "]), "보낸 입력 뒤 한도 문구 → 한도")

@@ -12,6 +12,11 @@ ENGINES = {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": 
 # 하위 에이전트 묶음(E2e): HAS_SUBAGENTS = subagents/ 기록이 있는 엔진인가(없으면 그 훑기를 건너뛴다) · orphan_waits(기록, 지금) = 끝난 자식 뒤로 멈춘 부모 짝 목록.
 # 계정·사용량·도구 묶음(E2f): HAS_ACCOUNTS = 방 제목에 계정을 보일 대상인가(제미나이만 아님) · account_label(rec, 계정)->(글자, 보일까) · usage_windows(계정="")->창 목록 ·
 # owns_hook(payload) = 이 엔진 훅 입력인가 · hook_target(payload, 방 목록) = 훅이 가리키는 방. DISCORD_TOOLS = 이 서버가 방 MCP 에 더할 도구 정의 · discord_tool(rec, 이름, 인자) = 그 도구 실행(없으면 SessionError).
+# 방 종류 게이트 묶음(E3a, 옛 ms.is_codex·is_gemini·agent_mod): HAS_CHANNEL_PLUGIN = 채널 플러그인·훅으로 글을 받는 엔진(지시 하나=세션 하나·슬래시 훅·캐시 유지 글) ·
+# HAS_ACCOUNT_FAILOVER = 한도로 계정을 바꿔 띄운다 · WATCHES_PANE = 화면을 보고 대신 처리(메뉴·압축 문구·남은 글 Enter) · MENTION_BOT_CHANNEL_GUARD = 멘션 봇 글이면 깨우지 않는다 ·
+# HAS_OWN_HUB = 프로젝트 말고 자기 카테고리·포럼·자료실 · is_dev_room(rec) · config_holder(cfg, rec) = 그 설정 자리 · room_token_file(cfg, project) = 방 전용 봇 토큰(없으면 None) ·
+# tmux_account(rec) = tmux_start 에 넘길 계정 글자 · after_start(rec, 띄운 시각) · adopt_live_session(rec) · has_unanswered(rec, 기록) = 끊긴 답 판정 ·
+# unanswered_on_resume(rec) = 다시 띄운 뒤 이어서 답할 글이 있나 · promote_headless(rec) = 옛 헤드리스 기록을 tmux 방으로.
 # 상태 묶음(E2b): 지금 호출부가 쓰는 꼴을 그대로 둔다 — busy(rec)->(켜짐, 작업 중) · input_empty·selecting(tmux 이름) ·
 # input_holds_text(화면, 친 글) · shells(tmux 이름)->백그라운드 셸 수 · born_after(tmux 이름)->이 시각 뒤 시작한 턴만 친다 ·
 # CAPTURE_ARGS = 화면 캡처에 덧붙일 tmux 옵션(색 코드 -e). 설계의 state(rec)->dict 한 장은 E4(board)에서.
@@ -19,7 +24,9 @@ REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install",
             "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
             "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid",
             "HAS_SUBAGENTS", "orphan_waits",
-            "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target")
+            "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target",
+            "HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE", "MENTION_BOT_CHANNEL_GUARD", "HAS_OWN_HUB", "is_dev_room", "config_holder",
+            "room_token_file", "tmux_account", "after_start", "adopt_live_session", "has_unanswered", "unanswered_on_resume", "promote_headless")
 
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:

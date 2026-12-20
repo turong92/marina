@@ -593,10 +593,10 @@ def snapshot(full: bool = True) -> dict[str, Any]:
                      "tasks": live_tasks(rec) if alive and full else [],
                      "asking": alive and full and (Path(str(rec.get("stateDir") or "/nonexistent")) / "question.json").exists(),
                      "permission": alive and full and _pane_permission(str(rec.get("tmux") or "")),
-                     "account": _row_account(rec, alive), "codex": ms.is_codex(rec),
+                     "account": _row_account(rec, alive), "codex": marina_engine.engine_of(rec).HAS_OWN_HUB,
                      **(_turn_info(act, sdir) if busy and full else {})})
         # (실사용 11-30) 답을 다 한 뒤 자동 압축이 돌면 지난 지시가 붙은 '작업 중'으로 보여 '아직 답변 중?'으로 읽혔다
-        if busy and full and not ms.agent_mod(rec) and "Compacting conversation" in _status_line(str(rec.get("tmux") or "")):
+        if busy and full and marina_engine.engine_of(rec).WATCHES_PANE and "Compacting conversation" in _status_line(str(rec.get("tmux") or "")):
             rows[-1].update(emoji="🗜", ask="", doing="대화 압축 중")
     if not full:
         # 뒤에서 도는 일(셸·팀 에이전트)도 '바쁨'으로 쳐서 #상태를 30초마다 — 끝나면 바로 보이게(입력 중 표시는 busy·도는 에이전트만)
@@ -2194,7 +2194,7 @@ def pane_ask_tick(names: "set[str] | None" = None, now: "float | None" = None) -
 def _pane_ask_one(rec: dict[str, Any], names: "set[str] | None", now: float) -> None:
     import marina_discord_ask as ask
     name, ch = str(rec.get("tmux") or ""), str(rec.get("channelId") or "")
-    if not name or not ch or not rec.get("stateDir") or ms.agent_mod(rec) or (names is not None and name not in names):
+    if not name or not ch or not rec.get("stateDir") or not marina_engine.engine_of(rec).WATCHES_PANE or (names is not None and name not in names):
         return
     sd = Path(str(rec["stateDir"]))
     if not ms.tmux_alive(name):
@@ -2261,7 +2261,7 @@ def codex_error_tick(now: "float | None" = None) -> None:
     코덱스 턴이 오류로 끝나면 그 턴을 연 메시지에 답을 단다 — 한도면 사용률·리셋 시각. 턴마다 한 번."""
     now = time.time() if now is None else now
     for rec in ms.load_sessions():
-        if not ms.is_codex(rec) or not rec.get("channelId") or not rec.get("stateDir"):
+        if not marina_engine.engine_by_name("codex").is_room(rec) or not rec.get("channelId") or not rec.get("stateDir"):
             continue
         try:
             _codex_error_one(rec, now)
@@ -3672,7 +3672,7 @@ def account_failover_tick(now: "float | None" = None, limited=None, usage=None, 
     by: "dict[str, list[dict[str, Any]]] | None" = None
     moved: list[str] = []
     for rec in ms.load_sessions():
-        if ms.agent_mod(rec):
+        if not marina_engine.engine_of(rec).HAS_ACCOUNT_FAILOVER:
             continue
         sd, name = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("tmux") or "")
         if not sd.is_dir() or not limited(name) or busy(name):
@@ -3750,7 +3750,7 @@ def account_return_tick(now: "float | None" = None, usage=None, blockers=None, l
     restarting = restarting or restart_status
     by: "dict[str, list[dict[str, Any]]] | None" = None
     back: list[str] = []
-    recs = [r for r in ms.load_sessions() if not ms.agent_mod(r)]
+    recs = [r for r in ms.load_sessions() if marina_engine.engine_of(r).HAS_ACCOUNT_FAILOVER]
     if any(Path(str(r.get("stateDir") or "/nonexistent"), LIMIT_STALLED).is_file() for r in recs):
         return back                       # 한도 처리(바꿔 띄우기·깨우기) 중인 방이 있다 — 재시작 잠금을 두고 다투지 않게 미룬다(리뷰 I1)
     for rec in recs:
@@ -3856,7 +3856,7 @@ def limit_revive_tick(now: "float | None" = None, free_at=None, busy=None, send=
     woke: list[str] = []
     for rec in ms.load_sessions():
         kind = str(rec.get("kind") or "")
-        if ms.agent_mod(rec) or kind.endswith("lobby"):
+        if not marina_engine.engine_of(rec).HAS_ACCOUNT_FAILOVER or kind.endswith("lobby"):
             continue
         sd = Path(str(rec.get("stateDir") or "/nonexistent"))
         mark = sd / LIMIT_STALLED
@@ -4171,7 +4171,7 @@ def stuck_input_tick(now: "float | None" = None, screen=None, busy=None, enter=N
     human = human or (lambda r: _human_at_pane(str(r.get("tmux") or ""), now))
     sent: list[str] = []
     for rec in ms.load_sessions():
-        if ms.agent_mod(rec) or not str(rec.get("stateDir") or "") or not str(rec.get("tmux") or ""):
+        if not marina_engine.engine_of(rec).WATCHES_PANE or not str(rec.get("stateDir") or "") or not str(rec.get("tmux") or ""):
             continue
         ref = f"{rec.get('project')}/{rec.get('task')}"
         try:                          # 방 하나의 예외가 뒤 방을 막지 않게(리뷰 S3)
@@ -4221,7 +4221,6 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
         sd = Path(str(rec.get("stateDir") or ms.marina_home()))
         lockf = open(sd / "slash.lock", "w")
         eng = marina_engine.engine_of(rec)        # 화면·입력창 판정은 방 엔진 것
-        codex = ms.agent_mod(rec)         # 바쁨 판정만 rec 의 tmux 가 아닌 넘겨받은 tmux 로 보는 클로드 길이 따로 있다
 
         while True:
             try:
@@ -4234,7 +4233,7 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
         time.sleep(settle)                   # Claude 가 '실행할게' 답하고 턴을 끝낼 틈
         typed, waited_from = False, time.time()
         while time.time() < end:
-            alive, busy = (_room_busy(rec) if codex else _pane_busy(tmux))
+            alive, busy = _room_busy({**rec, "tmux": tmux})       # 넘겨받은 tmux 로 본다(rec 가 {} 일 수 있다 — 클로드 길)
             if not alive:
                 return False
             ms.tmux_leave_mode(tmux)
@@ -4271,7 +4270,7 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
         seen, start = False, time.time()
         while time.time() < end:             # 명령이 돌기 시작했다가(짧으면 못 볼 수도) 끝날 때까지
             time.sleep(poll)
-            alive, busy = (_room_busy(rec) if codex else _pane_busy(tmux))
+            alive, busy = _room_busy({**rec, "tmux": tmux})       # 넘겨받은 tmux 로 본다(rec 가 {} 일 수 있다 — 클로드 길)
             if not alive:
                 return typed
             seen = seen or busy

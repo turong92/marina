@@ -402,7 +402,7 @@ def inbound_ids(transcript: Path, channel: Any) -> "list[str]":
     return [mid for mid, _ in inbound_pairs(transcript, channel)]
 
 
-# ── 방 입력창 전달 — 코덱스와 같은 이름(marina_discord_wake·bot·session 이 agent_mod 로 부른다) ──
+# ── 방 입력창 전달 — 코덱스와 같은 이름(marina_discord_wake·bot·session 이 engine_of 로 부른다) ──
 
 rollout_of = _transcript_raw          # 코덱스의 rollout_of 와 같은 이름
 
@@ -563,3 +563,62 @@ def owns_hook(payload: "Dict[str, Any]") -> bool:
 
 def hook_target(payload: "Dict[str, Any]", items: "List[Dict[str, Any]]") -> "Optional[Dict[str, Any]]":
     return None
+
+
+# ── 방 종류 게이트·판정 묶음(E3a, marina_engine.REQUIRED) ──
+HAS_CHANNEL_PLUGIN = False
+HAS_ACCOUNT_FAILOVER = False
+WATCHES_PANE = False
+MENTION_BOT_CHANNEL_GUARD = False   # 제미나이 방 채널 글은 멘션 봇이 가로채지 않는다(스레드 글만 거른다)
+HAS_OWN_HUB = False
+
+
+def is_dev_room(rec: "Dict[str, Any]") -> bool:
+    return True
+
+
+def config_holder(cfg: "Dict[str, Any]", rec: "Dict[str, Any]") -> "Dict[str, Any]":
+    return ms.project_config(cfg, str(rec.get("project") or ""))
+
+
+def tmux_account(rec: "Dict[str, Any]") -> str:
+    return KIND
+
+
+def after_start(rec: "Dict[str, Any]", t_launch: float) -> None:
+    return None             # sid 는 SessionStart 훅이 적는다
+
+
+def adopt_live_session(rec: "Dict[str, Any]") -> None:
+    return None
+
+
+def has_unanswered(rec: "Dict[str, Any]", transcript: "Optional[Path]") -> bool:
+    """제미나이 transcript 는 클로드 형식이 아니다 — 자기 판정."""
+    return bool(transcript and unanswered_mid(rec, transcript))
+
+
+def unanswered_on_resume(rec: "Dict[str, Any]") -> bool:
+    tr = rollout_of(rec)
+    return bool(tr and unanswered_mid(rec, tr))
+
+
+def promote_headless(s: "Dict[str, Any]") -> None:
+    """tmux·상태 폴더 없이 만들어진 옛 제미나이 방 기록(헤드리스, 2026-12-04 이전)을 tmux 방으로 — 처음 띄울 때 상태 폴더를 만들어 채운다.
+    채널이 없으면 못 한다(SessionError). 이미 tmux·상태 폴더가 있으면 아무것도 안 한다."""
+    if s.get("tmux") and s.get("stateDir"):
+        return
+    project, task = str(s.get("project") or ""), str(s.get("task") or "")
+    if not s.get("channelId"):
+        raise ms.SessionError("채널 기록이 없어 상태 폴더를 못 만들어")
+    cfg = ms.load_config()
+    sdir = ms.state_dir(project, task)
+    ms.write_state_dir(sdir, str(s["channelId"]), ms.project_config(cfg, project).get("allow") or [], room_token_file(cfg, project))
+    items = ms.load_sessions()
+    hit = next((x for x in items if x.get("project") == project and x.get("task") == task), None)
+    for rec in (s, hit):
+        if rec is not None:
+            rec.setdefault("tmux", ms.tmux_name(project, task))
+            rec.setdefault("stateDir", str(sdir))
+    if hit is not None:
+        ms.save_sessions(items)

@@ -161,13 +161,68 @@ def owns_hook(payload: Dict[str, Any]) -> bool:
 
 def hook_target(payload: Dict[str, Any], items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """상태 폴더로 찾고, 없으면 cwd 로 짐작 — 채팅 세션은 모두 같은 폴더라 짐작하지 않는다."""
+    import marina_engine
     import marina_session as ms
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
     root = Path(str(payload.get("cwd") or "/nonexistent")).resolve()
     return next((x for x in items if sdir and x.get("stateDir") == sdir), None) \
-        or next((x for x in items if x.get("kind") not in ms.CHAT_KINDS and not ms.is_gemini(x) and ms._same_root(x, root)), None)
+        or next((x for x in items if x.get("kind") not in ms.CHAT_KINDS and marina_engine.engine_name(x) != "gemini" and ms._same_root(x, root)), None)     # 제미나이 방은 별도 훅 입구 — 그 방만 제외(코덱스 방은 옛 동작 그대로 cwd 로 잡힌다)
 
 
 def discord_tool(rec: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
     import marina_session as ms
     raise ms.SessionError(f"없는 도구: {name}")
+
+
+# ── 방 종류 게이트·판정 묶음(E3a, marina_engine.REQUIRED) — ms.is_codex·is_gemini·agent_mod 로 갈리던 자리 ──
+HAS_CHANNEL_PLUGIN = True       # 글을 채널 플러그인으로 받고 훅·settings.json 으로 다룬다(코덱스·제미나이는 입력창에 타자) — 지시 하나=세션 하나·슬래시 훅·캐시 유지 글이 이 방만
+HAS_ACCOUNT_FAILOVER = True     # 한도에 걸리면 다른 클로드 계정으로 바꿔 띄우고 돌아온다
+WATCHES_PANE = True             # 마리나가 화면을 보고 대신 처리한다(메뉴 감시·압축 문구·입력창에 남은 글 Enter)
+MENTION_BOT_CHANNEL_GUARD = True    # 채널 글이 멘션 봇을 부르는 글이면 방을 깨우지 않는다
+HAS_OWN_HUB = False             # 프로젝트 카테고리·포럼·자료실을 쓴다(코덱스만 자기 허브)
+
+
+def is_dev_room(rec: Dict[str, Any]) -> bool:
+    return not rec.get("kind")      # 채팅·로비는 개발 방이 아니다
+
+
+def config_holder(cfg: Dict[str, Any], rec: Dict[str, Any]) -> Dict[str, Any]:
+    """방의 카테고리·포럼·자료실 설정이 든 자리 — 프로젝트 설정(없으면 SessionError)."""
+    import marina_session as ms
+    return ms.project_config(cfg, str(rec.get("project") or ""))
+
+
+def room_token_file(cfg: Dict[str, Any], project: str) -> Optional[Path]:
+    return None                 # 방 전용 봇 토큰이 없다 — 프로젝트 기본
+
+
+def tmux_account(rec: Dict[str, Any]) -> str:
+    return ""                   # tmux_start 가 토큰 파일에서 정한다
+
+
+def after_start(rec: Dict[str, Any], t_launch: float) -> None:
+    return None
+
+
+def adopt_live_session(rec: Dict[str, Any]) -> None:
+    """/clear 로 갈아탄 대화면 지금 것으로 — 지운 대화를 되살리지 않게."""
+    import marina_session as ms
+    ms.adopt_live_session_id(rec)
+
+
+def has_unanswered(rec: Dict[str, Any], transcript: Optional[Path]) -> bool:
+    """끊긴 답 판정(wake interrupted) — 클로드 기록 형식."""
+    import marina_session as ms
+    return bool(transcript and ms.unanswered(transcript))
+
+
+def unanswered_on_resume(rec: Dict[str, Any]) -> bool:
+    """다시 띄운 뒤 이어서 답할 글이 있나 — sid 로 찾은 대화 기록(폴더 최근 기록으로 대신하지 않는다)."""
+    import marina_session as ms
+    sid = str(rec.get("sessionId") or "")
+    tr = ms.find_transcript(sid) if sid else None
+    return bool(tr and ms.unanswered(tr))
+
+
+def promote_headless(rec: Dict[str, Any]) -> None:
+    return None

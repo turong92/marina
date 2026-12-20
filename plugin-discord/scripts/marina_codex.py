@@ -120,7 +120,7 @@ def room_from_env() -> "dict[str, Any] | None":
     """DISCORD_STATE_DIR 의 방 기록이 kind=codex 일 때만. cwd 로 짐작하지 않는다 — 데스크톱 코덱스가 클로드 방 워크트리에서 돌 수 있다."""
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
     rec = next((r for r in ms.load_sessions() if sdir and r.get("stateDir") == sdir), None)
-    return rec if ms.is_codex(rec) else None
+    return rec if is_room(rec) else None
 
 
 def is_codex_payload(payload: dict[str, Any]) -> bool:
@@ -614,7 +614,8 @@ def _check_files(files: Any, sd: Path) -> list[Path]:
 
 def _default_reply_to(rec: dict[str, Any], chat_id: str) -> str:
     """reply_to 가 비면 이 방의 마지막 받은 지시로 — 답 = 끝 표시(클로드 방의 hook_reply_to 와 같은 효과)."""
-    mod = ms.agent_mod(rec) or sys.modules[__name__]        # 제미나이 방은 transcript_full.jsonl — 방 엔진 모듈로(리뷰 I1)
+    import marina_engine
+    mod = marina_engine.engine_of(rec)        # 제미나이 방은 transcript_full.jsonl — 방 엔진 모듈로(리뷰 I1)
     ro = mod.rollout_of(rec)
     ids = mod.inbound_ids(ro, chat_id) if ro else []
     return ids[-1] if ids else ""
@@ -845,7 +846,8 @@ def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", 
         last = msgs[-1]
         lch, lid = str(last.get("channel_id") or rec["channelId"]), str(last["id"])
         text = "\n".join(mw._tag(m, str(rec["channelId"])) for m in msgs)
-        tc = type_and_confirm if ms.is_codex(rec) else ms.agent_mod(rec).type_and_confirm
+        import marina_engine
+        tc = marina_engine.engine_of(rec).type_and_confirm      # 코덱스는 이 모듈 것, 제미나이는 자기 것
         if not tc(rec, name, text, lid):
             mb._log(f"codex deliver {rec.get('task')}: 전달 확인 실패 {lid}")
             try:
@@ -1015,8 +1017,66 @@ def owns_hook(payload: dict[str, Any]) -> bool:
 def hook_target(payload: dict[str, Any], items: "list[dict[str, Any]]") -> "dict[str, Any] | None":
     """코덱스 훅은 상태 폴더로만 — 데스크톱 코덱스가 클로드 방 워크트리에서 돌아도 그 방을 건드리지 않는다."""
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
-    return next((x for x in items if sdir and x.get("stateDir") == sdir and ms.is_codex(x)), None)
+    return next((x for x in items if sdir and x.get("stateDir") == sdir and is_room(x)), None)
 
 
 def usage_windows(account: str = "") -> "list[dict[str, Any]]":
     return rate_windows(ms.load_sessions(), account or codex_cfg(ms.load_config())["account"])
+
+
+# ── 방 종류 게이트·판정 묶음(E3a, marina_engine.REQUIRED) ──
+HAS_CHANNEL_PLUGIN = False      # 글을 입력창에 타자로 넣는다 — 훅·settings.json 이 없다
+HAS_ACCOUNT_FAILOVER = False    # 코덱스 계정은 방마다 정해 두고 한도로 바꿔 띄우지 않는다
+WATCHES_PANE = False
+MENTION_BOT_CHANNEL_GUARD = True
+HAS_OWN_HUB = True              # 프로젝트가 아니라 설정 최상위 "codex" 의 카테고리·포럼·자료실을 쓴다
+
+
+def is_room(rec: "dict[str, Any] | None") -> bool:
+    """이 모듈이 맡는 방인가 — 코덱스 전용 기능(오류 답·#새-작업 패널·훅 대상)이 자기 방만 고를 때."""
+    import marina_engine
+    return bool(rec) and marina_engine.engine_name(rec) == NAME
+
+
+def is_dev_room(rec: dict[str, Any]) -> bool:
+    return True
+
+
+def config_holder(cfg: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any]:
+    """코덱스 허브 설정 — 기본값을 채워 cfg["codex"] 에 건다(save_config 가 그 안의 변경을 적는다)."""
+    holder = codex_cfg(cfg)
+    cfg["codex"] = holder
+    return holder
+
+
+def room_token_file(cfg: dict[str, Any], project: str) -> "Path | None":
+    return None
+
+
+def tmux_account(rec: dict[str, Any]) -> str:
+    return str(rec.get("codexAccount") or DEFAULT_ACCOUNT)
+
+
+def after_start(rec: dict[str, Any], t_launch: float) -> None:
+    """훅(SessionStart)이 놓쳤을 때를 위해 띄운 뒤 rollout 에서 sid 를 찾는다."""
+    if not rec.get("sessionId"):
+        adopt_after_start(rec, t_launch)
+
+
+def adopt_live_session(rec: dict[str, Any]) -> None:
+    return None
+
+
+def has_unanswered(rec: dict[str, Any], transcript: "Path | None") -> bool:
+    """끊긴 답 판정 — 지금까지 클로드용 판정을 그대로 쓴다. 코덱스 전용 판정 필요 여부는 미정(진행 문서 '정해야 할 것')."""
+    import marina_engine_claude
+    return marina_engine_claude.has_unanswered(rec, transcript)
+
+
+def unanswered_on_resume(rec: dict[str, Any]) -> bool:
+    tr = rollout_of(rec)
+    return bool(tr and unanswered_mid(rec, tr))
+
+
+def promote_headless(rec: dict[str, Any]) -> None:
+    return None
