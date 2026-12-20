@@ -137,16 +137,8 @@ assert "catalog" not in session, session
 print("ok mobile state defers transcript loading")
 PY
 
-MOBILE="$SCR/marina_mobile.py"
 HANDLER="$SCR/marina_handler.py"
 MODALS="$SCR/marina-web/app-6-modals.js"
-! grep -q 'id="olderMessagesBtn"' "$MOBILE" || { echo "FAIL legacy mobile older-message control remains"; exit 1; }
-grep -q 'function loadOlderMessages' "$MOBILE" || { echo "FAIL mobile older-message loader missing"; exit 1; }
-grep -q 'historyCursor' "$MOBILE" || { echo "FAIL mobile history cursor missing"; exit 1; }
-grep -q 'async function loadSessionMessages' "$MOBILE" || { echo "FAIL mobile latest-history loader missing"; exit 1; }
-grep -q 'await loadSessionMessages(selectedSession()' "$MOBILE" || { echo "FAIL mobile selected history is not loaded after state"; exit 1; }
-grep -q 'async function loadSessionActivity' "$MOBILE" || { echo "FAIL mobile subagent activity is not lazy"; exit 1; }
-grep -q 'async function loadNativeCatalog' "$MOBILE" || { echo "FAIL mobile native catalog is not lazy"; exit 1; }
 grep -q '"/mobile/api/transcript"' "$HANDLER" || { echo "FAIL token-protected mobile transcript route missing"; exit 1; }
 grep -q '"/mobile/api/activity"' "$HANDLER" || { echo "FAIL token-protected mobile activity route missing"; exit 1; }
 # 데스크톱 '이전 메시지'는 읽기전용 모달이 아니라 대화 탭(app-11-chat.js)에 있다 — 그 모달은

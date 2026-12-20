@@ -48,20 +48,6 @@ assert card["subtitle"] == "docs(skill): 아바타·캐릭터 사용 가이드 d
 print("PASS 자리표시자: 제목=정체 · 커밋제목은 부제 · alias/프로젝트 중복 없음")
 PY
 
-# 프론트 — 안 도는 자리표시자를 '터미널'로 세지 않는다("터미널 3"인데 실제 0개면 거짓말)
-PYTHONPATH="$SCR" python3 - <<'PY'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-assert "function sessionFilterSource" in html, "필터용 소스 술어가 없다"
-assert 'session.kind === "shell"' in html and 'return "none"' in html, \
-    "자리표시자가 터미널 집계에서 빠지지 않는다"
-assert "counts[sessionFilterSource(s)]" in html, "소스 탭 카운트가 그 술어를 안 쓴다"
-assert html.count("sessionFilterSource(s) !== sourceFilter") == 2, "목록 필터가 그 술어를 안 쓴다"
-assert '{label: "새 셸", badge: "새 셸"}' in html, "자리표시자가 아직 TERM 으로 배지된다"
-print("PASS 프론트: 터미널 집계·필터·배지에서 자리표시자 분리")
-PY
-
 echo "PASS test-mobile-empty-worktree"
 
 # 승격 대기 PTY — "Claude 대화 열기" 직후엔 sid 가 아직 없어 마리나엔 터미널로 보인다.

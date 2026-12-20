@@ -53,10 +53,6 @@ from pathlib import Path
 assert '"/mobile/api/restart-chat"' in 핸들러, "다시 시작 표면이 없다"
 블록 = 핸들러[핸들러.find('if parsed.path == "/mobile/api/restart-chat"'):][:1200]
 assert "safe_root" in 블록 and "_require_root_access" in 블록, 블록[:300]
-
-from marina_mobile import render_mobile_html
-html = render_mobile_html()
-assert "data-restart-chat" in html, "방 패널에 다시 시작 버튼이 없다"
 print("ok 표면·버튼이 붙어 있다")
 PY2
 

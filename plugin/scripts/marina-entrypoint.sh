@@ -214,8 +214,9 @@ mobile_probe_dashboard() {
     echo "dashboard-http=unknown reason=curl-missing url=$base/mobile"
     return
   fi
-  code="$(curl -s -o /dev/null -w '%{http_code}' "$base/mobile" 2>/dev/null || true)"
-  if [[ "$code" == "200" ]]; then
+  # /mobile 화면은 보관 폴더로 갔다(plugin/attic). 대시보드가 살아 있는지는 토큰 API 의 403(토큰 없음)으로 본다.
+  code="$(curl -s -o /dev/null -w '%{http_code}' "$base/mobile/api/state" 2>/dev/null || true)"
+  if [[ "$code" == "200" || "$code" == "403" ]]; then
     echo "dashboard-http=ok url=$base/mobile"
   else
     echo "dashboard-http=fail status=${code:-000} url=$base/mobile"

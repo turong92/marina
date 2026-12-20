@@ -123,22 +123,4 @@ assert not 도는방.get("done"), f"아직 도는데 완료 카드가 붙었다:
 print("ok 완료 카드는 끝난 방에만 붙는다")
 PY2
 
-# ⑥ 화면에 카드가 그려진다 — 데이터만 보내고 안 그리면 형은 못 본다.
-PYTHONPATH="$SCR" python3 - <<'PY3'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-블록 = html[html.find("// DONE_CARD_START"):html.find("// DONE_CARD_END")]
-assert 블록, "DONE_CARD 블록이 없다"
-assert "끝났어요" in 블록 and "개" in 블록, 블록[:300]
-# 커밋만 있는 방(파일 0개)도 카드가 뜬다 — 안 뜨면 목록의 "끝났어요"와 어긋난다.
-assert "커밋" in 블록, 블록[:400]
-assert "data-open-preview" in 블록, "화면 보기 버튼이 없다"
-# **보이는지**까지 본다. 예전에 생각중 표시가 그리드에 잘려 "렌더는 되는데 안 보이는" 사고를
-# 냈고, 완료 카드도 같은 자리에서 실측 offsetHeight 0 이었다.
-assert "#doneSlot { position: absolute" in html, "완료 카드가 그리드에 잘린다"
-assert "hasDone" in html, "카드가 대화 마지막 줄을 가린다"
-print("ok 완료 카드가 화면에 있다")
-PY3
-
 echo "PASS test-done-card"

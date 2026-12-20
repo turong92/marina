@@ -54,16 +54,4 @@ assert "".join(키) == "\x1b[B\x1b[B" + "\r", 키
 print("ok 질문별로 골라도 되고 써도 된다 · 단일/다중 각각의 확정 키")
 PY
 
-# ⑤ 화면: 질문별 기타 입력이 폼 전체를 덮어쓰지 않는다.
-PYTHONPATH="$SCR" python3 - <<'PY2'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-보내기 = html[html.find("function sendLiveOther"):][:1200]
-assert "submitLiveAnswer({text})" not in 보내기, \
-    f"질문 하나의 기타 입력이 폼 전체 답으로 나간다 — 나머지 질문의 선택이 버려진다: {보내기[:400]}"
-assert "answers" in 보내기, f"질문별 답으로 안 보낸다: {보내기[:400]}"
-print("ok 화면: 질문별 기타가 다른 질문의 선택을 안 지운다")
-PY2
-
 echo "PASS test-answer-mixed"

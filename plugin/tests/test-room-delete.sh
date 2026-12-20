@@ -170,35 +170,12 @@ PY3
 
 # 8) 화면: 방 지우기·대화 지우기가 실제로 있고, **한 번 묻는다**(되돌릴 수 없다).
 PYTHONPATH="$SCR" python3 - <<'PY4'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-탭 = html[html.find("// ROOM_TABS_START"):html.find("// ROOM_TABS_END")]
-assert "data-room-delete" in 탭 and "data-forget" in 탭, 탭[:400]
-
-방지우기 = html[html.find("async function deleteRoom"):html.find("async function forgetChat")]
-assert "confirm(" in 방지우기, f"되돌릴 수 없는데 안 묻는다: {방지우기[:300]}"
-assert "/mobile/api/remove-room" in 방지우기, 방지우기[:300]
-# 보관 얘기는 형에게 안 한다(형 결정) — 멤버에겐 물음표만 남는다.
-assert "보관" not in 방지우기 and "wip" not in 방지우기, 방지우기[:400]
-assert "지웠어요" in 방지우기, 방지우기[:300]
-
-대화지우기 = html[html.find("async function forgetChat"):][:1100]
-assert "confirm(" in 대화지우기 and "/mobile/api/forget-chat" in 대화지우기, 대화지우기[:300]
-# **되살릴 길이 폰에 있어야 한다.** API 만 있고 버튼이 없으면 실수를 되돌릴 방법이 없다
-# (~/.marina/forgotten-chats.json 손편집은 비개발자 경로가 아니다).
-assert "data-restore" in 탭, f"지운 대화를 되살릴 버튼이 없다: {탭[:400]}"
-# 템플릿에 글자가 있는지만 보면 **죽은 코드를 잠근다** — 실제로 그랬다. 서버가 지운 탭에
-# deleted 를 안 붙여서 그 분기가 영영 안 잡혔고, 화면엔 "오래됨"과 "지우기"만 떴다.
 import inspect
 
 import marina_mobile as mm
 
 조립 = inspect.getsource(mm.mobile_state)
 assert 'tab["deleted"] = key in gone' in 조립, f"서버가 지운 탭에 표시를 안 붙인다: {조립[-1500:]}"
-assert "되살렸어요" in 대화지우기, 대화지우기[:400]
-# 지운 것과 숨긴 것은 다르게 말한다 — 되살리는 버튼이 다르다.
-assert "지움" in 탭 and "숨김 해제" in 탭, 탭[:400]
 # 지운 대화는 **방 상태·지문·시각에서 빠진다.** 안 그러면 지워놓고도 방이 "문제"로 뜨고,
 # 접기 지문이 그 대화 것으로 바뀌어 접어둔 방이 다시 펴진다(실측으로 그랬다).
 from marina_rooms import finalize_room

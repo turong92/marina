@@ -52,22 +52,4 @@ import marina_handler
 print("ok 주소 표면이 붙어 있고 꺼진 서비스를 켠다")
 PY2
 
-# ⑥ 화면: 완료 카드가 **서비스가 꺼져 있어도** 버튼을 보여준다.
-PYTHONPATH="$SCR" python3 - <<'PY3'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-카드 = html[html.find("// DONE_CARD_START"):html.find("// DONE_CARD_END")]
-assert "화면 보기" in 카드, 카드[:300]
-# 도는 서비스가 없다고 버튼을 숨기면 안 된다 — 그때가 바로 눌러야 할 때다.
-assert "openUrl" not in 카드 or "canPreview" in 카드, f"도는 서비스에만 버튼을 단다: {카드[:400]}"
-동작 = html[html.find("async function openPreview"):][:2000]
-assert "/mobile/api/open-preview" in 동작, 동작[:300]
-# 기다리는 동안 뭐라도 말한다. 그 상태는 **카드 밖**(previewState)에 있어야 폴 재렌더에
-# 지워지지 않는다 — 예전엔 버튼 안에만 넣어서 1초 뒤 "화면 보기"로 되돌아갔다(실측).
-assert "켜는 중" in 카드, f"기다리는 동안 아무 말이 없다: {카드[:400]}"
-assert "previewState" in 카드 and "previewState" in 동작, "켜는 중 상태가 카드 안에만 있다"
-print("ok 완료 카드가 꺼져 있어도 화면을 열어준다")
-PY3
-
 echo "PASS test-done-preview"

@@ -119,14 +119,5 @@ console.log("ok 질문 카드가 물은 것과 고른 것만 그린다");
 ''')
 PY
 
-# 배선. 말풍선 경로는 **공유 렌더러**에, 골격 비교는 모바일에 있다 — 둘 다 서빙되므로 합쳐서 본다.
-html="$(PYTHONPATH="$SCR" python3 -c 'from marina_mobile import render_mobile_html; print(render_mobile_html())')
-$(cat "$SCR/marina-web/chat-render.js")"
-
-grep -qF 'if (item && item.kind === "question") return renderAnsweredQuestion(item);' <<<"$html" \
-  || { echo "FAIL: renderTimelineMessage 가 질문 항목을 안 태운다"; exit 1; }
-# 골격 비교에 질문이 들어가야 붙는 즉시 다시 그린다.
-grep -qF '(sections.questions || []).map(item =>' <<<"$html" \
-  || { echo "FAIL: exchangeShellKey 가 질문을 안 본다 — 카드가 붙어도 화면에 안 나타난다"; exit 1; }
 
 echo "PASS test-question-answer-render"

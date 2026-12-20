@@ -38,17 +38,4 @@ assert api_retry("") is None
 print("ok 화면에서 재시도 상태를 읽는다(횟수·이유)")
 PY
 
-# ⑤ 방 상태에 실려 폰까지 간다.
-PYTHONPATH="$SCR" python3 - <<'PY2'
-import inspect
-
-import marina_mobile as mm
-
-원본 = inspect.getsource(mm)
-assert "api_retry" in 원본, "모바일 상태가 재시도를 읽지 않는다"
-화면 = mm.render_mobile_html()
-assert "retry" in 화면, "화면이 재시도 상태를 그리지 않는다"
-print("ok 재시도 상태가 방 상태·화면까지 이어진다")
-PY2
-
 echo "PASS test-api-retry-surface"

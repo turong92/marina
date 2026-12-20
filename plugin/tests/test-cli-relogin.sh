@@ -59,26 +59,6 @@ assert login_stage("Notloggedin·Run/login") == "logged_out"
 print("ok 로그인 화면: 잘린 URL 잇기 + 단계 판정")
 PY
 
-# 6) 폰 화면에 **로그인을 끝낼 길**이 실제로 있다 — 감지만 하고 길이 없으면 맥에 가야 한다.
-PYTHONPATH="$SCR" python3 - <<'PY2'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-탭블록 = html[html.find("// ROOM_TABS_START"):html.find("// ROOM_TABS_END")]
-assert "data-room-relogin" in 탭블록, "로그인이 풀린 방에 로그인 버튼이 없다"
-assert "needs_login" in 탭블록, 탭블록[:300]
-
-동작 = html[html.find("async function reloginRoom"):html.find("async function sendReloginCode")]
-assert "/mobile/api/relogin" in 동작, 동작[:300]
-assert "start" in 동작, 동작[:300]
-# 링크는 **새 탭**으로 — 이 화면을 떠나면 코드를 붙여넣을 자리가 사라진다.
-assert 'target="_blank"' in 동작, 동작
-# 코드를 되돌려 보내는 길도 있어야 한다(URL 만 주고 끝나면 반쪽이다).
-코드 = html[html.find("async function sendReloginCode"):][:900]
-assert "reloginCode" in 코드, 코드[:300]
-print("ok 폰에서 로그인을 끝낼 수 있다")
-PY2
-
 # 7) 서버 표면이 붙어 있고 가드를 탄다.
 PYTHONPATH="$SCR" python3 - "$SCR" <<'PY3'
 import sys
@@ -103,11 +83,6 @@ import marina_mobile as mm
 assert 'if 상태 == "working"' in 소스, f"작업 중인 대화에 /login 을 친다: {소스[:600]}"
 assert "agents_payload" in 소스, 소스[:400]
 
-# 화면도 **막힌 그 대화**를 고른다 — "가장 최근 클로드 대화"를 고르면 엉뚱한 데 들어간다.
-html = mm.render_mobile_html()
-고르기 = html[html.find("async function reloginRoom"):][:900]
-assert 'reason === "needs_login"' in 고르기, f"막힌 대화를 안 고른다: {고르기[:400]}"
-assert 'canon === "working"' in 고르기, 고르기[:400]
 print("ok 로그인은 막힌 대화에만, 일하는 중이면 안 친다")
 PY4
 

@@ -65,22 +65,4 @@ assert 실패[-1][2] == "needs_login", 후보
 print("ok 트랜스크립트에서 로그인 만료를 읽어낸다")
 PY
 
-# ⑤ 화면에 사람 말로 뜬다 — 사유 코드만 보내면 형은 여전히 모른다.
-PYTHONPATH="$SCR" python3 - <<'PY'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-assert "needs_login" in html, "화면이 로그인 만료 사유를 모른다"
-assert "로그인" in html
-블록 = html[html.find("// STATUS_REASON_START"):html.find("// STATUS_REASON_END")]
-assert 블록, "STATUS_REASON 블록이 없다"
-assert "needs_login" in 블록 and "needs_credit" in 블록, 블록
-# ⑥ **방 목록에서 바로 보인다.** 문구만 만들고 안 걸면 형은 대화를 열어보기 전엔 모른다.
-assert "blockedReason" in html, "방이 막힌 사유를 안 나른다"
-목록 = html[html.find("// ROOM_LIST_START"):html.find("// ROOM_LIST_END")]
-assert "statusReasonText" in 목록, 목록[-500:]
-print("ok 폰이 사람 말로 알려준다")
-
-PY
-
 echo "PASS test-login-detect"

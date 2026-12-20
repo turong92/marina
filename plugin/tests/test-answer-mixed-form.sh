@@ -51,16 +51,4 @@ console.log("ok 폼: 글 답도 세고 · 적어둔 글이 남고 · 덜 답하�
 ''')
 PY
 
-# ④ 보낼 때 글 답이 {text} 로 실린다 — 빈 채로 가면 셀렉터에서 1번이 확정된다.
-PYTHONPATH="$SCR" python3 - <<'PY2'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-제출 = html[html.find("async function submitLiveAnswer"):][:900]
-assert "{text: 글}" in 제출 or "text: 글" in 제출, f"글 답을 안 싣는다: {제출[:400]}"
-기타 = html[html.find("function sendLiveOther"):][:2000]
-assert "적어뒀어요" in 기타, f"기타 입력이 여전히 폼 전체를 보내려 한다: {기타[:400]}"
-print("ok 제출 payload 에 글 답이 실린다")
-PY2
-
 echo "PASS test-answer-mixed-form"

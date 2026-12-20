@@ -32,4 +32,3 @@ seg = h[h.index('if parsed.path == "/mobile/api/transcript":'):][:2600]
 assert "merge_chain_items(" in seg and "is_latest_page=before is None" in seg, "transcript 에 묶음 병합이 없다"
 print("PASS: transcript 병합 배선")
 PY
-bash "$HERE/test-mobile-css-tokens.sh" >/dev/null && echo "PASS: CSS 토큰"

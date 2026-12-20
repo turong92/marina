@@ -228,11 +228,6 @@ assert key not in mm._read_json(mm.PENDING_SETTINGS_FILE)
 print("ok 적용은 트랜스크립트로 확인하고, 실패는 세다가 접는다")
 PY
 
-html="$(PYTHONPATH="$SCR" python3 -c 'from marina_mobile import render_mobile_html; print(render_mobile_html())')"
-grep -qF '작업 중이라 이번 응답이 끝난 뒤 적용합니다' <<<"$html" \
-  || { echo "FAIL: 미룬 이유를 화면이 말하지 않는다"; exit 1; }
-grep -qF '적용 확인이 안 돼요' <<<"$html" \
-  || { echo "FAIL: 확인 실패를 화면이 말하지 않는다"; exit 1; }
 
 # 화면의 '현재 모델'은 **슬래시 명령 행**에서도 읽어야 한다 — 형: "적용한게 바로바로 안되네.
 # 다음 대화 치면 그 전 모델로 떴다가 답변 오면서 바뀌네".

@@ -140,13 +140,4 @@ assert "trimmedActivities" in ms._transcript_page(under, "claude", None, 5)
 print(f"PASS ② 절단 보고: 상한 {cap} 초과분 37개를 정확히 보고 · 표시+생략==실제 · 최근 것 보존 · 필드 항상 존재")
 PY
 
-# ---------- 모바일이 그 보고를 실제로 띄우나 ----------
-PYTHONPATH="$SCR" python3 - <<'PY'
-from marina_mobile import render_mobile_html
-html = render_mobile_html()
-for needle in ('id="trimNotice"', "history.trimmedActivities", "표시 상한", ".trimNotice {"):
-    assert needle in html, needle
-print("PASS ③ 배선: 생략 안내가 대화 상단에 표시됨")
-PY
-
 echo "PASS test-activity-counts"

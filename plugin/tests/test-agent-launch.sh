@@ -68,13 +68,6 @@ assert len(spawned) == 3, spawned        # resume 두 번째는 새로 띄우지
 print("ok new-session launches never collapse into one PTY")
 PY
 
-# 배선 확인: 모바일 launch 엔드포인트와 웹 카드 버튼이 실제로 서빙되는지.
-html="$(PYTHONPATH="$SCR" python3 -c 'from marina_mobile import render_mobile_html; print(render_mobile_html())')"
-# 진입점이 헤더 버튼(data-launch)에서 워크트리 ⋯ 시트 항목으로 옮겼다. 속성은 템플릿으로 만들어지므로
-# 리터럴이 아니라 **생성 지점**과 **두 출처가 모두 목록에 있는지**를 본다.
-for needle in '/mobile/api/launch' 'data-wt-act="launch:${item.id}"' '{id: "claude", label: "Claude 대화 추가"}' '{id: "codex", label: "Codex 대화 추가"}' 'act.startsWith("launch:")' 'function launchAgent' 'wt-group-head'; do
-  grep -qF "$needle" <<<"$html" || { echo "FAIL: 모바일 launch 배선 누락 — $needle"; exit 1; }
-done
 grep -qF "openAgentTerminal(session.root, { source: agent.source })" "$SCR/marina-web/app-5b-actions.js" \
   || { echo "FAIL: 웹 카드 ＋CC/＋CX 배선 누락"; exit 1; }
 grep -qF '"/mobile/api/launch"' "$SCR/marina_handler.py" || { echo "FAIL: launch 라우트 없음"; exit 1; }
@@ -104,16 +97,6 @@ assert "term:t-plain" in keys, keys
 assert "term:t-known" not in keys, keys
 assert f"agent:claude:sid-known-0001:{root}" in keys, keys
 print("ok a freshly launched (sid-less) session stays visible in the list")
-PY
-
-PYTHONPATH="$SCR" python3 - <<'PY'
-# 입양으로 sid 가 붙으면 term 카드는 사라지고 agent 카드로 승격된다 —
-# 그 순간 열어둔 화면이 빈 세션이 되지 않게 선택을 옮겨줘야 한다.
-from marina_mobile import render_mobile_html
-html = render_mobile_html()
-for needle in ("function migrateSelectionOnPromotion", "migrateSelectionOnPromotion()", "ensureLiveTermSession(d.tid"):
-    assert needle in html, f"승격 인수인계 배선 누락 — {needle}"
-print("ok promotion hands the open screen over to the agent session")
 PY
 
 PYTHONPATH="$SCR" python3 - <<'PY'

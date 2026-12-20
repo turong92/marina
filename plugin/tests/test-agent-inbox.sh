@@ -256,7 +256,6 @@ PY
 INDEX="$SCR/marina-web/index.html"
 CORE="$SCR/marina-web/app-1-core.js"
 SESSIONS="$SCR/marina-web/app-5-sessions.js"
-MOBILE="$SCR/marina_mobile.py"
 
 grep -q 'id="agentInboxBtn"' "$INDEX" || { echo "FAIL desktop inbox button missing"; exit 1; }
 grep -q 'id="agentInboxPanel"' "$INDEX" || { echo "FAIL desktop inbox panel missing"; exit 1; }
@@ -268,10 +267,6 @@ grep -q 'openAgentChat' "$CORE" || { echo "FAIL desktop inbox does not open the 
 ! grep -q 'openAgentTerminal' "$CORE" || { echo "FAIL desktop inbox still routes to the terminal"; exit 1; }
 grep -q 'agent.status' "$SESSIONS" || { echo "FAIL agent rows do not use normalized status"; exit 1; }
 
-grep -q 'id="inboxMenuBtn"' "$MOBILE" || { echo "FAIL mobile inbox menu entry missing"; exit 1; }
-grep -q 'id="inboxSheet"' "$MOBILE" || { echo "FAIL mobile inbox sheet missing"; exit 1; }
-grep -q 'function openInbox' "$MOBILE" || { echo "FAIL mobile inbox open flow missing"; exit 1; }
-grep -q 'chooseSession' "$MOBILE" || { echo "FAIL mobile inbox does not reuse chat selection"; exit 1; }
 
 node - "$CORE" "$SESSIONS" <<'JS'
 const fs = require('fs');
@@ -310,176 +305,5 @@ const summary = context.agentsSummary(context.worktreeData[0].agents);
 if (!summary.includes('▤ 1')) throw new Error(`blocked attention count missing: ${summary}`);
 console.log('ok desktop blocked inbox membership and attention count');
 JS
-
-PYTHONPATH="$SCR" python3 - "$SCR" <<'PY' | node
-import json
-import sys
-from pathlib import Path
-
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-start = html.rfind("<script>")
-end = html.rfind("</script>")
-if start < 0 or end < 0 or end <= start:
-    raise SystemExit("mobile script boundaries missing")
-# 페이지는 /web/chat-render.js 를 먼저 로드한다(타임라인 렌더러, 웹과 공유). 브라우저와 같은
-# 순서로 같은 컨텍스트에 실어야 window.MarinaChat 구조분해가 산다.
-shared = (Path(sys.argv[1]) / "marina-web" / "chat-render.js").read_text(encoding="utf-8")
-print("const sharedSource = " + json.dumps(shared) + ";")
-print("const mobileSource = " + json.dumps(html[start + len("<script>"):end]) + ";")
-print(r'''
-const assert = require("node:assert/strict");
-const vm = require("node:vm");
-
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...values) { values.forEach(value => this.values.add(value)); }
-  remove(...values) { values.forEach(value => this.values.delete(value)); }
-  toggle(value, force) {
-    const next = force === undefined ? !this.values.has(value) : Boolean(force);
-    if (next) this.values.add(value); else this.values.delete(value);
-    return next;
-  }
-  contains(value) { return this.values.has(value); }
-}
-
-class FakeElement {
-  constructor() {
-    this.classList = new FakeClassList();
-    this.style = {setProperty(name, value) { this[name] = value; }};
-    this.attributes = {};
-    this.innerHTML = "";
-    this.textContent = "";
-    this.value = "";
-    this.scrollHeight = 0;
-    this.scrollTop = 0;
-  }
-  setAttribute(name, value) { this.attributes[name] = String(value); }
-  getAttribute(name) { return this.attributes[name] ?? null; }
-  querySelectorAll() { return []; }
-  querySelector() { return null; }
-  contains() { return true; }
-  addEventListener() {}
-  scrollTo() {}
-}
-
-const ids = [
-  "mobileLogin", "mobileApp", "loginStatus", "listView", "chatView", "chatComposer",
-  "backBtn", "menuBtn", "menuPanel", "chatTitle", "chatSubtitle", "rootSelect",
-  "targetSelect", "prompt", "sessionSearch", "sessionList", "projectTabs", "sourceTabs",
-  "turns", "olderMessagesBtn", "suggestions", "newMessagesBtn", "retryBtn", "sendBtn",
-  "subagentMenuBtn", "subagentCount", "subagentSheet", "subagentList", "inboxMenuBtn",
-  "inboxCount", "inboxSheet", "inboxList", "status", "loginForm", "tokenInput",
-  "refreshBtn", "logoutBtn", "notifyBtn", "inboxCloseBtn", "subagentCloseBtn",
-];
-const elements = Object.fromEntries(ids.map(id => [id, new FakeElement()]));
-const storage = new Map([
-  ["marinaAgentInboxRead", JSON.stringify(["claude:blocked:blocked:300"])],
-]);
-const location = {href: "https://mobile.example.test/mobile", pathname: "/mobile", replaceCalls: []};
-const document = {
-  cookie: "",
-  visibilityState: "visible",
-  activeElement: null,
-  documentElement: {scrollHeight: 0},
-  getElementById(id) { return elements[id] || (elements[id] = new FakeElement()); },
-  addEventListener() {},
-};
-const window = {
-  innerHeight: 800,
-  scrollY: 0,
-  addEventListener() {},
-  scrollTo() {},
-};
-location.replace = value => location.replaceCalls.push(value);
-const context = {
-  console,
-  document,
-  window,
-  location,
-  history: {state: null, replaceState(value) { this.state = value; }, pushState(value) { this.state = value; }, back() {}},
-  localStorage: {
-    getItem: key => storage.has(key) ? storage.get(key) : null,
-    setItem: (key, value) => storage.set(key, String(value)),
-    removeItem: key => storage.delete(key),
-    keys: () => [...storage.keys()],
-  },
-  navigator: {},
-  URL,
-  setInterval() {},
-  setTimeout,
-  clearTimeout,
-  requestAnimationFrame: callback => callback(),
-  fetch: async () => { throw new Error("unexpected fetch"); },
-};
-vm.createContext(context);
-// 공유 렌더러가 먼저 — 브라우저에서도 <script src> 가 인라인 스크립트보다 앞선다
-vm.runInContext(sharedSource, context, {filename: "marina-web/chat-render.js"});
-assert.ok(window.MarinaChat, "chat-render.js 가 window.MarinaChat 을 안 만들었다");
-vm.runInContext(`${mobileSource}
-let chooseSessionCalls = [];
-chooseSession = key => chooseSessionCalls.push(key);
-this.mobileTest = {
-  setState: value => { state = value; },
-  inboxSessions,
-  openInbox,
-  inboxList,
-  inboxCount,
-  inboxSheet,
-  chooseSessionCalls,
-};`, context, {filename: "marina_mobile.py::_MOBILE_HTML"});
-
-const root = "/tmp/marina-project";
-const blocked = {
-  key: `agent:claude:blocked:${root}`, kind: "agent", source: "claude", sid: "blocked",
-  status: "blocked", statusTs: 300, title: "Needs approval", preview: "Approve access", root,
-};
-const waiting = {
-  key: `agent:claude:waiting:${root}`, kind: "agent", source: "claude", sid: "waiting",
-  status: "waiting", statusTs: 250, title: "Waiting", preview: "Ready for input", root,
-};
-const completed = {
-  key: `agent:codex:completed:${root}`, kind: "agent", source: "codex", sid: "completed",
-  status: "completed", statusTs: 200, title: "Finished", preview: "Done", root,
-};
-const working = {
-  key: `agent:codex:working:${root}`, kind: "agent", source: "codex", sid: "working",
-  status: "working", statusTs: 400, title: "Still working", preview: "In progress", root,
-};
-context.mobileTest.setState({
-  worktrees: [{root, projectId: "project", projectLabel: "Project"}],
-  sessions: [working, completed, blocked, waiting],
-});
-
-const items = context.mobileTest.inboxSessions();
-assert.equal(JSON.stringify(items.map(item => item.status)), JSON.stringify(["blocked", "waiting", "completed"]));
-assert.equal(items.some(item => item.sid === "working"), false);
-assert.ok(items.some(item => item.sid === "blocked"));
-assert.ok(items.every((item, index) => index === 0 || item.statusTs <= items[index - 1].statusTs));
-
-context.mobileTest.openInbox();
-const blockedEventId = "claude:blocked:blocked:300";
-const rendered = context.mobileTest.inboxList.innerHTML;
-const blockedMarkup = rendered.match(new RegExp(`class="inboxItem [^"]*"[^>]*data-inbox-id="${blockedEventId}"[\\s\\S]*?</button>`));
-assert.ok(blockedMarkup, `blocked Inbox item missing: ${rendered}`);
-assert.match(blockedMarkup[0], /class="inboxItem read"/);
-const label = blockedMarkup[0].match(/<span class="inboxState">([^<]+)<\/span>/);
-assert.ok(label, blockedMarkup[0]);
-// **방 목록과 같은 말**을 쓴다. 예전엔 여기만 "응답 필요" 라, 목록에서 "답을 기다려요" 로
-// 본 것이 받은 작업에선 다른 이름이 됐다 — 같은 것을 두 이름으로 부르는 화면이었다.
-assert.equal(label[1].split(" · ", 1)[0], "답을 기다려요");
-
-context.mobileTest.inboxList.onclick({
-  target: {closest: () => ({getAttribute: () => blockedEventId})},
-});
-assert.equal(JSON.stringify(context.mobileTest.chooseSessionCalls), JSON.stringify([blocked.key]));
-assert.equal(context.mobileTest.inboxSheet.classList.contains("open"), false);
-assert.deepEqual(JSON.parse(storage.get("marinaAgentInboxRead")), [blockedEventId]);
-assert.deepEqual(location.replaceCalls, []);
-assert.equal(location.href, "https://mobile.example.test/mobile");
-console.log("ok mobile blocked Inbox behavior");
-''')
-PY
 
 echo "PASS test-agent-inbox"

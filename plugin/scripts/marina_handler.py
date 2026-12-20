@@ -53,7 +53,7 @@ from marina_update import _serving_sha, update_claude, update_codex, update_stat
 from marina_compose_svc import compose_resolved_view, compose_validate, merge_xmarina_into_yaml, unified_compose_yaml, weave_map
 from marina_memory import memory_snapshot
 from marina_term_requests import claim as term_request_claim, peek as term_request_peek
-from marina_mobile import disable_mobile_token, ensure_mobile_token, mobile_access_status, mobile_answer, mobile_catalog, mobile_escape, mobile_harness, mobile_interrupt, mobile_launch, mobile_clear_uploads, mobile_close_chat, mobile_restart_chat, mobile_forget_chat, mobile_relogin, mobile_remove_room, mobile_rename_room, mobile_request_ok, mobile_set_archived, mobile_set_hidden, mobile_set_pin, mobile_send, mobile_state, mobile_update_session_settings, mobile_upload, mobile_upload_file, render_mobile_html, rotate_mobile_token
+from marina_mobile import disable_mobile_token, ensure_mobile_token, mobile_access_status, mobile_answer, mobile_catalog, mobile_escape, mobile_harness, mobile_interrupt, mobile_launch, mobile_clear_uploads, mobile_close_chat, mobile_restart_chat, mobile_forget_chat, mobile_relogin, mobile_remove_room, mobile_rename_room, mobile_request_ok, mobile_set_archived, mobile_set_hidden, mobile_set_pin, mobile_send, mobile_state, mobile_update_session_settings, mobile_upload, mobile_upload_file, rotate_mobile_token
 from marina_sessions import _live_agent_cwds, agent_activity, agent_belongs_to_root, agent_session_file_bytes, agent_session_files, agent_transcript, agent_transcript_image, agent_transcript_images, agent_usage, agents_payload, append_console_log, claude_session_titles, codex_session_titles, host_allowed, origin_allowed, provider_account_usage, safe_root, safe_service, session_payload, system_memory, worktree_info, worktree_status
 from marina_term import term_input, term_kill, term_list, term_open, term_resize, term_stream
 from marina_git import git_commit, git_commit_info, git_diff, git_fetch, git_graph, git_merge, git_pull, git_push, git_rebase, git_stash, git_wip_stat
@@ -859,16 +859,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "없거나 만료됐거나 이미 쓴 요청이야"}, 404)
                 return
             self.send_json({"root": req["root"], "command": req["command"], "why": req.get("why", "")})
-            return
-        if parsed.path == "/mobile":
-            data = render_mobile_html(auth_enabled=principal is not None).encode("utf-8")
-            self.send_response(200)
-            self.send_header("content-type", "text/html; charset=utf-8")
-            self.send_header("cache-control", "no-store, no-cache, must-revalidate")
-            self.send_header("content-length", str(len(data)))
-            controller.add_security_headers(self)
-            self.end_headers()
-            self.wfile.write(data)
             return
         # 서비스워커·매니페스트는 **정적 자산**이고 인증을 요구하면 안 된다. 서비스워커는 로그인
         # 쿠키 없이 등록되는 순간이 있고(설치 시점), 등록에 실패하면 푸시 알림 자체가 불가능해진다.

@@ -59,59 +59,6 @@ console.log("ok 답한 카드는 잠기고, 반영 실패면 다시 열린다");
 ''')
 PY
 
-# 모바일 쪽 배선: 전송 성공이 submitted 를 세우고, 새 질문(토큰 변경)이 그것을 푼다.
-python3 - "$SCR" <<'PY' | node
-import json
-import sys
-from pathlib import Path
-
-src = (Path(sys.argv[1]) / "marina_mobile.py").read_text(encoding="utf-8")
-start, end = src.find("// ANSWER_STATE_START"), src.find("// ANSWER_STATE_END")
-if start < 0 or end < 0:
-    raise SystemExit("ANSWER_STATE_START/END 경계가 없다")
-print("const src = " + json.dumps(src[start:end]) + ";")
-print(r'''
-const vm = require("node:vm");
-const assert = require("node:assert/strict");
-const context = {liveAnswer: {token: "", total: 0, choices: [], sending: false, failed: false,
-                              submitted: false, otherOpen: {}, otherText: {}}};
-vm.createContext(context);
-vm.runInContext(`${src}
-this.ensureAnswerState = ensureAnswerState;
-this.markAnswerSubmitted = markAnswerSubmitted;
-this.answerLockExpired = answerLockExpired;`, context, {filename: "marina_mobile::answer-state"});
-const {ensureAnswerState, markAnswerSubmitted, answerLockExpired} = context;
-
-const questions = [{question: "?", options: [{label: "a"}]}];
-ensureAnswerState(questions, "tok-1");
-assert.equal(context.liveAnswer.submitted, false);
-
-// 전송 성공 → 잠금.
-markAnswerSubmitted(true, 1000);
-assert.equal(context.liveAnswer.submitted, true, "성공했는데 안 잠겼다");
-assert.equal(context.liveAnswer.failed, false);
-
-// 같은 질문이 계속 보여도 잠금 유지(서버가 아직 안 내렸을 뿐).
-ensureAnswerState(questions, "tok-1");
-assert.equal(context.liveAnswer.submitted, true, "같은 질문인데 잠금이 풀렸다 — 두 번 답하게 된다");
-
-// 반영이 오래 안 되면 스스로 풀린다(응답이 삼켜졌을 수 있다 — 답할 길을 막지 않는다).
-assert.equal(answerLockExpired(context.liveAnswer, 1000 + 3000), false);
-assert.equal(answerLockExpired(context.liveAnswer, 1000 + 20000), true, "영원히 잠기면 답할 방법이 없다");
-
-// 새 질문이 오면 처음부터.
-ensureAnswerState(questions, "tok-2");
-assert.equal(context.liveAnswer.submitted, false, "새 질문인데 잠긴 채로 뜬다");
-
-// 전송 실패 → 잠그지 않고 실패 표시(다시 누를 수 있어야 한다).
-markAnswerSubmitted(false, 2000);
-assert.equal(context.liveAnswer.submitted, false);
-assert.equal(context.liveAnswer.failed, true);
-
-console.log("ok 잠금은 전송 성공에만 걸리고, 새 질문·오랜 미반영엔 풀린다");
-''')
-PY
-
 # 질문이 여러 개면 확인 상한도 길어져야 한다 — 셀렉터를 순서대로 확정하느라 그만큼 걸린다.
 # 실측(2026-08-17): 고정 3.5초라 3개짜리 폼이 첫 시도에 settled=False 로 떨어졌고, 같은 답으로
 # 두 번째에 성공했다. 실패가 아니라 **성급한 판정**이었다.
@@ -130,30 +77,6 @@ assert not hasattr(mm, "_ANSWER_NEXT_QUESTION_PAUSE_S"), \
     "질문 사이가 다시 고정 시간으로 돌아갔다 — 느린 화면에서 또 어긋난다"
 assert mm._ANSWER_REDRAW_TIMEOUT_S > 0, "다시 그리기를 기다리는 상한이 없다"
 print("ok 질문 수에 맞춰 기다린다")
-PY2
-
-# 답 카드가 가로로 넘치면 안 된다 — 형: "대답이 우측 화면 넘어간다". 말풍선과 같은 규칙을 쓴다.
-PYTHONPATH="$SCR" python3 - <<'PY2'
-import re
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-# 같은 선택자가 여러 규칙에 나온다(.conversationSequence, .activityGroup, .turn 처럼 묶인 것도
-# 있다). 하나만 집으면 엉뚱한 걸 본다 — **전부 모아** 검사한다.
-def rules_for(selector):
-    return [m.group(1) for m in re.finditer(re.escape(selector) + r"\s*\{([^}]*)\}", html)]
-
-assert any("overflow-wrap" in body for body in rules_for(".turn")), \
-    "기준으로 삼을 말풍선 줄바꿈 규칙이 없다"
-for selector in (".questionCard", ".questionOpt", ".questionOptLabel"):
-    bodies = rules_for(selector)
-    assert bodies, f"{selector} 규칙이 없다"
-    assert any("overflow-wrap" in body for body in bodies), \
-        f"{selector} 에 줄바꿈 규칙이 없다 — 긴 글이 화면 밖으로 나간다"
-opt = rules_for(".questionOpt")
-assert any("max-width" in body and "box-sizing" in body for body in opt), \
-    "선택지 버튼이 카드를 밀어낸다(max-width·box-sizing 없음)"
-print("ok 답 카드가 화면을 넘지 않는다")
 PY2
 
 echo "PASS test-question-submit-lock"

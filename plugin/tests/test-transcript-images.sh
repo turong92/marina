@@ -118,40 +118,4 @@ assert ms.agent_transcript_images(Path("/tmp"), "codex", "sess-1234")["images"] 
 print("PASS part A (transcript images): 타임라인 ref-only + 원본 왕복 + 잘못된 ref 거부 + 모아보기 최신순")
 PY
 
-# ---------- Part B: 모바일 렌더가 ref 를 썸네일로 그린다 ----------
-PYTHONPATH="$SCR" python3 - "$SCR" <<'PY'
-import sys
-from pathlib import Path
-
-from marina_mobile import render_mobile_html
-
-# 썸네일 렌더는 공유 렌더러(chat-render.js)에, 시트/뷰어/URL 빌더는 모바일에 있다.
-# 둘 다 서빙되니 합쳐서 본다 — 어느 파일인지가 아니라 배선이 살아 있는지가 계약이다.
-html = render_mobile_html() + "\n" + (
-    Path(sys.argv[1]) / "marina-web" / "chat-render.js").read_text(encoding="utf-8")
-required = [
-    'id="galleryBtn"',            # 대화 헤더의 모아보기 버튼
-    'id="gallerySheet"',          # 모아보기 시트
-    'id="imageViewer"',           # 전체보기
-    "transcriptImageUrl",         # ref → /mobile/api/transcript-image
-    "renderTimelineImages",       # 말풍선/활동 카드 썸네일
-    "data-image-ref",             # 탭 → 전체보기 위임 훅
-    "/mobile/api/images",         # 모아보기 목록
-]
-for needle in required:
-    assert needle in html, needle
-# 썸네일은 말풍선과 활동 카드 **둘 다**에 붙어야 한다(스크린샷 결과는 활동 카드 안에 있다).
-assert html.count("renderTimelineImages(") >= 3, html.count("renderTimelineImages(")
-# 파일/디프 활동은 대상 경로를 **명시 필드**로 실어야 한다 — 채팅에서 그 파일을 바로 열려면
-# UI 가 경로를 알아야 하고, label 은 표시용(잘림·변경)이라 계약으로 못 쓴다.
-import marina_sessions as _ms
-_item = _ms._activity_item if hasattr(_ms, "_activity_item") else None
-assert hasattr(_ms, "_activity_file_path"), "경로 추출이 공용 헬퍼로 안 모여 있다"
-assert _ms._activity_file_path({"file_path": "/w/a.py"}, "") == "/w/a.py"
-assert _ms._activity_file_path({}, "*** Update File: /w/b.ts") == "/w/b.ts"
-assert _ms._activity_file_path({}, "") == ""
-
-print("PASS part B (mobile render): 썸네일 + 모아보기 + 전체보기 배선")
-PY
-
 echo "PASS test-transcript-images"

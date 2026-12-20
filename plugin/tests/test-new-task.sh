@@ -53,29 +53,6 @@ assert "etc/passwd" not in 험한것 and ";" not in 험한것 and "`" not in 험
 print("ok 이름 짓기: 서버 규칙 통과·한글 보존·중복 회피·위험 글자 제거")
 PY
 
-# ⑦ 화면: 프로젝트만 고르면 되고, 브랜치명을 묻지 않는다.
-PYTHONPATH="$SCR" python3 - <<'PY2'
-from marina_mobile import render_mobile_html
-
-html = render_mobile_html()
-블록 = html[html.find("// NEW_TASK_START"):html.find("// NEW_TASK_END")]
-assert 블록, "NEW_TASK 블록이 없다"
-# 주석에서 브랜치를 설명하는 건 괜찮다 — **형에게 묻는 말**에 나오면 안 된다.
-묻는말 = [줄 for 줄 in 블록.splitlines() if "prompt(" in 줄]
-assert 묻는말, 블록[:300]
-assert not any("브랜치" in 줄 for 줄 in 묻는말), f"비개발자에게 브랜치를 묻는다: {묻는말}"
-# 첫 메시지를 받아 그걸로 이름을 짓고, 만든 뒤 바로 대화를 시작한다.
-assert "무슨 일" in 블록, 블록[:300]
-# 브랜치는 ASCII 로 짓되, **형이 쓴 말은 방 이름(별칭)으로 남긴다** — 안 그러면 목록에
-# work-4f2a1 같은 게 뜬다.
-assert "/mobile/api/rename" in 블록, f"형이 쓴 말이 방 이름으로 안 남는다: {블록[:400]}"
-assert "/mobile/api/worktree-create" in 블록 and "/mobile/api/launch" in 블록, 블록[:400]
-# **중간 실패를 삼키면 안 된다.** fetch 는 4xx 에 reject 하지 않으므로 .catch 만으로는
-# 403/400 이 조용히 지나가고, 반쪽 상태(폴더는 있고 이름·대화는 없음)가 "성공"으로 보고된다.
-assert "실패" in 블록, 블록[:500]
-print("ok 새 일감: 프로젝트만 고르고 첫 메시지로 시작한다")
-PY2
-
 # 8) 서버가 task 를 받아 이름을 짓는다 — 모바일은 브랜치명을 안 보낸다.
 PYTHONPATH="$SCR" python3 - "$SCR" <<'PY3'
 import sys
