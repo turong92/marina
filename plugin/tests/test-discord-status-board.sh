@@ -135,17 +135,20 @@ bj = {"sessions": [
     {"ref": "p/team", "channelId": "13", "alive": True, "busy": False, "bg": True, "asking": False, "permission": False,
      "tasks": [{"kind": "agent", "id": "a1", "desc": "조사", "role": "researcher", "state": "work"},
                {"kind": "shell", "id": "s1", "desc": "빌드"}]},
+    {"ref": "p/idle", "channelId": "15", "alive": True, "busy": False, "bg": False, "asking": False, "permission": False,
+     "tasks": [{"kind": "agent", "id": "i1", "desc": "쉬는 에이전트", "state": "rest"}]},
     srow("p/sleep", "14")]}
 marina_board.write_board(bj)
 bf = json.loads((ms.marina_home() / "board.json").read_text())
 by = {s["id"]: s for s in bf["sessions"]}
-check(bf["staleMinutes"] == 2 and set(by) == {"room:p/work", "room:p/ask", "room:p/team", "room:p/team/agent:a1"},
+check(bf["staleMinutes"] == 2 and set(by) == {"room:p/work", "room:p/ask", "room:p/team", "room:p/team/agent:a1", "room:p/idle", "room:p/idle/agent:i1"},
       f"board.json 줄(잠든 방·셸은 줄이 아니다): {sorted(by)}")
 check(by["room:p/work"]["state"] == "working" and by["room:p/work"]["title"] == "작업 지시"
       and by["room:p/work"]["progress"] == "🔧 테스트 중" and by["room:p/work"]["assignee"] == "p/work", f"일하는 방: {by.get('room:p/work')}")
 check(by["room:p/ask"]["state"] == "needs_input" and by["room:p/team"]["state"] == "waiting", "질문 대기=needs_input · 하위 에이전트=waiting")
 check(by["room:p/team/agent:a1"]["parent"] == "room:p/team" and by["room:p/team/agent:a1"]["assignee"] == "researcher"
       and by["room:p/team/agent:a1"]["state"] == "working", f"하위 에이전트 줄: {by.get('room:p/team/agent:a1')}")
+check(by["room:p/idle"]["state"] == "done", f"쉬는 하위 에이전트만 있는 방은 done(#상태 그림과 같다): {by['room:p/idle']['state']}")
 check(not (ms.marina_home() / "board.json.tmp").exists(), "임시 파일은 rename 으로 사라진다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)

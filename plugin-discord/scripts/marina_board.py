@@ -352,7 +352,7 @@ def board_json(snap: dict[str, Any], guild: str = "", now: float | None = None) 
             state = "needs_input"
         elif r.get("busy"):
             state = "working"
-        elif r.get("bg") or tasks:
+        elif r.get("bg") or marina_board_agents._working(tasks):
             state = "waiting"
         else:
             state = "done"
