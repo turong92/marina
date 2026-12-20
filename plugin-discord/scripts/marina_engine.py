@@ -28,6 +28,11 @@ REQUIRED = ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install",
             "HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE", "MENTION_BOT_CHANNEL_GUARD", "HAS_OWN_HUB", "is_dev_room", "config_holder",
             "room_token_file", "tmux_account", "after_start", "adopt_live_session", "has_unanswered", "unanswered_on_resume", "promote_headless")
 
+# tmux 입력창에 글을 넣는 엔진(코덱스·제미나이)이 더 가져야 하는 입출력 — 흐름은 marina_discord_deliver 한 벌이고 엔진은 읽기·타자·판정만 낸다.
+# screen_of(tmux)=화면 글 · queued_count(화면)=대기 글 수 · type_text(tmux, 글) · rollout_of(rec)=기록 파일 · adopt_transcript(rec, 입력 시각)=첫 입력 직후 기록 찾기 ·
+# refresh_transcript(rec)=기다리는 동안 다시 찾기 · screen_accepted(화면, 표식, 넣기 전 대기 수, 기록 찾았나, 경과)=화면만으로 접수 판정 · confirm_timeout()=기다릴 초.
+TUI_REQUIRED = ("screen_of", "queued_count", "type_text", "rollout_of", "adopt_transcript", "refresh_transcript", "screen_accepted", "confirm_timeout")
+
 
 def engine_name(rec: Optional[dict[str, Any]]) -> str:
     """방 기록의 `engine`, 없거나 모르는 값이면 `kind`(codex·gemini), 그 밖은 "claude"."""

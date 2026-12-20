@@ -9,6 +9,7 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$MARINA_HOME" <<'PY'
 import json, os, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
+import marina_discord_deliver as dd
 import marina_gemini as mg
 import marina_session as ms
 
@@ -183,7 +184,7 @@ def run_tac(frames_, rec_, marker="M-1", timeout=1.6, type_hook=None):
     frames[:] = list(frames_)
     calls.clear()
     mg.type_text = type_hook or (lambda name, text: None)
-    return mg.type_and_confirm(rec_, "room", "텍스트 " + marker, marker, timeout=timeout)
+    return dd.type_and_confirm(mg, rec_, "room", "텍스트 " + marker, marker, timeout=timeout)
 
 SID2 = "99999999-2222-3333-4444-555555555555"
 tp2 = mg.brain_root() / SID2 / ".system_generated" / "logs" / "transcript_full.jsonl"

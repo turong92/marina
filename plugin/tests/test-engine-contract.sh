@@ -146,6 +146,12 @@ check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", 
                       "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target",
                       "HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE", "MENTION_BOT_CHANNEL_GUARD", "HAS_OWN_HUB", "is_dev_room", "config_holder",
                       "room_token_file", "tmux_account", "after_start", "adopt_live_session", "has_unanswered", "unanswered_on_resume", "promote_headless"), f"REQUIRED: {me.REQUIRED}")
+check(me.TUI_REQUIRED == ("screen_of", "queued_count", "type_text", "rollout_of", "adopt_transcript", "refresh_transcript", "screen_accepted", "confirm_timeout"), f"TUI_REQUIRED: {me.TUI_REQUIRED}")
+for modname in ("marina_codex", "marina_gemini"):
+    for req in me.TUI_REQUIRED:
+        check(callable(getattr(importlib.import_module(modname), req, None)), f"{modname}.{req} 없음(TUI_REQUIRED)")
+check(mc.screen_accepted("Messages to be submitted\n  \u21b3 hello", "hello", 0, True, 0.0) and not mc.screen_accepted("hello", "hello", 0, True, 0.0)
+      and mc.refresh_transcript(crec) is None and mg.adopt_transcript(grec, 0.0) is None, "코덱스 screen_accepted·refresh, 제미나이 adopt 는 없음")
 check(me.ENGINES == {"claude": "marina_engine_claude", "codex": "marina_codex", "gemini": "marina_gemini"}, f"ENGINES: {me.ENGINES}")
 for ename, modname in me.ENGINES.items():
     m = importlib.import_module(modname)

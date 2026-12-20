@@ -563,54 +563,32 @@ def queued_count(screen: str) -> int:
     return sum(1 for ln in screen.splitlines() if ln.lstrip().startswith("\u21b3"))
 
 
-def confirm(rollout: "Path | None", offset: int, marker: str, tmux: str = "", timeout: "float | None" = None,
-            queued_before: int = 0) -> bool:
-    """rollout 의 offset 뒤에 marker 가 나오면 True. 바쁠 때 넣은 글은 기록이 다음 도구 호출 뒤에야 생기므로(S3) 화면의
-    대기 목록 글 수가 넣기 전보다 늘고 입력창이 비었으면 접수된 것으로 본다(id 가 접혀 안 보여도). 입력창에 글이 남아 있으면 Enter 를 다시(최대 3번)."""
-    wait = float(os.environ.get("MARINA_CODEX_CONFIRM_TIMEOUT") or 8.0) if timeout is None else timeout
-    deadline, resent, last_enter = time.time() + wait, 0, time.time()
-    while True:
-        if rollout is not None:
-            try:
-                with rollout.open("rb") as fh:
-                    fh.seek(offset)
-                    if marker.encode() in fh.read():
-                        return True
-            except OSError:
-                pass
-        if tmux:
-            screen = screen_of(tmux)
-            if PANE_QUEUED in screen and (marker in screen or (queued_count(screen) > queued_before and not input_holds_text(screen))):
-                return True
-            if resent < 3 and time.time() - last_enter >= 1.5 and input_holds_text(screen):
-                ms._tmux("send-keys", "-t", tmux, "Enter")
-                resent, last_enter = resent + 1, time.time()
-        if time.time() >= deadline:
-            return False
-        time.sleep(0.2)
+# ── 접수 확인 입출력 — 흐름(marina_discord_deliver.type_and_confirm)은 공통, 여기는 코덱스 쪽 읽기·판정만 ──
+
+def confirm_timeout() -> float:
+    return float(os.environ.get("MARINA_CODEX_CONFIRM_TIMEOUT") or 8.0)
 
 
-def _taken_sids(rec: dict[str, Any]) -> "set[str]":
-    return {str(r.get("sessionId")) for r in ms.load_sessions() if r.get("sessionId") and r.get("stateDir") != rec.get("stateDir")}
+def adopt_transcript(rec: dict[str, Any], t0: float) -> "Path | None":
+    """첫 입력 전엔 rollout 을 모른다 — 새로 생긴 것 하나를 찾아 방 기록에 적고 돌려준다(8초)."""
+    deadline, ro = t0 + 8.0, None
+    while ro is None and time.time() < deadline:
+        sid = discover_sid(rec.get("root") or "", t0 - 60, dd.taken_sids(rec))
+        ro = find_rollout(sid) if sid else None
+        if ro is None:
+            time.sleep(0.3)
+    if ro is not None:
+        ms._record_session_id(rec, sid)
+    return ro
 
 
-def type_and_confirm(rec: dict[str, Any], name: str, text: str, marker: str) -> bool:
-    """입력창에 text 를 넣고 marker 가 rollout(또는 바쁠 때 화면 대기 목록)에 나타나는지 본다. 호출자가 방 잠금을 쥐고 있어야 한다."""
-    ro = rollout_of(rec)
-    offset = ro.stat().st_size if ro else 0
-    t0 = time.time()
-    queued_before = queued_count(screen_of(name))
-    type_text(name, text)
-    if ro is None:                        # 첫 입력 전엔 rollout 을 모른다 — 새로 생긴 것 하나를 찾아 방 기록에 적는다
-        deadline = t0 + 8.0
-        while ro is None and time.time() < deadline:
-            sid = discover_sid(rec.get("root") or "", t0 - 60, _taken_sids(rec))
-            ro = find_rollout(sid) if sid else None
-            if ro is None:
-                time.sleep(0.3)
-        if ro is not None:
-            ms._record_session_id(rec, sid)
-    return confirm(ro, offset, marker, tmux=name, queued_before=queued_before)
+def refresh_transcript(rec: dict[str, Any]) -> "Path | None":
+    return None          # 코덱스는 입력 직후 adopt_transcript 에서 한 번 찾는다
+
+
+def screen_accepted(screen: str, marker: str, queued_before: int, known: bool, elapsed: float) -> bool:
+    """화면만으로 접수로 볼 때 — 대기 목록에 글이 보이거나(id 가 접혀 안 보여도) 글 수가 넣기 전보다 늘고 입력창이 비었다."""
+    return PANE_QUEUED in screen and (marker in screen or (queued_count(screen) > queued_before and not input_holds_text(screen)))
 
 
 # ── 상태 판정(Task 6) — 화면(S2)과 rollout 을 함께 본다 ──
@@ -670,7 +648,7 @@ def adopt_loop(state_dir: str, started: float) -> None:
         rec = next((r for r in ms.load_sessions() if r.get("stateDir") == state_dir), None)
         if rec is None or rec.get("sessionId"):
             return
-        sid = discover_sid(rec.get("root") or "", started, _taken_sids(rec))
+        sid = discover_sid(rec.get("root") or "", started, dd.taken_sids(rec))
         if sid:
             ms._record_session_id(rec, sid)
             return

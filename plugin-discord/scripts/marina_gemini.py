@@ -432,52 +432,32 @@ def queued_count(screen: str) -> int:
     return sum(1 for ln in screen.splitlines() if ln.lstrip().startswith("\u25b8"))
 
 
-def _taken_sids(rec: "dict[str, Any]") -> "set[str]":
-    return {str(r.get("sessionId")) for r in ms.load_sessions() if r.get("sessionId") and r.get("stateDir") != rec.get("stateDir")}
+# ── 접수 확인 입출력 — 흐름(marina_discord_deliver.type_and_confirm)은 공통, 여기는 제미나이 쪽 읽기·판정만 ──
+
+def confirm_timeout() -> float:
+    return float(os.environ.get("MARINA_GEMINI_CONFIRM_TIMEOUT") or 8.0)
 
 
-def _fresh_rec(rec: "dict[str, Any]") -> "dict[str, Any]":
-    """방 기록을 다시 읽는다 — 새 방의 sessionId 는 SessionStart 훅이 나중에 적는다."""
+def adopt_transcript(rec: "dict[str, Any]", t0: float) -> "Optional[Path]":
+    return None          # 제미나이는 대화 기록을 SessionStart 훅이 나중에 적는다 — 입력 직후 찾지 않고 refresh_transcript 로 다시 읽는다
+
+
+def refresh_transcript(rec: "dict[str, Any]") -> "Optional[Path]":
+    """방 기록을 다시 읽어 기록 파일을 찾는다 — 새 방의 sessionId 는 SessionStart 훅이 나중에 적는다."""
+    fresh = rec
     for r in ms.load_sessions():
         if r.get("stateDir") and r.get("stateDir") == rec.get("stateDir"):
-            return r
-    return rec
+            fresh = r
+            break
+    return _transcript_raw(fresh)
 
 
-def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, timeout: "Optional[float]" = None) -> bool:
-    """입력창에 text 를 넣고 접수를 확인한다: transcript 에 marker 가 나오거나, 화면 대기열의 글 수가 넣기 전보다 늘고 입력창이 비면 True
-    (바쁠 때는 transcript 가 늦다). 입력창이 비었다는 것만으로는 접수로 보지 않는다 — 붙여넣기가 씹혀도 비어 있다. 다만 transcript 를
-    아직 못 찾는 방(첫 글 전)은 다른 확인 수단이 없어 1초 뒤 입력창이 비면 접수로 본다. 입력창에 글이 남아 있으면 Enter 를 다시(최대 3번).
-    호출자가 방 잠금을 쥐고 있어야 한다."""
-    tr = _transcript_raw(rec)
-    offset = tr.stat().st_size if tr else 0
-    queued_before = queued_count(screen_of(name))
-    type_text(name, text)
-    wait = float(os.environ.get("MARINA_GEMINI_CONFIRM_TIMEOUT") or 8.0) if timeout is None else timeout
-    deadline, resent, last_enter, t0 = time.time() + wait, 0, time.time(), time.time()
-    while True:
-        if tr is None:
-            tr = _transcript_raw(_fresh_rec(rec))
-        if tr is not None:
-            try:
-                with tr.open("rb") as fh:
-                    fh.seek(offset)
-                    if marker.encode() in fh.read():
-                        return True
-            except OSError:
-                pass
-        screen = screen_of(name)
-        holds = input_holds_text(screen)
-        if not holds and queued_count(screen) > queued_before:
-            return True
-        if tr is None and not holds and (screen_idle(screen) or screen_busy(screen)) and time.time() - t0 >= 1.0:
-            return True
-        if holds and resent < 3 and time.time() - last_enter >= 1.5:
-            ms._tmux("send-keys", "-t", name, "Enter")
-            resent, last_enter = resent + 1, time.time()
-        if time.time() >= deadline:
-            return False
-        time.sleep(0.2)
+def screen_accepted(screen: str, marker: str, queued_before: int, known: bool, elapsed: float) -> bool:
+    """화면만으로 접수로 볼 때 — 대기열 글 수가 넣기 전보다 늘고 입력창이 비었다. 입력창이 비었다는 것만으로는 접수로 보지 않는다(붙여넣기가 씹혀도 비어 있다).
+    다만 기록을 아직 못 찾는 방(첫 글 전)은 다른 확인 수단이 없어 1초 뒤 입력창이 비면 접수로 본다."""
+    if input_holds_text(screen):
+        return False
+    return queued_count(screen) > queued_before or (not known and (screen_idle(screen) or screen_busy(screen)) and elapsed >= 1.0)
 
 
 def unanswered_mid(rec: "dict[str, Any]", transcript: Path) -> str:

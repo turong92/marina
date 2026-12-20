@@ -13,6 +13,48 @@ import marina_session as ms
 DELIVERED_KEEP = 200
 
 
+def taken_sids(rec: dict[str, Any]) -> "set[str]":
+    """다른 방이 이미 쓰는 sid — 새 기록(rollout 등)을 찾을 때 제외한다."""
+    return {str(r.get("sessionId")) for r in ms.load_sessions() if r.get("sessionId") and r.get("stateDir") != rec.get("stateDir")}
+
+
+def type_and_confirm(mod: Any, rec: dict[str, Any], name: str, text: str, marker: str, timeout: "float | None" = None) -> bool:
+    """입력창에 text 를 넣고 접수를 확인한다 — marker 가 기록에 나오거나, 화면 대기열 글이 넣기 전보다 늘고 입력창이 비면 True(바쁠 때는 기록이 늦다).
+    입력창에 글이 남아 있으면 Enter 를 다시(최대 3번). 호출자가 방 잠금을 쥐고 있어야 한다. 흐름은 한 벌이고 엔진은 입출력만 낸다 —
+    mod 의 rollout_of·screen_of·queued_count·type_text·input_holds_text(읽기·타자), adopt_transcript(첫 입력 전 기록 찾기)·refresh_transcript(그 뒤 다시 찾기)·
+    screen_accepted(화면만으로 접수로 볼 때)·confirm_timeout(기다릴 초)."""
+    tr = mod.rollout_of(rec)
+    offset = tr.stat().st_size if tr else 0
+    t0 = time.time()
+    queued_before = mod.queued_count(mod.screen_of(name))
+    mod.type_text(name, text)
+    if tr is None:
+        tr = mod.adopt_transcript(rec, t0)
+    wait = mod.confirm_timeout() if timeout is None else timeout
+    start = time.time()
+    deadline, resent, last_enter = start + wait, 0, start
+    while True:
+        if tr is None:
+            tr = mod.refresh_transcript(rec)
+        if tr is not None:
+            try:
+                with tr.open("rb") as fh:
+                    fh.seek(offset)
+                    if marker.encode() in fh.read():
+                        return True
+            except OSError:
+                pass
+        screen = mod.screen_of(name)
+        if mod.screen_accepted(screen, marker, queued_before, tr is not None, time.time() - start):
+            return True
+        if resent < 3 and time.time() - last_enter >= 1.5 and mod.input_holds_text(screen):
+            ms._tmux("send-keys", "-t", name, "Enter")
+            resent, last_enter = resent + 1, time.time()
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
 def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", thread: str = "") -> str:
     """살아 있는 코덱스 방에 아직 안 넣은 글을 넣는다. nothing | delivered | failed:* | busy.
     같은 글 두 번 넣기 금지 = 방 잠금 + woke.json.delivered + rollout 의 seen_ids."""
@@ -40,8 +82,7 @@ def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", 
         lch, lid = str(last.get("channel_id") or rec["channelId"]), str(last["id"])
         text = "\n".join(mw._tag(m, str(rec["channelId"])) for m in msgs)
         import marina_engine
-        tc = marina_engine.engine_of(rec).type_and_confirm      # 코덱스는 이 모듈 것, 제미나이는 자기 것
-        if not tc(rec, name, text, lid):
+        if not type_and_confirm(marina_engine.engine_of(rec), rec, name, text, lid):
             mb._log(f"codex deliver {rec.get('task')}: 전달 확인 실패 {lid}")
             try:
                 dc.add_reaction(lch, lid, "\u26a0\ufe0f")
@@ -90,7 +131,7 @@ def tui_busy(mod: Any, rec: dict[str, Any]) -> "tuple[bool, bool]":
 
 def tui_put_text(mod: Any, rec: dict[str, Any], name: str, text: str) -> str:
     """코덱스·제미나이처럼 tmux 안 TUI 방에 글 한 줄을 입력창으로 넣는다 — 채널 플러그인이 없어서다. 바빠도 넣는다(steer).
-    방 잠금 안에서 불린다. mod 는 그 엔진 모듈(selecting·input_empty·type_and_confirm·queued_count·screen_of 을 같은 이름으로 둔다)."""
+    방 잠금 안에서 불린다. mod 는 그 엔진 모듈(selecting·input_empty·type_and_confirm 이 부르는 이름들·queued_count·screen_of 을 같은 이름으로 둔다)."""
     import re
     import marina_discord_bot as mb
     import marina_session as ms
@@ -101,6 +142,6 @@ def tui_put_text(mod: Any, rec: dict[str, Any], name: str, text: str) -> str:
         raise ms.SessionError(f"{name}: 입력창에 쓰던 글이 있어 덮어쓰지 않았어")
     busy = mb._room_busy(rec)[1]
     mark = re.split(r'["\\]', text, 1)[0][:90]      # 확인 표식 = 머리말+글 앞부분(따옴표·역슬래시 앞까지 — rollout JSON 에선 이스케이프된다). 보낸 방만으론 이전 대기 글과 구분이 안 된다
-    if not mod.type_and_confirm(rec, tmux, text, mark):
+    if not type_and_confirm(mod, rec, tmux, text, mark):
         raise ms.SessionError(f"{name}: 입력창에 넣었지만 전달을 확인하지 못했어 — 방 화면을 직접 확인해")
     return "queued" if busy or mod.queued_count(mod.screen_of(tmux)) else "delivered"     # 넣기 전엔 한가해 보여도 화면 대기 목록에 있으면 대기열
