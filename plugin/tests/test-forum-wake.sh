@@ -18,6 +18,7 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_wake as mw
 import marina_discord_bot as mb
+import marina_discord_slash
 fd = Path(sys.argv[1])
 fails = []
 def check(cond, msg):
@@ -76,7 +77,7 @@ ms._progress(a, {"message_id": "9001", "text": "원래 지시"})
 post = json.loads((Path(a["stateDir"]) / "threads.json").read_text())["9001"]
 (fd / "messages.json").write_text(json.dumps({post: [{"id": "5001", "content": "이것도 같이\n봐 줘", "author": {"id": "U1"}}]}))
 typed, started = [], []
-mb.run_slash = lambda tmux, text, ch, extra, **k: (typed.append((tmux, text)), True)[1]
+marina_discord_slash.run_slash = lambda tmux, text, ch, extra, **k: (typed.append((tmux, text)), True)[1]
 mw._left_in_input = lambda tmux, text: False
 mw._start_with_launch_env = lambda ref, sd, first: (started.append((ref, first)), ([ref], []))[1]
 mw._spawn_settle = lambda *x: None

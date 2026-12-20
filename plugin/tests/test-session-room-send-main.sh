@@ -17,6 +17,8 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_wake as mw
 import marina_discord_bot as mb
+import marina_discord_slash
+import marina_discord_input
 import marina_discord_panes
 import marina_codex as mc
 fails = []
@@ -24,7 +26,7 @@ def check(c, m):
     if not c: fails.append(m)
 ms.tmux_alive = lambda t: True
 typed = []
-mb.run_slash = lambda tmux, cmd, ch, mid, **kw: (typed.append(cmd), True)[1]
+marina_discord_slash.run_slash = lambda tmux, cmd, ch, mid, **kw: (typed.append(cmd), True)[1]
 mw._left_in_input = lambda tmux, text: False
 mw.SAY_CHECK_GAP = 0
 
@@ -36,7 +38,7 @@ mw.room_send("proj/feat/a", "좋아 그대로 진행해", sender_ref="proj/feat/
 t = typed[-1]
 check(t.startswith("[마리나 · 메인 proj/feat/b 방의 지시] 좋아 그대로 진행해"), f"메인 지시 머리말: {t!r}")
 check("짧아도" in t and 'marina session room-send proj/feat/b "…"' in t, f"일 지시라는 안내·보고 길: {t!r}")
-check(mb.typeable(t, ms.find_session("proj/feat/a")["channelId"]), "메인 지시도 대기열 글로 칠 수 있어야")
+check(marina_discord_input.typeable(t, ms.find_session("proj/feat/a")["channelId"]), "메인 지시도 대기열 글로 칠 수 있어야")
 mw.room_send("proj/feat/b", "끝났어", sender_ref="proj/feat/a")
 check(typed[-1].startswith("[마리나 · proj/feat/a 방에서] 끝났어"), f"메인이 아닌 방은 그대로: {typed[-1]!r}")
 check(ms.main_room("other") is None, "메인은 프로젝트마다")
@@ -81,10 +83,10 @@ check(m and m["proj/feat/b"][1] == "마리나" and m["proj/feat/b"][2] is True, 
 
 # 클로드 방에 끝내 못 친 글 — 대상 채널 한 줄에 더해 보낸 방에도
 sent.clear()
-mb._room_send_lost(ms.find_session("proj/feat/a")["channelId"], "[마리나 · 메인 proj/feat/b 방의 지시] 이거 해 (끝나면 보고: …)")
+marina_discord_input._room_send_lost(ms.find_session("proj/feat/a")["channelId"], "[마리나 · 메인 proj/feat/b 방의 지시] 이거 해 (끝나면 보고: …)")
 check([r for r, *_ in sent] == ["proj/feat/b"] and "proj/feat/a" in sent[0][1], f"못 친 글도 보낸 방에: {sent}")
 sent.clear()
-mb._room_send_lost(ms.find_session("proj/feat/a")["channelId"], "[마리나 · 마리나 방에서] ⚠️ 알림")
+marina_discord_input._room_send_lost(ms.find_session("proj/feat/a")["channelId"], "[마리나 · 마리나 방에서] ⚠️ 알림")
 check(not sent, "마리나 알림이 튕긴 건 되돌려 보내지 않는다(되돌이 방지)")
 check([r for r, *_ in sent] == ["proj/feat/b"] or True, "")
 

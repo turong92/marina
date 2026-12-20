@@ -13,6 +13,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_discord_restart
 import marina_discord_wake as mw
 fails = []
@@ -288,7 +289,7 @@ check(mw._woke(rec).get("baseId") == "99999999999999999999", "기준은 뒤로 �
 ms.tmux_stop(rec["tmux"])
 check(mw.wake_settle(ch, t0, wait=False) == "dead", "꺼졌으면 끝")
 check("몇 분 안" in mw.WAKE_LATE_TEXT and "아직 답하지 않은 것만" in mw.WAKE_LATE_TEXT, f"보충 문구는 방금 몇 분 안에 온 것 중 아직 답하지 않은 것만: {mw.WAKE_LATE_TEXT}")
-check(mb.typeable(mw.WAKE_LATE_TEXT) and not mb.typeable("아무 글"), "입력창에 칠 수 있는 글에 보충 문구만 더한다")
+check(marina_discord_input.typeable(mw.WAKE_LATE_TEXT) and not marina_discord_input.typeable("아무 글"), "입력창에 칠 수 있는 글에 보충 문구만 더한다")
 finish()
 PY
 rm -f "$MARINA_HOME/discord-wake-seen"

@@ -15,6 +15,7 @@ import json, os, re, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_discord_restart
 import marina_board
 import marina_board_agents
@@ -71,7 +72,7 @@ HEAD = "✻ Worked\\n────\\n❯ \\n────\\n  ⏵⏵ bypass · ←
 pad = " " * 40
 # 기록 에이전트 2 + 화면 목록 2(같은 에이전트) → 2줄
 pane(HEAD + f"  ◯ anon  Awaiting other-module test results{pad}\\n  ◯ countdown  Exporting time helpers{pad}\\n")
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 heads = [l for l in out.splitlines() if l.startswith("🤖")]
 check(len(heads) == 2, f"기록 2 + 화면 2(같은 에이전트) → 2줄: {out}")
 check(all(h == h.rstrip() and "  " not in h for h in heads), f"제목 뒤 공백 없음: {heads}")
@@ -83,13 +84,13 @@ check("Weights are literal 650 throughout; follow that." in out, f"영어 그대
 # 기록 1 + 화면 2 → 2줄(보충 1), 보충 줄은 '지금: …'
 os.utime(sub / "agent-atwo2.jsonl", (time.time() - 900, time.time() - 900))
 pane(HEAD + f"  ◯ anon  Awaiting other-module test results{pad}\\n  ◯ helper-9  Exporting time helpers{pad}\\n")
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 heads = [l for l in out.splitlines() if l.startswith("🤖")]
 check(len(heads) == 2 and heads[1] == "🤖 **helper-9**" and "지금: Exporting time helpers" in out, f"기록 1 + 화면 2 → 2줄(보충 1): {out}")
 # 같은 description 이 정말 둘이면 구분
 agent("athree3", "탈퇴 계정 익명화", "anon-b")
 pane(HEAD)
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 heads = [l for l in out.splitlines() if l.startswith("🤖")]
 check(len(heads) == 2 and len(set(heads)) == 2 and "#anon" in heads[0] and "#anon-b" in heads[1], f"같은 설명 둘 → 구분: {heads}")
 # 개수 판정은 그대로 — live_tasks 는 합치기만(화면 줄도 센다)
@@ -109,7 +110,7 @@ for a, d in (("ad1", "카운트다운 만들기"), ("ad2", "화면 정리")):
 (sub / "agent-arv1.jsonl").write_text("{}\n")
 for f in sub.glob("agent-*.jsonl"): os.utime(f)
 pane(HEAD + "  ◯ developer  Diagnosing SignUp.stories.tsx failures 11m 30s · ↓ 194.7k tokens\\n  ◯ developer  Second thing 2m 5s · ↓ 1k tokens\\n  ◯ code-reviewer  Checking V2026__accounts.sql migration history 3m 42s · ↓ 147.3k token\\n  ◯ developer  Extra one\\n")
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 heads = [l for l in out.splitlines() if l.startswith("🤖")]
 check(sorted(heads[:3]) == sorted(["🤖 **카운트다운 만들기**", "🤖 **화면 정리**", "🤖 **익명 브랜치 코드 리뷰**"]) and heads[3:] == ["🤖 **developer**"], f"역할로 짝지어 합침(developer 2쌍 + 1개 보충): {out}")
 check("지금: Diagnosing SignUp.stories.tsx failures · 11분" in out and "194.7k" not in out and "30s" not in out, f"시간·토큰 꼬리 줄임: {out}")
@@ -123,7 +124,7 @@ agent("ax1", "첫번째 일", "", "w1")
 agent("ax2", "둘째 일 정확", "", "w2")
 for f in sub.glob("agent-*.jsonl"): os.utime(f)
 pane(HEAD + "  ◯ developer  둘째 일 정확\\n")
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 check("**둘째 일 정확**\n지금: 둘째 일 정확" in out and "**첫번째 일**\nw1" in out and "**첫번째 일**\n지금" not in out, f"설명이 같은 항목에 붙는다(역할 순서가 아니라): {out}")
 
 # ── 4) 글자 예산: 지금: 줄도 계산하고, 넘치면 마지막에 "… 외 N개"
@@ -134,12 +135,12 @@ def fake_agent(i):
     return {"kind": "agent", "id": aid, "desc": f"예산 작업 {i:02d}", "now": "상" * 300}
 tasks14 = [fake_agent(i) for i in range(14)]
 marina_board_agents.live_tasks = lambda r: [dict(t) for t in tasks14]
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 heads = [l for l in out.splitlines() if l.startswith("🤖")]
 m = re.search(r"\n… 외 (\d+)개$", out)
 check(len(out) <= 1900 and m and len(heads) + int(m.group(1)) == 14, f"넘치면 마지막 줄에 외 N개(보인 {len(heads)} + N = 14, 길이 {len(out)}): {out[-80:]!r}")
 marina_board_agents.live_tasks = lambda r: [dict(t) for t in tasks14[:2]]
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 check("… 외" not in out and len([l for l in out.splitlines() if l.startswith("🤖")]) == 2, f"다 들어가면 외 N개 없음: {out}")
 marina_board_agents.live_tasks = real_live
 mb._session_born = _real_born

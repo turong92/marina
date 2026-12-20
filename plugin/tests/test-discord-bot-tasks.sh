@@ -16,6 +16,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_board
 import marina_board_agents
 fd = Path(sys.argv[1])
@@ -90,12 +91,12 @@ bc = mb.render(busy_snap)
 check(any(c.get("type") == 9 and c["accessory"]["custom_id"].startswith("marina-stop:") for c in bc)
       and any(c.get("type") == 1 and c["components"][0]["custom_id"] == f"marina-view:{ch}" for c in bc), f"정지+보기: {bc}")
 
-out = mb.view(ch, "U1")
+out = marina_discord_input.view(ch, "U1")
 check("prod 정리" in out and "Cloud SQL 삭제 대기" in out and "\x1b" not in out and "line 0\n" not in out, f"셸: 설명 + 출력 끝(색 코드 제거): {out}")
 check("코드 리뷰" in out and "diff 3개 파일 읽는 중" in out, f"에이전트: 설명 + 마지막 말: {out}")
 check(len(out) <= 1900 and out.count("```") % 2 == 0, "Discord 한도 + 코드 펜스 짝")
 (tdir / "bshell1.output").write_text("export TOKEN=abcd1234secret\nAuthorization: Bearer xyz.secret\n\x1b]8;;http://x\x1b\\link\x1b[2Kdone\n")
-o2 = mb.view(ch, "U1")
+o2 = marina_discord_input.view(ch, "U1")
 check("abcd1234secret" not in o2 and "xyz.secret" not in o2 and "\x1b" not in o2, f"(리뷰 I7) 흔한 비밀 가리기 + 제어문자 제거: {o2}")
 # (리뷰 I2) 메시지당 구성요소 40개 한도 — 많아도 넘지 않는다
 many = [{"ref": f"p/s{i}", "channelId": str(100 + i), "alive": True, "busy": i % 2 == 0, "emoji": "🔧", "ctx": 10.0,
@@ -104,7 +105,7 @@ def count(cs): return sum(1 + count(c.get("components") or []) + (1 if c.get("ac
 rc = mb.render({"usage": [], "sessions": many})
 check(count(rc) + 1 <= 40, f"40개 이하(꼬리말 포함): {count(rc) + 1}")
 check("외" in txt(rc), "잘린 건 '외 N개'로 알린다")
-check("권한" in mb.view(ch, "U2"), "허용 목록 밖은 못 본다")
+check("권한" in marina_discord_input.view(ch, "U2"), "허용 목록 밖은 못 본다")
 # 기록만 믿으면 틀린다(실측): 세션 재시작으로 죽은 셸은 알림이 안 와 있고, TaskStop 으로 끈 것도 알림이 없다
 #  → 셸은 화면 하단의 'N shell' 수만큼만, 에이전트는 기록이 5분 안에 움직였을 때만
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
@@ -116,7 +117,7 @@ w(use("t9", "TaskStop", {"task_id": "bshell1"}))
 check(all(t["id"] != "bshell1" for t in marina_board_agents.background_tasks(tr)), "TaskStop 으로 끈 셸은 끝난 것")
 w(note("bshell1", "completed"), note("aagent1", "completed"))
 check(marina_board_agents.background_tasks(tr) == [], "끝나면 사라진다")
-check("없어" in mb.view(ch, "U1"), "도는 일이 없으면 그렇게 말한다")
+check("없어" in marina_discord_input.view(ch, "U1"), "도는 일이 없으면 그렇게 말한다")
 # (실사용) SendMessage 로 맡긴 팀 에이전트 — 화면 아래 에이전트 목록에만 보인다 → 🤖 로, 그리고 바쁜 걸로 쳐서 #상태를 30초마다
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",

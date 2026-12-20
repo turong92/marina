@@ -39,6 +39,8 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
 import sys
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_slash
+import marina_discord_input
 import marina_engine_claude
 import marina_discord_wake as mw
 mw.SAY_CHECK_GAP = 0      # 확인 재시도 사이 대기 없이
@@ -49,7 +51,7 @@ check(ms.tmux_alive("chat-shopping"), "준비: 방이 떠 있어야 함")
 calls = []
 _orig_left = mw._left_in_input
 mw._left_in_input = lambda tmux, text: False      # 진짜 판정은 아래에서 따로 — 여기선 가짜 claude 화면에 입력창이 없다
-mb.run_slash = lambda tmux, cmd, ch, mid, **kw: (calls.append((tmux, cmd, ch, mid)), True)[1]
+marina_discord_slash.run_slash = lambda tmux, cmd, ch, mid, **kw: (calls.append((tmux, cmd, ch, mid)), True)[1]
 r = mw.say("chat/shopping", "오늘\n할 일 알려줘")
 check(r == "delivered" and len(calls) == 1, f"떠 있으면 전달: {r} {calls}")
 t, cmd, ch, mid = calls[0]
@@ -115,7 +117,7 @@ def seq(fs):
         except StopIteration: pass
         return types.SimpleNamespace(stdout=last[0], returncode=0)
     return f
-mb.run_slash = lambda *a, **k: True
+marina_discord_slash.run_slash = lambda *a, **k: True
 ms._tmux = seq(frames)
 check(mw.say("chat/shopping", "끝맺음꼬리표시") == "delivered", "Enter 직후엔 남아 보이다 곧 사라지는 화면을 한 번 보고 미확인으로 끝냈다")
 ms._tmux = seq([echoed])           # 끝까지 남아 있으면 미확인 — 갔다고 지어내지 않는다
@@ -142,10 +144,11 @@ class FakePane:
             return types.SimpleNamespace(stdout=out, returncode=0)
         return types.SimpleNamespace(stdout="", returncode=0)
 import importlib
-real_run_slash = importlib.reload(mb).run_slash
+importlib.reload(mb); importlib.reload(marina_discord_input)
+real_run_slash = importlib.reload(marina_discord_slash).run_slash
 mw.mb = mb
 marina_engine_claude._pane_busy = lambda t: (True, False)
-mb._input_empty = lambda t: True
+marina_discord_input._input_empty = lambda t: True
 ms.tmux_leave_mode = lambda t: None
 mb.time.sleep = lambda s: None
 _os.environ["MARINA_ENTER_DELAY"] = "0"
@@ -154,14 +157,14 @@ for eats, folded, want_enters in ((1, False, 1), (2, False, 2), (2, True, 2), (3
     real_run_slash("t", "[마리나] 긴 글 " + "가" * 200 + " 끝", "1003", "", poll=0, settle=0, timeout=5)
     check(fp.enters == want_enters, f"Enter 횟수(eats={eats}, 접힘={folded}): {fp.enters} != {want_enters}")
 ms._tmux = FakePane(99, True)
-mb.run_slash = real_run_slash
+marina_discord_slash.run_slash = real_run_slash
 mw._left_in_input = _orig_left
 mw.SAY_CHECK_GAP = 0
 check(mw.say("chat/shopping", "안 먹는 Enter") == "typed", "Enter 가 끝내 안 먹었는데 delivered")
 ms._tmux = FakePane(2, True)
 check(mw.say("chat/shopping", "두 번째 Enter 에 먹음") == "delivered", "Enter 재시도로 들어갔는데 typed")
 ms._tmux = _orig_tmux
-mb.run_slash = lambda *a, **k: False
+marina_discord_slash.run_slash = lambda *a, **k: False
 try:
     mw.say("chat/shopping", "또")
     check(False, "못 쳤는데 성공으로 끝남")

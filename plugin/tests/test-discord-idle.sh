@@ -14,6 +14,8 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_slash
+import marina_discord_input
 import marina_discord_restart
 import marina_discord_panes
 import marina_discord_roles
@@ -40,7 +42,7 @@ marina_board_agents.live_tasks = lambda r: []
 mb._spawn_type = lambda *a, **k: None     # 캐시 손쓰기(keep_tick)가 실제 입력을 치지 않게 — 그건 test-discord-cache-keep 이 본다
 mi._work_stale = lambda *a: False     # 기록이 오래 멈춘 백그라운드는 test-discord-idle-stale 이 본다 — 여기선 '일하는 중'이 막는지만
 empty = [True]; attached = [False]
-mb._input_empty = lambda name: empty[0]
+marina_discord_input._input_empty = lambda name: empty[0]
 real_attached = mi._attached
 mi._attached = lambda name: attached[0]
 pane = [""]
@@ -101,9 +103,9 @@ check("질문 답 기다림" in mi.verdict(a, A, later), "질문 대기")
 moved = tra.rename(str(tra) + ".x")
 check(mi.verdict(a, A, later) == ["대화 기록 없음"], "기록이 없는 세션은 안 내린다")
 moved.rename(tra)
-mb._input_empty = lambda name: (_ for _ in ()).throw(RuntimeError("tmux 가 이상하다"))
+marina_discord_input._input_empty = lambda name: (_ for _ in ()).throw(RuntimeError("tmux 가 이상하다"))
 check(any("판정 실패" in w for w in mi.verdict(a, A, later)), "판정 중 예외면 막는다(모르면 안 내린다)")
-mb._input_empty = lambda name: empty[0]
+marina_discord_input._input_empty = lambda name: empty[0]
 real_rb = marina_discord_restart._restart_blockers
 marina_discord_restart._restart_blockers = lambda rec: (_ for _ in ()).throw(OSError("기록을 못 읽음"))
 check(any("판정 실패" in w for w in mi.verdict(a, A, later)), "restart_blockers 가 예외여도 막는다")
@@ -262,8 +264,8 @@ log = (ms.marina_home() / "discord-bot.log").read_text()
 check("idle proj/feat/b" in log and "시간 쉬어 내림" in log, f"내린 것은 로그에 남긴다: {log[-200:]}")
 check(idler.tick(later + 4 * T) is None and ms.tmux_alive(a["tmux"]), "a 는 풀린 지 40초 — 아직")
 # 내려간 방에서 추천·슬래시를 누르면 잠들어 있다고 답한다(B13)
-check("잠들어" in mb.say(b["channelId"], "U1") and "깨어나" in mb.say(b["channelId"], "U1"), f"꺼진 방의 추천 버튼: {mb.say(b['channelId'], 'U1')}")
-check("잠들어" in mb.slash(b["channelId"], "U1", "compact") and "잠들어" in mb.slash(b["channelId"], "U1", "stop"), "꺼진 방의 슬래시 명령")
+check("잠들어" in marina_discord_input.say(b["channelId"], "U1") and "깨어나" in marina_discord_input.say(b["channelId"], "U1"), f"꺼진 방의 추천 버튼: {marina_discord_input.say(b['channelId'], 'U1')}")
+check("잠들어" in marina_discord_slash.slash(b["channelId"], "U1", "compact") and "잠들어" in marina_discord_slash.slash(b["channelId"], "U1", "stop"), "꺼진 방의 슬래시 명령")
 # 죽이기 직전에 한 번 더 본다 — 방 잠금 안에서, 마지막 활동 시각을 다시 읽는다
 seen = [0]
 real_v = mi.verdict
@@ -356,7 +358,7 @@ mi.subprocess.Popen = real_popen
 # ── 연결부: Loop.view 를 두 번 불러도 한 번만 내리고, idle 모듈이 깨져도 #상태·typing 은 계속 ──
 mi._spawn_wake = lambda channel: None
 marina_board_agents.live_tasks = lambda r: []; marina_discord_restart.restart_blockers = lambda r: []; marina_discord_restart.restart_status = lambda: None
-mi._attached = lambda name: False; mb._input_empty = lambda name: True; mi._pane_tail = lambda name: ""
+mi._attached = lambda name: False; marina_discord_input._input_empty = lambda name: True; mi._pane_tail = lambda name: ""
 for r_ in ("proj/feat/a", "proj/feat/b"):
     ms.cmd_start(r_)
 ran = []

@@ -27,6 +27,8 @@ from pathlib import Path
 import marina_session as ms
 import marina_discord_wake as mw
 import marina_discord_bot as mb
+import marina_discord_slash
+import marina_discord_input
 import marina_engine_claude
 FD = Path(os.environ["FD"])
 fails = []
@@ -205,7 +207,7 @@ import os; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
 mw.SAY_CHECK_GAP = 0
 check(ms.tmux_alive(rec("proj/feat/a")["tmux"]), "준비: 클로드 방 a 가 떠 있어야 함")
 calls, spawned = [], []
-mb.run_slash = lambda tmux, cmd, ch, mid, **kw: (calls.append((tmux, cmd, ch, mid, kw)), True)[1]
+marina_discord_slash.run_slash = lambda tmux, cmd, ch, mid, **kw: (calls.append((tmux, cmd, ch, mid, kw)), True)[1]
 mb._spawn_type = lambda *a, **k: spawned.append(a)
 mw._left_in_input = lambda tmux, text: False
 how = mw.room_send("proj/feat/a", "아래 줄\n바꿈 있는 글", sender_ref="proj/feat/cx")
@@ -218,13 +220,13 @@ check(has_line(rec("proj/feat/a")["channelId"], "📨 proj/feat/cx 방에서: �
 check(not spawned, "바로 쳤으면 대기열 없음")
 # 바쁨 — 제한 시간 안에 못 치면 쉬는 순간에 넣는 대기열(뒤에서 따로 친다)로 넘긴다
 calls.clear()
-mb.run_slash = lambda *a, **k: False
+marina_discord_slash.run_slash = lambda *a, **k: False
 how = mw.room_send("proj/feat/a", "바쁜 방에 보낸 글", sender_ref="proj/feat/cx")
 check(how == "queued" and len(spawned) == 1 and "바쁜 방에 보낸 글" in spawned[0][1], f"바쁘면 대기열: {how} {spawned}")
-check(mb.typeable(spawned[0][1], spawned[0][2]), "대기열로 넘긴 글을 type 하위명령이 못 친다(허용 목록)")
-check(not mb.typeable("[마리나] 아무 글", spawned[0][2]), "허용 머리말이 아닌 글까지 열렸다")
+check(marina_discord_input.typeable(spawned[0][1], spawned[0][2]), "대기열로 넘긴 글을 type 하위명령이 못 친다(허용 목록)")
+check(not marina_discord_input.typeable("[마리나] 아무 글", spawned[0][2]), "허용 머리말이 아닌 글까지 열렸다")
 # 쳤지만 입력창에 남아 있으면 확인 못 한 것 — 갔다고 지어내지 않는다
-mb.run_slash = lambda *a, **k: True
+marina_discord_slash.run_slash = lambda *a, **k: True
 mw._left_in_input = lambda tmux, text: True
 check(mw.room_send("proj/feat/a", "남는 글", sender_ref="proj/feat/cx") == "typed", "입력창에 남았는데 delivered")
 chA = rec("proj/feat/a")["channelId"]
@@ -247,7 +249,7 @@ real_alive = ms.tmux_alive
 def run_slash_dies(*a, **k):
     ms.tmux_alive = lambda t: False
     return False
-mb.run_slash = run_slash_dies
+marina_discord_slash.run_slash = run_slash_dies
 try:
     mw.room_send("proj/feat/a", "꺼질 방", sender_ref="proj/feat/b")
     check(False, "I1 방이 꺼졌는데 성공함")
@@ -258,14 +260,14 @@ check(not spawned, f"I1 꺼진 방에 type 을 띄움: {spawned}")
 check(not any("꺼질 방" in p for p in posts(chA)), "I1 실패했는데 📨 가 남음")
 
 # I1: 떼어 낸 type 이 끝내 못 치면 대상 채널에 ⚠️
-mb.run_slash = lambda *a, **k: False
+marina_discord_slash.run_slash = lambda *a, **k: False
 n0 = len(posts(chA))
 text = mw.ROOM_SEND_PREFIX + "proj/feat/b 방에서] 못 친 글"
 mb.main(["type", tmA, text, chA, ""])
 new = posts(chA)[n0:]
 check(any("⚠️" in p and "못 친 글" in p for p in new), f"I1 type 실패 알림: {new}")
 # 성공하면 알림 없음
-mb.run_slash = lambda *a, **k: True
+marina_discord_slash.run_slash = lambda *a, **k: True
 n0 = len(posts(chA)); mb.main(["type", tmA, text, chA, ""])
 check(not any("⚠️" in p for p in posts(chA)[n0:]), "I1 성공했는데 ⚠️")
 
@@ -304,13 +306,13 @@ ms.find_session = orig
 
 # M2: 봇 type 이 채팅방·로비에는 room-send 머리말도 못 친다
 chat = rec("chat/shopping")
-check(not mb.typeable(mw.ROOM_SEND_PREFIX + "x 방에서] 글", chat["channelId"]), "M2 채팅방에 type 허용")
-check(not mb.typeable(mw.ROOM_SEND_PREFIX + "x 방에서] 글", "0000"), "M2 모르는 채널에 type 허용")
-check(mb.typeable(mw.ROOM_SEND_PREFIX + "x 방에서] 글", chA), "M2 개발 방은 허용")
+check(not marina_discord_input.typeable(mw.ROOM_SEND_PREFIX + "x 방에서] 글", chat["channelId"]), "M2 채팅방에 type 허용")
+check(not marina_discord_input.typeable(mw.ROOM_SEND_PREFIX + "x 방에서] 글", "0000"), "M2 모르는 채널에 type 허용")
+check(marina_discord_input.typeable(mw.ROOM_SEND_PREFIX + "x 방에서] 글", chA), "M2 개발 방은 허용")
 
 # I3: 규칙 문구 + 같은 (보낸→받는) 쌍 상한
 check("답하지 않는다" in ms.ROOM_SEND_RULE and "알림" in ms.ROOM_SEND_RULE, "I3 규칙에 알림·확인엔 답하지 않는다")
-mb.run_slash = lambda *a, **k: True
+marina_discord_slash.run_slash = lambda *a, **k: True
 for i in range(mw.ROOM_SEND_LIMIT):
     mw.room_send("proj/feat/b", f"핑 {i}", sender_ref="proj/feat/a")
 try:
@@ -330,7 +332,7 @@ run <<'PY'
 import os; exec(open(os.environ["TMPROOT"] + "/prelude.py").read())
 EV = ms.marina_home() / "room-events.jsonl"
 def lines(): return [json.loads(l) for l in EV.read_text().splitlines()] if EV.is_file() else []
-mb.run_slash = lambda *a, **k: True
+marina_discord_slash.run_slash = lambda *a, **k: True
 n0 = len(lines())
 how = mw.room_send("proj/feat/a", "기록될 글", sender_ref="proj/feat/b")
 new = lines()[n0:]
@@ -378,10 +380,10 @@ ms._tmux = pane
 ms.tmux_alive = lambda t: True
 ms.tmux_leave_mode = lambda t: None
 os.environ["MARINA_ENTER_DELAY"] = "0"
-mb._input_empty = lambda t: True
+marina_discord_input._input_empty = lambda t: True
 marina_engine_claude._pane_busy = lambda t: (True, bool(pane.enters))      # 친 뒤엔 계속 바쁨 — 기다리는 구현이면 timeout 까지 돈다
 t0 = time.time()
-r = mb.run_slash("t", "[마리나] 글", "1003", "", poll=0.05, settle=0, timeout=4, return_after_type=True)
+r = marina_discord_slash.run_slash("t", "[마리나] 글", "1003", "", poll=0.05, settle=0, timeout=4, return_after_type=True)
 check(r is True and pane.enters >= 1, f"쳤으면 True: {r} enters={pane.enters}")
 check(time.time() - t0 < 3.5, f"친 직후 돌아와야 함: {time.time() - t0:.1f}s")
 finish()
@@ -401,20 +403,20 @@ class Pane:
 ms.tmux_alive = lambda t: True
 ms.tmux_leave_mode = lambda t: None
 os.environ["MARINA_ENTER_DELAY"] = "0"
-mb._input_empty = lambda t: True
+marina_discord_input._input_empty = lambda t: True
 marina_engine_claude._pane_busy = lambda t: (True, True)                    # 끝내 안 쉰다
 pane = Pane(); ms._tmux = pane
-r = mb.run_slash("t", "[마리나 · a 방에서] 글", "1003", "", poll=0.05, settle=0, timeout=3, return_after_type=True, busy_after=0.2)
+r = marina_discord_slash.run_slash("t", "[마리나 · a 방에서] 글", "1003", "", poll=0.05, settle=0, timeout=3, return_after_type=True, busy_after=0.2)
 check(r is True and pane.typed == ["[마리나 · a 방에서] 글"] and pane.enters >= 1, f"busy_after 뒤엔 바빠도 친다: {r} {pane.typed}")
 pane = Pane(); ms._tmux = pane
-r = mb.run_slash("t", "/compact", "1003", "", poll=0.05, settle=0, timeout=0.5)
+r = marina_discord_slash.run_slash("t", "/compact", "1003", "", poll=0.05, settle=0, timeout=0.5)
 check(r is False and not pane.typed, f"기본(busy_after 없음)은 바쁘면 안 친다: {r} {pane.typed}")
-mb._input_empty = lambda t: False                         # 권한·선택 창(❯ 1. Yes) 또는 쓰던 글 — 바빠도 치지 않는다
+marina_discord_input._input_empty = lambda t: False                         # 권한·선택 창(❯ 1. Yes) 또는 쓰던 글 — 바빠도 치지 않는다
 pane = Pane(); ms._tmux = pane
-r = mb.run_slash("t", "[마리나 · a 방에서] 글", "1003", "", poll=0.05, settle=0, timeout=0.6, return_after_type=True, busy_after=0.1)
+r = marina_discord_slash.run_slash("t", "[마리나 · a 방에서] 글", "1003", "", poll=0.05, settle=0, timeout=0.6, return_after_type=True, busy_after=0.1)
 check(r is False and not pane.typed, f"입력창이 비지 않았으면 안 친다: {r} {pane.typed}")
-check(mw.ROOM_SEND_BUSY_TYPE_S > 0 and mb.room_send_busy_after("[마리나 · a 방에서] x") == mw.ROOM_SEND_BUSY_TYPE_S
-      and mb.room_send_busy_after("/compact") == 0, "room-send 글만 바빠도 친다")
+check(mw.ROOM_SEND_BUSY_TYPE_S > 0 and marina_discord_input.room_send_busy_after("[마리나 · a 방에서] x") == mw.ROOM_SEND_BUSY_TYPE_S
+      and marina_discord_input.room_send_busy_after("/compact") == 0, "room-send 글만 바빠도 친다")
 finish()
 PY
 echo "PASS test-session-room-send"

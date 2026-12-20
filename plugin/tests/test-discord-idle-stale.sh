@@ -10,6 +10,7 @@ import os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_discord_restart
 import marina_engine_claude
 import marina_board_agents
@@ -30,7 +31,7 @@ mi.last_activity = lambda r: now - 5 * 3600
 mb._session_transcript = lambda r: tr
 mw.allow_list = lambda r: []
 mi._attached = lambda n: False
-mb._input_empty = lambda n: True
+marina_discord_input._input_empty = lambda n: True
 mi._selecting = lambda n: False
 BG = ["백그라운드 1", "백그라운드 셸 1", "팀 에이전트 일하는 중", "에이전트 2개 일하는 중"]
 blk = list(BG)

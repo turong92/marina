@@ -16,6 +16,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_engine_claude
 import marina_board
 fd, mh = Path(sys.argv[1]), Path(sys.argv[2])
@@ -206,16 +207,16 @@ def say(mid):
 say("8999"); say("9001")
 (sd / "acked").write_text("8999\n")
 ms._write_json(sd / "activity.json", {"mid": "9001", "emoji": "🔧", "marked": {"9001": ["🛑", "🔧"], "8999": ["👀"]}})
-out = mb.interrupt(ch, "U2", "9001")
+out = marina_discord_input.interrupt(ch, "U2", "9001")
 check("권한" in out, f"허용 목록 밖 사람은 못 멈춘다: {out}")
-check("권한" in mb.interrupt(ch, "BOT1", "9001"), "봇 자신(미리 단 🛑)은 멈추지 못한다(리뷰 M8)")
+check("권한" in marina_discord_input.interrupt(ch, "BOT1", "9001"), "봇 자신(미리 단 🛑)은 멈추지 못한다(리뷰 M8)")
 time.sleep(0.3)
 pane = subprocess.run(base + ["capture-pane", "-p", "-t", rec["tmux"]], capture_output=True, text=True).stdout
 check("^[" not in pane, "거절이면 키를 안 보낸다")
 n = len(log())
-out = mb.interrupt(ch, "U1", "T-status-line")     # 진행 스레드 상태 줄에서 누름
+out = marina_discord_input.interrupt(ch, "U1", "T-status-line")     # 진행 스레드 상태 줄에서 누름
 check("멈췄어" in out, f"정지: {out}")
-out2 = mb.interrupt(ch, "U1", "9001")               # 연달아 또 눌림(두 사람·다시 누름) — Esc 두 번이면 되감기 창이 열린다(리뷰 I2)
+out2 = marina_discord_input.interrupt(ch, "U1", "9001")               # 연달아 또 눌림(두 사람·다시 누름) — Esc 두 번이면 되감기 창이 열린다(리뷰 I2)
 check("이미" in out2, f"같은 지시는 한 번만 멈춘다: {out2}")
 time.sleep(0.3)
 pane = subprocess.run(base + ["capture-pane", "-p", "-t", rec["tmux"]], capture_output=True, text=True).stdout
@@ -228,9 +229,9 @@ check(json.loads((sd / "activity.json").read_text()).get("marked") == {}, "달�
 check(any(x["m"] == "PUT" and "/messages/9001/reactions/%E2%8F%B9" in x["p"] for x in log()[n:]), "⏹️ 표시")
 check(not any("T-status-line" in x["p"] for x in log()[n:]), "누른 상태 줄 메시지는 건드리지 않는다")
 check((sd / "acked").read_text().strip() == "9001", "멈춘 지시엔 진행 이모지가 다시 붙지 않게")
-check("모르는" in mb.interrupt("C-none", "U1", "1"), "세션 없는 채널")
+check("모르는" in marina_discord_input.interrupt("C-none", "U1", "1"), "세션 없는 채널")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]])
-check("쉬고" in mb.interrupt(ch, "U1", "9002"), "꺼진 세션엔 키를 안 보낸다")
+check("쉬고" in marina_discord_input.interrupt(ch, "U1", "9002"), "꺼진 세션엔 키를 안 보낸다")
 row0 = [r for r in marina_board.snapshot(full=False)["sessions"] if r["channelId"] == str(ch)][0]
 check(row0["alive"] is False and row0["wakeable"] is True, f"꺼져 있고 폴더가 있으면 깨울 수 있는 방: {row0}")
 cfgp = ms.config_path(); cfg_keep = cfgp.read_text(); cfgp.write_text(json.dumps(dict(json.loads(cfg_keep), wake=False)))
@@ -244,7 +245,7 @@ subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
 time.sleep(0.5)
 me = next(s for s in marina_board.snapshot(full=False)["sessions"] if s["ref"] == "proj/feat/a")
 check(me["alive"] is True and me["busy"] is False, f"끝난 화면(입력창 위에 도는 표시 없음)은 대기: {me}")
-check("쉬고" in mb.interrupt(ch, "U1", "9003"), "쉬는 세션엔 Esc 를 안 보낸다(입력 중인 글이 지워지지 않게)")
+check("쉬고" in marina_discord_input.interrupt(ch, "U1", "9003"), "쉬는 세션엔 Esc 를 안 보낸다(입력 중인 글이 지워지지 않게)")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]])
 
 # ── 훅: 작업이 시작되면 🛑 를 미리 달고, 턴이 끝나면 뗀다 ──

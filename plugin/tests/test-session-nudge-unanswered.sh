@@ -9,6 +9,7 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$TMPROOT" <<'PY'
 import json, sys, time
 from pathlib import Path
 import marina_session as ms, marina_discord_bot as mb
+import marina_discord_input
 
 fail = []
 def check(ok, msg):
@@ -46,7 +47,7 @@ check(ms.unanswered_mid(tr, "7") == "", "다른 방 지시를 자기 것으로 �
 # ── 깨우기: 같은 지시에 세 번까지, 깨운 뒤에도(태그 없는 글이 끼어도) 이어서 센다
 wrote(tag("7", "100"))
 check(ms.nudge_unanswered(rec, tr) is True, "답장 없이 끝난 턴을 안 깨웠다")
-check(len(typed) == 1 and mb.typeable(typed[0]), f"깨우는 글이 입력창 허용 목록을 못 통과한다: {typed}")
+check(len(typed) == 1 and marina_discord_input.typeable(typed[0]), f"깨우는 글이 입력창 허용 목록을 못 통과한다: {typed}")
 for n in (2, 3):
     wrote(tag("7", "100"), *[plain(ms.NUDGE_TEXT)] * (n - 1))
     check(ms.nudge_unanswered(rec, tr) is True, f"{n}번째를 안 깨웠다")

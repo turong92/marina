@@ -45,3 +45,5 @@ marina_hooks_activity
 marina_room_new
 marina_room_life
 marina_room_view
+marina_discord_input
+marina_discord_slash

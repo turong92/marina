@@ -22,6 +22,7 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$TMPROOT" "$FD" "$DSCRIPTS" <<'PY'
 import http.client, json, os, re, stat, sys, time
 from pathlib import Path
 import marina_termbridge as tb, marina_view as mv, marina_session as ms, marina_discord_bot as mb
+import marina_discord_input
 tmp, fd, dscripts = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 home = Path(os.environ["MARINA_HOME"]); d = home / "discord-term"
 fails = []
@@ -248,9 +249,9 @@ mb._spawn_type = lambda tmux, text, channel, mid, button="": calls.append((tmux,
 def posts(): return [x for x in log() if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages"]
 DONE = "[마리나] 터미널에서 넘긴 명령이 끝났어 — 결과는 형이 넘겨 주거나 말해 줄 때까지 기다려."
 SHARE_PRE, SHARE_POST = "[마리나] 형이 터미널 화면을 넘겼어: ", " — 읽고 이어서 해. 내용을 Discord 에 그대로 옮기지 마."
-check(mb.TERM_DONE_TEXT == DONE and mb.typeable(DONE), "고정 문구는 typeable")
-check(not mb.typeable(DONE + " 화면 끝 40줄: /a/b/term-last.txt") and not mb.typeable(DONE + " 아무거나") and not mb.typeable(DONE[:-1])
-      and not mb.typeable("[마리나] 터미널에서 넘긴 명령이 끝났어 — 화면 끝 몇 줄을 보고 이어서 해."), "정확 일치만(옛 경로 정규식·옛 문구 없음)")
+check(marina_discord_input.TERM_DONE_TEXT == DONE and marina_discord_input.typeable(DONE), "고정 문구는 typeable")
+check(not marina_discord_input.typeable(DONE + " 화면 끝 40줄: /a/b/term-last.txt") and not marina_discord_input.typeable(DONE + " 아무거나") and not marina_discord_input.typeable(DONE[:-1])
+      and not marina_discord_input.typeable("[마리나] 터미널에서 넘긴 명령이 끝났어 — 화면 끝 몇 줄을 보고 이어서 해."), "정확 일치만(옛 경로 정규식·옛 문구 없음)")
 check(not hasattr(mb, "TERM_DONE_RE"), "경로 정규식은 지웠다")
 ms._tmux("new-session", "-d", "-s", rec_s["tmux"], "-x", "100", "-y", "20")
 t, c = newterm("echo ALIVE-$((1+1))", channel=ch)
@@ -284,7 +285,7 @@ lp3.watch_term(n3 + 20); check(len(calls) == 2 and rec(t2).get("notifiedAt"), f"
 import socket
 _s = socket.socket(); _s.bind(("127.0.0.1", 0)); _fp = _s.getsockname()[1]; _s.close()
 lpv = mb.Loop(); lpv.view_server({"view": {"port": _fp}}, 100.0)
-check(lpv.vsrv is not None and lpv.vsrv.on_share is mb.share_term_screen, "Loop 가 서버에 share 처리기를 건다")
+check(lpv.vsrv is not None and lpv.vsrv.on_share is marina_discord_input.share_term_screen, "Loop 가 서버에 share 처리기를 건다")
 srv = lpv.vsrv
 def req(method, path, headers=None, body=None):
     cn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=10); cn.request(method, path, body=body, headers=headers or {})
@@ -317,8 +318,8 @@ txt = tf.read_text()
 check("KEEP=42" in txt and "abcd1234efgh5678" not in txt and "token=•••" in txt, f"비밀 가림(_clean 과 같은 규칙): {txt!r}")
 check(len(txt.splitlines()) <= 40, "끝 40줄 이내")
 check(len(calls) == ncalls + 1 and calls[-1][1] == f"{SHARE_PRE}{tf}{SHARE_POST}" and calls[-1][0] == rec_s["tmux"] and calls[-1][2] == ch, f"두 번째 고정 문구: {calls[-1:]}")
-check(mb.typeable(calls[-1][1], ch), "생성한 문구는 typeable 이 받는다(채널 stateDir 아래 정확 경로)")
-check(not mb.typeable(calls[-1][1]) , "채널을 모르면(type 에 channel 이 없으면) 경로 문구를 받지 않는다")
+check(marina_discord_input.typeable(calls[-1][1], ch), "생성한 문구는 typeable 이 받는다(채널 stateDir 아래 정확 경로)")
+check(not marina_discord_input.typeable(calls[-1][1]) , "채널을 모르면(type 에 channel 이 없으면) 경로 문구를 받지 않는다")
 st, body, _ = req("POST", f"/t/{t5}/share", H); check(st == 200 and json.loads(body).get("ok") and len(calls) == ncalls + 2, "다시 누르면 다시 넘긴다(허용)")
 # 같은 채널의 다른 터미널은 다른 파일
 t6, _ = newterm("echo OTHER-TERM", channel=ch, claim=False)
@@ -335,8 +336,8 @@ bads = {"공백": good.replace("term-last-", "term last-"), "따옴표": f"{SHAR
         "다른 폴더": f"{SHARE_PRE}/tmp/term-last-ab12.txt{SHARE_POST}", "상위 경로": f"{SHARE_PRE}{sd}/../x/term-last-ab12.txt{SHARE_POST}",
         "접미 다름": f"{SHARE_PRE}{tf}{SHARE_POST} 그리고 rm -rf", "접두 다름": "x" + good, "확장자": good.replace(".txt", ".sh"), "대문자 id": good.replace(tf.name, "term-last-AB12.txt")}
 for k, v in bads.items():
-    check(not mb.typeable(v, ch), f"typeable 거절: {k}")
-check(not mb.typeable(good, "NOPE-CH"), "다른 채널이면 그 채널 stateDir 가 아니라서 거절")
+    check(not marina_discord_input.typeable(v, ch), f"typeable 거절: {k}")
+check(not marina_discord_input.typeable(good, "NOPE-CH"), "다른 채널이면 그 채널 stateDir 가 아니라서 거절")
 # 허용 밖 문자가 든 stateDir 면 치지 않고 "못 넘겼어"
 sd_bad = tmp / "sd with space"; sd_bad.mkdir()
 orig = json.loads(json.dumps(ms.load_sessions()))

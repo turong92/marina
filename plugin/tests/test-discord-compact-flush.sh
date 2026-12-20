@@ -16,6 +16,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_discord_restart
 import marina_engine_claude
 import marina_discord_idle as mi
@@ -59,7 +60,7 @@ def touch(t):                                      # flush 턴이 도구를 쓰�
 # ── 문구·허용 ──
 check(ms.FLUSH_TEXT.startswith(ms.KEEPALIVE_MARK) and ms.is_keep_prompt(ms.FLUSH_TEXT), "flush 글은 마리나가 친 글(사람 말이 아니다) — turn-at·답장 재촉을 안 건드린다")
 check("owner-decisions.md" in ms.FLUSH_TEXT and "Discord" in ms.FLUSH_TEXT, "문구: 형 지시 대조·Discord 로 보내지 않기")
-check(mb.typeable(ms.FLUSH_TEXT, rec["channelId"]) and not mb.typeable(ms.FLUSH_TEXT + " rm", rec["channelId"]), "type 이 flush 문구를 정확 일치로 친다")
+check(marina_discord_input.typeable(ms.FLUSH_TEXT, rec["channelId"]) and not marina_discord_input.typeable(ms.FLUSH_TEXT + " rm", rec["channelId"]), "type 이 flush 문구를 정확 일치로 친다")
 
 # ① compact 차례에 먼저 flush
 reset_room()

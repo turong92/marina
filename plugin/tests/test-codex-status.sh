@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_discord_restart
 import marina_board
 import marina_discord_idle as mi
@@ -94,7 +95,7 @@ append(ro, ev("turn_aborted", turn_id="t2", reason="interrupted"))
 (T / "codex-ctl" / "busy").touch(); redraw()
 check(wait_for(lambda: mc.pane_busy(tmux)), "화면 판정: Working 줄이면 바쁨")
 n0 = len(log())
-r = mb.interrupt(str(ch), "U1", "m1")
+r = marina_discord_input.interrupt(str(ch), "U1", "m1")
 check(r == "멈췄어", f"interrupt 결과: {r}")
 redraw()      # 가짜 TUI 는 Esc 뒤 다음 키가 와야 Esc 한 개로 센다
 check(wait_for(lambda: (T / "codex-ctl" / "keys").exists() and "Escape" in (T / "codex-ctl" / "keys").read_text()), "가짜 codex 가 Escape 를 받음")
@@ -103,7 +104,7 @@ check(any("/messages/m1/reactions/%E2%8F%B9" in p for p in puts), f"⏹️ PUT: 
 check((sd / "stopped-at").exists(), "진행 표시 정리(stopped-at)")
 (T / "codex-ctl" / "busy").unlink(); redraw()
 check(wait_for(lambda: not mc.pane_busy(tmux)), "busy 파일을 지우면 화면도 쉼")
-r = mb.interrupt(str(ch), "U1", "m1")
+r = marina_discord_input.interrupt(str(ch), "U1", "m1")
 check(r == "지금 쉬고 있어", f"쉬는 방 interrupt: {r}")
 
 # 3) 답 못 한 지시 재촉 — Stop 훅에서. replied.json 이 그 지시면 안 친다, 없으면 세 번까지

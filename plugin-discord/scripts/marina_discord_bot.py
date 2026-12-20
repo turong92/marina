@@ -23,9 +23,9 @@ import marina_board_agents
 import marina_board
 import marina_discord_roles
 import marina_discord_panes
-import marina_discord_restart
 import marina_discord_failover
-import marina_engine_claude
+import marina_discord_slash
+import marina_discord_input
 import marina_engine
 import marina_session as ms
 
@@ -41,6 +41,15 @@ DASHBOARD_NAME = "상태"
 BOT_DIR = Path(__file__).resolve().parent / "marina-discord-bot"
 
 mark_dirty = ms.dashboard_signal
+
+
+def __getattr__(name: str) -> Any:
+    """marina_engine_claude(다른 줄이 맡는 파일)가 아직 `mb.X` 로 부르는 옮긴 이름을 새 모듈로 넘긴다. 그쪽이 `marina_discord_input·slash.X` 로 고치면 이 함수를 지운다."""
+    if name in ("_input_empty", "input_holds"):
+        return getattr(marina_discord_input, name)
+    if name == "run_slash":
+        return marina_discord_slash.run_slash
+    raise AttributeError(name)
 
 
 def dirty_mtime() -> float:
@@ -835,444 +844,15 @@ def _allowed(rec: dict[str, Any], channel: str, user: str, dc: ms.Discord) -> bo
     return not (allow and str(user) not in [str(a) for a in allow]) and str(user) != dc.me()
 
 
-def _words_line(text: str) -> str:
-    """에이전트 마지막 말 → 첫 줄 한 줄 140자. 목록 기호·굵게·백틱은 풀고, 번역하지 않는다."""
-    for ln in str(text).splitlines():
-        ln = re.sub(r"^[\s>#*+\-•]+", "", ln).replace("**", "").replace("`", "")
-        ln = " ".join(ln.split())
-        if ln:
-            return ln[:139] + "…" if len(ln) > 140 else ln
-    return ""
-
-
-_PANE_TAIL = re.compile(r"\s+(?:(\d+)m\s*)?\d+s\s*·.*$")
-
-
-def _pane_now(text: str) -> str:
-    """화면 상태 문구 끝의 '11m 30s · ↓ 194.7k tokens' 는 '· 11분' 으로 줄인다(초 단위만이면 뗀다)."""
-    m = _PANE_TAIL.search(text)
-    return text if not m else text[:m.start()] + (f" · {m.group(1)}분" if m.group(1) else "")
-
-
-def _view_agents(tr: Path, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """[보기] 표시용 — 같은 에이전트는 한 번만. 화면 아래 팀 목록 줄('pane')은 기록의 에이전트와 같은 이름·같은 역할·같은 설명이면
-    그 항목에 합친다(항목의 "now" = 화면 상태 문구) — 같은 역할이 여럿이면 순서대로 짝짓는다. 짝이 없는 줄만 남는다.
-    개수 판정(live_tasks 를 쓰는 #상태·restart_blockers)은 이 목록을 안 쓴다 — 표시만 합친다."""
-    def norm(x: str) -> str:
-        return " ".join(str(x).split())
-    recs = [t for t in tasks if not t.get("pane") and t["kind"] == "agent"]
-    for t in recs:
-        try:
-            meta = json.loads((tr.parent / tr.stem / "subagents" / f"agent-{t['id']}.meta.json").read_text())
-        except (OSError, ValueError):
-            meta = {}
-        meta = meta if isinstance(meta, dict) else {}
-        t["name"] = str(t.get("name") or meta.get("name") or "")
-        t["role"] = str(t.get("role") or meta.get("customAgentType") or meta.get("agentType") or "")
-    free = list(recs)
-    out = []
-    for t in tasks:
-        if not t.get("pane"):
-            out.append(t)
-            continue
-        pair = next((r for r in free if r["name"] == t["id"]), None) or next((r for r in free if norm(r["desc"]) == norm(t["desc"])), None) \
-            or next((r for r in free if r["role"] == t["id"]), None)      # 이름 → 설명 → 역할 — 같은 역할이 여럿일 때 엉뚱한 항목에 붙는 걸 줄인다
-        if pair:
-            free.remove(pair)
-            pair["now"] = t["desc"]
-        else:
-            out.append(t)
-    return out
-
-
-def view(channel: str, user: str) -> str:
-    """[보기]: 뒤에서 도는 셸의 출력 끝·에이전트의 마지막 말. 응답은 공개(#상태 채널을 보는 사람 누구나 — bot.ts 가 deferReply 를 공개로 한다).
-    명령 원문은 안 보낸다(설명만)."""
-    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
-    if not rec:
-        return "모르는 채널이야"
-    if not _allowed(rec, channel, user, _dc(ms.load_config())):
-        return "볼 권한이 없어"
-    tr = _session_transcript(rec)
-    tasks = _view_agents(tr, marina_board_agents.live_tasks(rec)) if tr else []
-    if not tasks or not tr:
-        return "지금 뒤에서 도는 일은 없어"
-    parts = []
-    budget = max(120, 1800 // len(tasks))
-    titles = [_clean(t["id"] if t.get("pane") else (t["desc"] or t["id"])).strip()[:80] for t in tasks]
-    for t, title in zip(tasks[:12], titles):
-        if t["kind"] == "agent" and titles.count(title) > 1:
-            title += " #" + marina_discord_roles._agent_tag(t["id"], str(t.get("name") or ""))      # 같은 설명으로 둘 띄움 — 진행 줄과 같은 꼬리표
-        head = f"{'⏳' if t['kind'] == 'shell' else '🤖'} **{title}**"
-        room = max(40, budget - len(head) - 12)
-        if t["kind"] == "agent" and not t.get("pane") and t.get("now"):
-            room = max(40, room - len(f"\n지금: {_clean(_pane_now(t['now']))}"))      # 지금: 줄도 예산에 넣는다
-        if t["kind"] == "shell":
-            p = marina_board_agents._task_output(tr, t["id"])
-            try:
-                tail = _clean(p.read_bytes()[-4000:].decode("utf-8", "replace")) if p else ""
-            except OSError:
-                tail = ""
-            body = "\n".join(tail.rstrip().splitlines()[-8:])[-room:].replace("```", "ʼʼʼ")
-            parts.append(head + ("\n```\n" + body + "\n```" if body else "\n-# 출력 없음"))
-        elif t.get("pane"):
-            parts.append(head + (f"\n지금: {_clean(_pane_now(t['desc']))}" if t["desc"] else "\n-# 아직 말 없음"))
-        else:
-            words = _clean(_words_line(marina_board_agents._agent_last_words(tr, t["id"])))[:room]
-            now = f"\n지금: {_clean(_pane_now(t['now']))}" if t.get("now") else ""
-            parts.append(head + now + ("\n" + words if words else ("" if now else "\n-# 아직 말 없음")))
-    if len(parts) == len(tasks) and len("\n".join(parts)) <= 1900:
-        return "\n".join(parts)
-    out, shown, cap = "", 0, 1900 - 16          # 16 = 맨 끝 "… 외 N개" 줄 자리
-    for part in parts:                 # 조각 단위로 자른다 — 코드 펜스가 중간에 끊기지 않게(리뷰 M2)
-        if len(out) + len(part) + 1 > cap:
-            break
-        out += ("\n" if out else "") + part
-        shown += 1
-    if not out:
-        out, shown = parts[0][:cap], 1
-    return out + f"\n… 외 {len(tasks) - shown}개"
-
-
-def interrupt(channel: str, user: str, message: str) -> str:
-    """🛑 → 그 세션에 Esc. 대상 지시 = 기록의 마지막 메시지(누른 메시지가 스레드 상태 줄·옛 메시지여도, 리뷰 I3).
-    진행 훅과 같은 잠금 안에서 한다 — 떼자마자 진행 훅이 다시 달거나, 두 번 눌려 Esc 가 두 번 가지 않게(리뷰 I2·I4)."""
-    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
-    if not rec:
-        return "모르는 채널이야"
-    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    dc = _dc(ms.load_config())
-    if not _allowed(rec, channel, user, dc):
-        return "멈출 권한이 없어"
-    lockf = ms._wait_lock(sd / "activity.lock", timeout=3.0)
-    try:
-        alive, busy = _room_busy(rec)
-        if not busy and not (sd / "question.json").exists():     # 질문 기다리는 중에도 멈출 수 있게
-            return "지금 쉬고 있어"
-        tr = _session_transcript(rec)
-        ids = ms.inbound_messages(tr, ms.room_chans(rec)) if tr else []
-        mid = ids[-1] if ids else ""
-        mark = sd / "interrupted"
-        try:
-            last_mid, last_at = mark.read_text().split()
-            if last_mid == mid and time.time() - float(last_at) < 10:
-                return "이미 멈췄어"
-        except (OSError, ValueError):
-            pass
-        ms.tmux_leave_mode(str(rec["tmux"]))        # 보기 모드면 Esc 가 보기 모드만 끈다
-        ms._tmux("send-keys", "-t", str(rec["tmux"]), "Escape")
-        if sd.is_dir():
-            mark.write_text(f"{mid} {time.time()}\n")
-        # Esc 로 끝난 턴엔 Stop 훅이 안 돈다 — 턴 끝과 같은 정리(달아 둔 표시 전부 떼기·끝 표시 전진)를 여기서(리뷰 B-I2)
-        # 멈춤 표시를 달 채널 — 스레드 지시였으면 그 스레드(_clear_locked 가 장부를 비우기 전에 읽는다)
-        och = str((ms._activity_state(sd).get("chans") or {}).get(mid) or channel) if mid else str(channel)
-        ms._clear_locked(rec, sd, dc, ids)
-        clear_perms(sd, str(channel))                 # 기다리던 권한 요청 버튼도
-        if (sd / "question.json").exists():          # 질문 중에 멈췄으면 그 질문 메시지도 정리
-            import marina_discord_ask
-            marina_discord_ask.done(sd, str(channel), "멈춤")
-        if mid:
-            try:
-                dc.add_reaction(och, mid, "⏹️")
-            except ms.SessionError:
-                pass
-    finally:
-        if lockf:
-            lockf.close()
-    mark_dirty()
-    return "멈췄어"
-
-
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _clean(text: str) -> str:
     """Discord 로 내보내는 셸 출력: 제어문자 제거 + 흔한 비밀 모양 가리기(리뷰 I7)."""
     return ms.clean_output(text)
-_DIM = re.compile(r"\x1b\[2m.*?(?:\x1b\[(?:22|0)?m|$)")
-
-
-def _input_empty_text(line: str) -> bool:
-    """입력창 줄(❯)이 비었나. 흐린 글씨(다음 입력 추천)는 빈 것으로 본다. '❯ 1. Yes' 같은 선택·권한 창은 아니다."""
-    t = _ANSI.sub("", _DIM.sub("", line))
-    i = t.find("❯")
-    return i >= 0 and not t[i + 1:].strip()
-
-
-def _input_empty(tmux: str) -> bool:
-    lines = (ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or "").rstrip().splitlines()
-    box = [ln for ln in lines if "❯" in _ANSI.sub("", ln)]
-    return bool(box) and _input_empty_text(box[-1])
-
-
-_GHOST = re.compile(r"❯[\s\xa0]*\x1b\[2m(.*?)(?:\x1b\[(?:22|0)?m|$)")
-SAY_PREFIX = "marina-say:"
-SUGGEST_MARK = "[Discord 추천 버튼] "
-
-
-def ghost_text(line: str) -> str:
-    """입력창의 흐린 글씨(ESC[2m) = Claude Code 의 다음 입력 추천(실측). 흐리지 않은 글은 쓰던 초안이라 아니다."""
-    m = _GHOST.search(line)
-    return _ANSI.sub("", m.group(1)).strip() if m else ""
-
-
-def run_suggest(tmux: str, channel: str, msg: str, settle: float = 6.0, started: float | None = None) -> None:
-    """턴 끝: 추천이 뜰 틈을 두고 입력창을 읽어, 있으면 마지막 답장에 [▶ 추천] 버튼을 단다.
-    그 사이 새 지시가 와서 지웠으면(suggest-cleared-at) 단 것을 되돌린다(리뷰 I4)."""
-    started = time.time() if started is None else started
-    time.sleep(settle)
-    if not ms.tmux_alive(tmux):
-        return
-    lines = (ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or "").rstrip().splitlines()
-    box = [ln for ln in lines if "❯" in _ANSI.sub("", ln)]
-    text = ghost_text(box[-1]) if box else ""
-    rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(channel)), None)
-    if not text or not rec or not rec.get("stateDir"):
-        return
-    sd = Path(str(rec["stateDir"]))
-    def cleared() -> bool:
-        try:
-            return float((sd / "suggest-cleared-at").read_text()) > started
-        except (OSError, ValueError):
-            return False
-    if cleared() or marina_engine_claude._pane_busy(tmux)[1]:
-        return
-    dc = _dc(ms.load_config())
-    try:
-        dc._req("PATCH", f"/channels/{channel}/messages/{msg}", {"components": [{"type": 1, "components": [
-            {"type": 2, "style": 1, "label": ("▶ " + text)[:80], "custom_id": SAY_PREFIX + str(channel)}]}]})
-    except ms.SessionError:
-        return
-    ms._write_json(sd / "suggest.json", {"text": text, "msg": str(msg)})
-    if cleared():
-        ms.clear_suggest(sd, str(channel), dc)
-
-
 def _spawn_type(tmux: str, text: str, channel: str, mid: str, button: str = "") -> None:
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "type", tmux, text, channel, mid, button],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-
-
-SLEEPING_TEXT = "이 방은 잠들어 있어 — 글을 쓰면 깨어나"
-
-
-def _term_rec(channel: str) -> "dict[str, Any] | None":
-    """터미널을 요청한 개발 세션 기록 — 모르는 채널(지워진 방)·채팅 세션이면 None(ask_terminal 은 개발 세션 전용)."""
-    rec = next((x for x in ms.load_sessions() if channel and str(x.get("channelId")) == channel), None)
-    return None if not rec or rec.get("kind") in ms.CHAT_KINDS else rec
-
-
-def notify_term_done(token: str, data: dict) -> None:
-    """ask_terminal 로 넘긴 명령이 끝났다 — 켜진 세션엔 **내용 없는** 고정 문구만 입력창에(턴 중이면 기다렸다 친다), 꺼진 방은 깨우지 않고
-    채널에 조용한 한 줄. 화면은 사람이 페이지에서 넘길 때만 간다(share_term_screen). 채널 POST 가 429 아닌 4xx 로 실패하면 다시 해도 같으니 닫는다."""
-    channel = str(data.get("channel") or "")
-    rec = _term_rec(channel)
-    if not rec:
-        return
-    if ms.tmux_alive(str(rec.get("tmux") or "")):
-        _spawn_type(str(rec["tmux"]), TERM_DONE_TEXT, channel, "")
-        return
-    try:
-        _dc(ms.load_config())._req("POST", f"/channels/{channel}/messages",
-                                   {"content": TERM_DONE_LINE, "flags": 4096, "allowed_mentions": {"parse": []}})
-    except ms.DiscordError as exc:
-        if exc.code == 429 or exc.code >= 500:
-            raise
-        _log(f"term done: 꺼진 방 알림을 못 올려 닫음({exc.code})")
-
-
-def share_term_screen(token: str) -> dict[str, Any]:
-    """페이지의 [화면 끝 40줄을 세션에 넘기기] — 호출 쪽(서버)이 쿠키 주인·Origin 을 이미 확인했다.
-    끝 40줄을 `[보기]` 와 같은 비밀 가림으로 <상태 폴더>/term-last-<tmux id>.txt(0600)에 쓰고 세션에 두 번째 고정 문구를 친다.
-    돌려줌: {"ok": True} | {"ok": False, "reason": "asleep"(세션 꺼짐) | "failed"}."""
-    import marina_termbridge as tb
-    data = tb._load(token) or {}
-    rec = _term_rec(str(data.get("channel") or ""))
-    if not rec or not rec.get("stateDir"):
-        return {"ok": False, "reason": "failed"}
-    if not ms.tmux_alive(str(rec.get("tmux") or "")):
-        return {"ok": False, "reason": "asleep"}
-    dest = Path(str(rec["stateDir"])) / f"term-last-{str(data['tmux']).removeprefix('term-')}.txt"
-    if not _TERM_PATH_RE.fullmatch(str(dest)):          # 허용 밖 문자가 든 경로는 입력창에 치지 않는다
-        return {"ok": False, "reason": "failed"}
-    if not tb.save_tail(token, dest, clean=ms.clean_output):
-        return {"ok": False, "reason": "failed"}
-    _spawn_type(str(rec["tmux"]), f"{TERM_SHARE_PRE}{dest}{TERM_SHARE_POST}", str(data["channel"]), "")
-    return {"ok": True}
-
-
-def say(channel: str, user: str, message: str = "") -> str:
-    """[▶ 추천] 누름: 한 번만. 허용 명령은 그대로, 글은 '[Discord 추천 버튼]' 을 붙여 입력창에(답은 Discord 로 — 규칙).
-    누른 버튼이 지금 추천의 메시지가 아니면(남은 옛 버튼) 치지 않고 그 버튼을 뗀다(리뷰 I3)."""
-    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
-    if not rec:
-        return "모르는 채널이야"
-    dc = _dc(ms.load_config())
-    if not _allowed(rec, channel, user, dc):
-        return "누를 권한이 없어"
-    if not ms.tmux_alive(str(rec.get("tmux") or "")):
-        return SLEEPING_TEXT
-    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    try:
-        sug = json.loads((sd / "suggest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        sug = {}
-    if message and str(sug.get("msg") or "") != str(message):
-        try:
-            dc._req("PATCH", f"/channels/{channel}/messages/{message}", {"components": []})
-        except ms.SessionError:
-            pass
-        return "지난 추천이라 뗐어" if sug else "지금 누를 추천이 없어"
-    claim = sd / f"suggest.json.{os.getpid()}.{time.time_ns()}"
-    try:
-        os.rename(sd / "suggest.json", claim)      # 먼저 가져간 쪽만 친다 — 두 번 눌러도 한 번(리뷰 I5)
-    except OSError:
-        return "지금 누를 추천이 없어"
-    try:
-        sug = json.loads(claim.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        sug = {}
-    finally:
-        claim.unlink(missing_ok=True)
-    text = str(sug.get("text") or "")
-    # 누른 게 채널에 남게 — 버튼을 '✓ 보냄: …' 회색(못 누름)으로 바꾼다(실사용: 비밀 답장만 떠서 뭘 보냈는지 몰랐다)
-    try:
-        dc._req("PATCH", f"/channels/{channel}/messages/{sug.get('msg')}", {"components": [{"type": 1, "components": [
-            {"type": 2, "style": 2, "label": ("✓ 보냄: " + text)[:80], "custom_id": "marina-said", "disabled": True}]}]} if text
-            else {"components": []})
-    except ms.SessionError:
-        pass
-    if not text:
-        return "지금 누를 추천이 없어"
-    # 봇 답장엔 진행 반응을 달지 않는다(✅ 없음 결정과 맞춤, 리뷰 M5)
-    _spawn_type(str(rec.get("tmux") or ""), text if ms.slash_allowed(text) else SUGGEST_MARK + text, str(channel), "",
-                str(sug.get("msg") or ""))
-    return "입력할게"
-
-
-SLASH_MARK = "[Discord 슬래시] "
-SLASH_COMMANDS = [   # 길드 명령(봇이 켜질 때 등록). 스킬 이름은 자동완성으로
-    {"name": "compact", "description": "이 채널 세션 대화 압축(쉬는 순간 입력)", "type": 1},
-    {"name": "model", "description": "모델 바꾸기", "type": 1, "options": [
-        {"type": 3, "name": "name", "description": "opus · sonnet · haiku · fable …", "required": True, "autocomplete": True}]},
-    {"name": "effort", "description": "생각 깊이 바꾸기", "type": 1, "options": [
-        {"type": 3, "name": "level", "description": "단계", "required": True,
-         "choices": [{"name": x, "value": x} for x in ("low", "medium", "high", "xhigh", "max")]}]},
-    {"name": "stop", "description": "이 채널 세션 작업 멈춤(Esc)", "type": 1},
-    {"name": "skill", "description": "스킬·명령 실행", "type": 1, "options": [
-        {"type": 3, "name": "name", "description": "스킬 이름", "required": True, "autocomplete": True},
-        {"type": 3, "name": "args", "description": "덧붙일 말", "required": False}]},
-]
-MODELS = ("opus", "sonnet", "haiku", "fable", "opusplan", "default")
-
-
-def _claude_home() -> Path:
-    return Path(os.environ.get("MARINA_CLAUDE_HOME") or Path.home() / ".claude")
-
-
-def list_skills(rec: dict[str, Any], query: str = "") -> list[str]:
-    """그 세션에서 쓸 수 있는 스킬·명령 이름(사용자 · 설치된 플러그인 · 프로젝트). 자동완성 최대 25개."""
-    home = _claude_home()
-    names: set[str] = set()
-    def scan(base: Path, prefix: str = "") -> None:
-        for d in (base / "skills").glob("*/SKILL.md"):
-            names.add(prefix + d.parent.name)
-        for f in (base / "commands").glob("*.md"):
-            names.add(prefix + f.stem)
-    scan(home)
-    try:
-        installed = json.loads((home / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins") or {}
-    except (OSError, ValueError, AttributeError):
-        installed = {}
-    for key, entries in installed.items():
-        for e in entries if isinstance(entries, list) else []:
-            if isinstance(e, dict) and e.get("installPath"):
-                scan(Path(str(e["installPath"])), str(key).split("@", 1)[0] + ":")
-    root = Path(str(rec.get("root") or "/nonexistent"))
-    scan(root / ".claude")
-    q = query.strip().lower()
-    hits = sorted(n for n in names if q in n.lower())
-    return sorted(hits, key=lambda n: (not n.lower().startswith(q), n))[:25]
-
-
-def slash_commands() -> list[dict[str, Any]]:
-    """등록할 길드 명령 — /account 선택지는 지금 있는 계정(새 토큰을 넣으면 봇이 다시 뜰 때 반영)."""
-    return SLASH_COMMANDS + [{"name": "account", "description": "이 방 구독 계정 바꾸기(쉬는 순간 같은 대화로 다시 띄움)", "type": 1,
-                              "options": [{"type": 3, "name": "name", "description": "계정", "required": True,
-                                           "choices": [{"name": ms.account_label(n), "value": n} for n in ms.accounts()]},
-                                          {"type": 3, "name": "args", "description": "어디에", "required": False,
-                                           "choices": [{"name": "이 방", "value": "room"},
-                                                       {"name": "이 프로젝트 전체(따로 안 정한 방이 다음에 뜰 때)", "value": "project"},
-                                                       {"name": "기본값(따로 안 정한 방이 다음에 뜰 때)", "value": "default"}]}]}]
-
-
-def _spawn_account_restart(ref: str) -> None:
-    """계정 바꿈 재시작을 뒤에서 — 진행 중 턴만 최대 3분 기다리고 나머지는 강제(account_switch_restart)."""
-    log = ms.marina_home() / "account-restart.log"
-    with open(log, "a") as fh:
-        subprocess.Popen([sys.executable, str(Path(ms.__file__).resolve()), "restart", ref, "--account-switch"],
-                         stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, start_new_session=True)
-
-
-def account_cmd(rec: dict[str, Any], name: str, scope: str = "") -> str:
-    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    try:
-        if scope == "project":
-            ms.set_project_account(str(rec.get("project") or ""), name)
-            return (f"🔑 {rec.get('project')} 프로젝트 계정 = {ms.account_label(name)} — 따로 정하지 않은 방이 다음에 뜰 때부터"
-                    "(지금 떠 있는 방은 그대로, 바로 바꾸려면 그 방에서 /account)")
-        if scope == "default":
-            ms.set_default_account(name)
-            return f"🔑 기본 계정 = {ms.account_label(name)} — 따로 정하지 않은 방이 다음에 깨어날 때부터(지금 떠 있는 방은 그대로)"
-        ms.set_account(sd, name)
-    except ms.SessionError as exc:
-        return str(exc)
-    if not ms.tmux_alive(str(rec.get("tmux") or "")):
-        return f"🔑 이 방 계정 = {ms.account_label(name)} — 다음에 깨어날 때 {ms.account_label(name)} 로 떠"
-    if ms.running_account(sd) == name:
-        return f"🔑 이 방은 이미 {ms.account_label(name)} 로 떠 있어"
-    if marina_discord_restart.restart_status():
-        return (f"🔑 이 방 계정 = {ms.account_label(name)} — 그런데 다른 재시작 대기가 돌고 있어 지금은 못 걸어. "
-                "그게 끝난 뒤 /account 를 한 번 더 쳐 줘(아니면 다음에 깨어날 때 바뀐다)")
-    _spawn_account_restart(f"{rec.get('project')}/{rec.get('task')}")
-    return (f"🔑 이 방 계정 = {ms.account_label(name)} — 지금 턴이 끝나길 최대 3분만 기다리고(셸·대기·에이전트는 안 기다려) 같은 대화로 다시 띄울게. "
-            "바꾼 뒤 첫 턴은 캐시가 없어 문맥을 한 번 다시 읽어")
-
-
-def slash(channel: str, user: str, name: str, value: str = "", args: str = "", message: str = "") -> str:
-    """Discord 슬래시 명령. 기본 명령은 쉬는 순간 입력창에 그대로, 스킬은 '[Discord 슬래시]' 를 붙여(Claude 가 Skill 도구로)."""
-    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
-    if not rec or rec.get("kind") in ms.CHAT_KINDS:
-        return "이 채널은 세션 명령을 안 받아"
-    if not _allowed(rec, channel, user, _dc(ms.load_config())):
-        return "쓸 권한이 없어"
-    if name == "account":
-        if args.strip() in ("default", "project") and str(user) not in owner_ids(ms.load_config()):
-            return "기본·프로젝트 계정은 형만 바꿀 수 있어"
-        return account_cmd(rec, value.strip(), args.strip())
-    if not ms.tmux_alive(str(rec.get("tmux") or "")):
-        return SLEEPING_TEXT
-    if name == "stop":
-        return interrupt(channel, user, "")
-    if name == "skill":
-        if value not in list_skills(rec, value):
-            return f"없는 스킬이야: {value}"
-        text = (SLASH_MARK + f"/{value} " + " ".join(args.split())[:1500]).strip()
-    else:
-        text = f"/{name}" + (f" {value.strip()}" if value.strip() else "")
-        if not ms.slash_allowed(text):
-            return "그 값은 못 넣어"
-    # 보낸 명령을 채널에 남긴다 — 그 메시지에 ⚙️/🗜️ → 입력·실행 끝나면 ✅, 못 하면 ⚠️(실사용: 보냈는지 몰랐다)
-    shown = text[len(SLASH_MARK):] if text.startswith(SLASH_MARK) else text
-    mid = message                        # 봇이 공개로 남긴 명령 응답 — 거기에 ⚙️ → ✅/⚠️
-    if not mid:
-        try:
-            mid = str(_dc(ms.load_config())._req("POST", f"/channels/{channel}/messages", {
-                "content": f"⌨️ `{shown[:300]}` — 쉬는 순간 입력할게", "allowed_mentions": {"parse": []}}).get("id") or "")
-        except ms.SessionError:
-            mid = ""
-    _spawn_type(str(rec.get("tmux") or ""), text, str(channel), mid)
-    return f"⌨️ `{shown[:300]}` — 쉬는 순간 입력할게"
 
 
 def _load_json_dict(path: Path) -> dict[str, Any]:
@@ -1281,319 +861,6 @@ def _load_json_dict(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return d if isinstance(d, dict) else {}
-
-
-def perm(channel: str, user: str, token: str, allow: bool, pick: int = 0) -> str:
-    """권한 요청 [허용]/[거부] — 기다리는 훅이 읽어 결정한다. 먼저 누른 것만(O_EXCL, 리뷰 I1).
-    허용 목록이 빈 채널(역할로 보이는 누구나)은 승인 못 한다 — 메시지와 달리 실행 권한이다(리뷰 I6)."""
-    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
-    if not rec or not re.fullmatch(r"[0-9a-f]{12}", token or ""):
-        return "모르는 요청이야"
-    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    try:
-        allow_from = json.loads((sd / "access.json").read_text(encoding="utf-8"))["groups"][str(channel)].get("allowFrom") or []
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        allow_from = []
-    if not allow_from or not _allowed(rec, channel, user, _dc(ms.load_config())):
-        return "누를 권한이 없어"
-    if pick:                                          # 번호 선택창 버튼(menu-*.json) — 같은 권한 확인을 거친 뒤 화면을 다시 보고 친다
-        try:
-            md = json.loads((sd / f"menu-{token}.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return "이미 끝났거나 없는 요청이야"
-        return marina_discord_panes._menu_answer(rec, sd, token, md, pick) if isinstance(md, dict) else "이미 끝났거나 없는 요청이야"
-    if not (sd / f"perm-{token}.json").exists():
-        return "이미 끝났거나 없는 요청이야"
-    try:
-        pd = json.loads((sd / f"perm-{token}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pd = {}
-    if isinstance(pd, dict) and pd.get("pane"):       # 화면 권한 창 — 기다리는 훅이 없다, 여기서 친다(리뷰 I8: 선점 전에 판정)
-        return marina_discord_panes._pane_answer(rec, sd, token, pd, allow)
-    try:
-        fd = os.open(str(sd / f"perm-{token}.answer"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return "이미 결정됐어"
-    except OSError:
-        return "이미 끝났거나 없는 요청이야"
-    with os.fdopen(fd, "w") as fh:
-        fh.write("allow" if allow else "deny")
-    return "허용했어" if allow else "거부했어"
-
-
-def clear_perms(sd: Path, channel: str) -> None:
-    """멈춤(🛑) 등으로 기다리던 권한 요청이 끝났다 — 버튼과 기록을 정리(리뷰 I2)."""
-    dc = None
-    for f in sd.glob("perm-*.json"):
-        try:
-            msg = str(json.loads(f.read_text(encoding="utf-8")).get("msg") or "")
-        except (OSError, ValueError):
-            msg = ""
-        for x in (f, f.with_suffix(".answer")):
-            try:
-                x.unlink()
-            except OSError:
-                pass
-        if msg:
-            dc = dc or _dc(ms.load_config())
-            try:
-                dc._req("PATCH", f"/channels/{channel}/messages/{msg}", {"components": []})
-            except ms.SessionError:
-                pass
-
-
-# 터미널 끝 알림은 내용 없는 고정 문구 — 화면(prod 조회 결과·토큰이 있을 수 있다)은 사람이 넘길 때만 세션에 간다
-TERM_DONE_TEXT = "[마리나] 터미널에서 넘긴 명령이 끝났어 — 결과는 형이 넘겨 주거나 말해 줄 때까지 기다려."
-TERM_SHARE_PRE = "[마리나] 형이 터미널 화면을 넘겼어: "
-TERM_SHARE_POST = " — 읽고 이어서 해. 내용을 Discord 에 그대로 옮기지 마."
-TERM_SHARE_RE = re.compile(re.escape(TERM_SHARE_PRE) + r"(/[A-Za-z0-9._/-]+/term-last-[0-9a-f]+\.txt)" + re.escape(TERM_SHARE_POST))
-_TERM_PATH_RE = re.compile(r"/[A-Za-z0-9._/-]+/term-last-[0-9a-f]+\.txt")
-TERM_DONE_LINE = "🖥️ 터미널 명령이 끝났어"
-TERM_WATCH_EVERY = 5.0
-
-
-def _room_send_lost(channel: str, text: str) -> None:
-    shown = text[:120] + ("…" if len(text) > 120 else "")
-    try:
-        _dc(ms.load_config()).send_message(channel, f"⚠️ 다른 방이 보낸 글을 끝내 입력창에 못 넣었어(방이 꺼졌거나 오래 바빴어): {shown}")
-    except ms.SessionError as exc:
-        _log(f"room-send 유실 알림 실패 {channel}: {exc}")
-    import marina_discord_wake as mw
-    m = mw.ROOM_FROM.match(text)
-    rec = next((r for r in ms.load_sessions() if str(r.get("channelId")) == str(channel)), None)
-    if m and rec:                                   # 보낸 방에도 — 못 받은 줄 모르고 기다리지 않게
-        marina_discord_panes._room_bounce(m.group(1), f"{rec.get('project')}/{rec.get('task')}", "끝내 입력창에 못 넣었어(꺼졌거나 오래 바빴어)",
-                     text[m.end():], wait=True, lost=True)
-
-
-def typeable(text: str, channel: str = "") -> bool:
-    """`type` 하위명령이 입력창에 칠 수 있는 글 — 추천 버튼·슬래시 표시가 붙은 글, 이어받기·다시 깨우기 안내, 터미널 끝 안내(고정 문구 정확 일치),
-    화면 넘김 안내(고정 앞뒤 + 그 채널 상태 폴더 아래 term-last-<id>.txt 정확 경로 — channel 을 모르면 거절), 허용 명령만."""
-    import marina_discord_wake as mw
-    if text in (TERM_DONE_TEXT, ms.RESUME_TEXT, ms.NUDGE_TEXT, mw.WAKE_LATE_TEXT, ms.KEEPALIVE_TEXT, ms.COMPACT_KEEP_TEXT, ms.CONTINUE_TEXT, ms.FLUSH_TEXT):
-        return True
-    m = TERM_SHARE_RE.fullmatch(text)
-    if m:
-        rec = next((x for x in ms.load_sessions() if channel and str(x.get("channelId")) == str(channel)), None)
-        return bool(rec and rec.get("stateDir")) and os.path.dirname(m.group(1)) == str(rec["stateDir"])
-    if text.startswith(mw.ROOM_SEND_PREFIX):       # room-send 가 바빠서 넘긴 글 — 개발 방(채팅방·로비 아님)에만
-        rec = next((x for x in ms.load_sessions() if channel and str(x.get("channelId")) == str(channel)), None)
-        return bool(rec) and rec.get("kind") not in ms.CHAT_KINDS
-    return ms.slash_allowed(text) or text.startswith((SUGGEST_MARK, SLASH_MARK))
-
-
-def room_send_busy_after(text: str) -> float:
-    """room-send 글은 상대가 계속 바빠도 이만큼 뒤엔 친다(대기열로 들어간다). 그 밖의 글(슬래시·추천)은 쉴 때만."""
-    import marina_discord_wake as mw
-    return mw.ROOM_SEND_BUSY_TYPE_S if text.startswith(mw.ROOM_SEND_PREFIX) else 0.0
-
-
-def type_timeout(text: str) -> float:
-    """추천은 금방 안 쉬면 포기(옛 추천을 나중에 치지 않게), 슬래시·명령은 끝날 때까지 기다린다(리뷰 I5)."""
-    return 120.0 if text.startswith(SUGGEST_MARK) or ms.is_keep_prompt(text) or text == ms.CONTINUE_TEXT else 1800.0
-
-
-def _restore_suggest(channel: str, msg: str, text: str) -> None:
-    """누른 추천을 못 쳤다(세션이 계속 바쁨) — 조용히 사라지지 않게 버튼을 '⚠️ 다시' 로 되살린다(실사용: '둘다해' 유실)."""
-    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
-    if not rec or not rec.get("stateDir"):
-        return
-    try:
-        _dc(ms.load_config())._req("PATCH", f"/channels/{channel}/messages/{msg}", {"components": [{"type": 1, "components": [
-            {"type": 2, "style": 1, "label": ("⚠️ 못 보냄 · 다시: " + text)[:80], "custom_id": SAY_PREFIX + str(channel)}]}]})
-    except ms.SessionError:
-        return
-    ms._write_json(Path(str(rec["stateDir"])) / "suggest.json", {"text": text, "msg": str(msg)})
-
-
-def input_holds(screen: str, text: str) -> "bool | None":
-    """친 글이 입력창에 그대로 남았나 — 마지막 ❯ 줄부터 그 아래 구분선(─) 앞까지(줄바꿈으로 이어진 칸 포함)에 글 머리·꼬리나
-    붙여넣기 표시('[Pasted text')가 있으면 True. 입력창(❯)을 못 찾으면 None(모른다 — 호출자가 '갔다'고 단정하지 않는다).
-    흐린 글씨(ESC[2m = Claude Code 의 다음 입력 추천)는 내가 친 글이 아니다 — 빼고 본다. 방금 보낸 글이 추천으로 되비치면
-    안 들어갔다고 오해해 Enter 를 또 치고, say 는 '넣었는지 모르겠다'로 끝났다(2026-10-16 실측). 화면은 `-e` 로 받아야 한다."""
-    box = _input_box_lines(screen)
-    if box is None:
-        return None
-    if "[Pastedtext" in "".join(_ANSI.sub("", ln).strip() for ln in box).replace(" ", ""):
-        return True                                   # 접힌 긴 글은 흐리든 아니든 남아 있는 것
-    squeezed = "".join(_ANSI.sub("", _DIM.sub("", ln)).strip() for ln in box).replace(" ", "")
-    return any(k in squeezed for k in (text[:12].replace(" ", ""), text[-12:].replace(" ", "")))
-
-
-def _input_box_lines(screen: str) -> "list[str] | None":
-    """마지막 ❯ 줄부터 그 아래 구분선(─) 앞까지(줄바꿈으로 이어진 칸 포함). 입력창이 없으면 None."""
-    lines = screen.splitlines()
-    idx = [i for i, ln in enumerate(lines) if "❯" in _ANSI.sub("", ln)]
-    if not idx:
-        return None
-    tail = lines[idx[-1]:]
-    end = next((i for i, ln in enumerate(tail) if i and _ANSI.sub("", ln).lstrip().startswith("─")), len(tail))  # 구분선 아래는 상태줄
-    return tail[:end]
-
-
-def input_box_text(screen: str) -> "str | None":
-    """입력창에 쓰여 있는 글(흐린 추천 빼고, 줄 앞뒤 공백 정리해 이음). 입력창이 없으면 None."""
-    box = _input_box_lines(screen)
-    if box is None:
-        return None
-    joined = " ".join(_ANSI.sub("", _DIM.sub("", ln)).strip() for ln in box).strip()
-    return joined[joined.find("❯") + 1:].strip() if "❯" in joined else joined
-
-
-STUCK_INPUT = "stuck-input.json"
-STUCK_INPUT_S = 60.0
-
-
-def _human_at_pane(tmux: str, now: float) -> bool:
-    """사람이 그 창을 보고 있나 — 보기·복사 모드이거나, 붙은 터미널에서 최근 STUCK_INPUT_S 안에 키를 쳤으면 True."""
-    if (ms._tmux("display-message", "-p", "-t", tmux, "#{pane_in_mode}").stdout or "").strip() == "1":
-        return True
-    for ln in (ms._tmux("list-clients", "-t", tmux, "-F", "#{client_activity}").stdout or "").split():
-        try:
-            if now - float(ln) < STUCK_INPUT_S:
-                return True
-        except ValueError:
-            continue
-    return False
-
-
-def _stopped_at(sd: Path) -> float:
-    """Discord /stop 이 남긴 멈춘 시각(없으면 0)."""
-    try:
-        return float((sd / "interrupted").read_text().split()[1])
-    except (OSError, ValueError, IndexError):
-        return 0.0
-
-
-def stuck_input_tick(now: "float | None" = None, screen=None, busy=None, enter=None, human=None) -> list[str]:
-    """쉬는 클로드 방 입력창에 마리나가 친 글('[마리나 …')이 60초 넘게 그대로 남아 있으면 Enter 로 보낸다.
-    남아 있으면 입력창이 안 비어 뒤 글이 전부 '못 침'으로 막힌다(2026-11-18 ppojji-launch-dev: 일하는 중 친 글이 대기열에서
-    입력창으로 되돌아와 1시간 넘게 남음). 사람이 쓰던 초안(마리나 머리 없음)·일하는 중·꺼진 방·사람이 보고 치는 창은 건드리지 않는다.
-    /stop 직후(10분 안) 되돌아온 글은 형이 멈춘 것이라 그 글이 바뀔 때까지 보내지 않는다(리뷰 I1)."""
-    now = time.time() if now is None else now
-    screen = screen or (lambda r: ms._tmux("capture-pane", "-p", "-e", "-t", str(r.get("tmux") or "")).stdout or "")
-    busy = busy or _room_busy
-    enter = enter or (lambda r: ms._tmux("send-keys", "-t", str(r.get("tmux") or ""), "Enter"))
-    human = human or (lambda r: _human_at_pane(str(r.get("tmux") or ""), now))
-    sent: list[str] = []
-    for rec in ms.load_sessions():
-        if not marina_engine.engine_of(rec).WATCHES_PANE or not str(rec.get("stateDir") or "") or not str(rec.get("tmux") or ""):
-            continue
-        ref = f"{rec.get('project')}/{rec.get('task')}"
-        try:                          # 방 하나의 예외가 뒤 방을 막지 않게(리뷰 S3)
-            sd = Path(str(rec["stateDir"]))
-            p = sd / STUCK_INPUT
-            alive, working = busy(rec)
-            text = input_box_text(screen(rec)) if alive and not working else None
-            if not text or not text.startswith("[마리나"):
-                p.unlink(missing_ok=True)
-                continue
-            last = _load_json_dict(p)
-            if last.get("text") != text or human(rec):     # 새 글이거나 사람이 만지는 중 — 처음부터 다시 잰다(리뷰 I2·S2)
-                held = last.get("held") if last.get("text") == text else 0 <= now - _stopped_at(sd) < 600
-                ms._write_json(p, {"text": text, "since": now, "held": bool(held)})
-                continue
-            if last.get("held") or now - float(last.get("since") or now) < STUCK_INPUT_S:
-                continue
-            enter(rec)
-            p.unlink(missing_ok=True)
-            sent.append(ref)
-            _log(f"stuck_input {ref}: 입력창에 남은 마리나 글 보냄 {text[:60]!r}")
-        except Exception as exc:
-            _log(f"stuck_input {ref} failed: {type(exc).__name__}: {exc}")
-    return sent
-
-
-def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, settle: float = 3.0,
-              timeout: float = 1800.0, return_after_type: bool = False, busy_after: float = 0.0,
-              guard: "Callable[[], bool] | None" = None) -> bool:
-    """Discord 로 온 /compact·/model X·/effort X: 세션이 쉬고 입력창이 정말 비었을 때만 직접 친다(허용 목록은 훅이 거른다).
-    권한·선택 창이 떠 있으면 Enter 가 '승인'이 되므로 치지 않는다(리뷰 I1). 대기자끼리는 잠금으로 하나씩(리뷰 I6).
-    🗜️/⚙️ → 끝나면 ✅, 못 하면 ⚠️ — 어떤 길로 끝나도 표시가 남지 않게(리뷰 I4).
-    busy_after>0(room-send 글): 그만큼 기다려도 안 쉬면 바빠도 빈 입력창에 친다 — 클로드는 일하는 중 친 글을 대기열로 받아 다음 틈에 읽는다.
-    쉬길 30분 기다리다 버리면 긴 서브에이전트를 돌리는 방엔 메인 방 지시가 영영 안 들어간다(2026-11-04 image-admin-assets 10건 유실)."""
-    import fcntl
-    emoji, ok, lockf = ms.slash_emoji(cmd), False, None
-    dc = None
-    try:
-        dc = _dc(ms.load_config()) if mid else None
-        if dc is not None:
-            try:
-                dc.add_reaction(channel, mid, emoji)
-            except ms.SessionError:
-                pass
-        end = time.time() + timeout
-        rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(channel)), {})
-        sd = Path(str(rec.get("stateDir") or ms.marina_home()))
-        lockf = open(sd / "slash.lock", "w")
-        eng = marina_engine.engine_of(rec)        # 화면·입력창 판정은 방 엔진 것
-
-        while True:
-            try:
-                fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.time() > end:
-                    return False
-                time.sleep(poll)
-        time.sleep(settle)                   # Claude 가 '실행할게' 답하고 턴을 끝낼 틈
-        typed, waited_from = False, time.time()
-        while time.time() < end:
-            alive, busy = _room_busy({**rec, "tmux": tmux})       # 넘겨받은 tmux 로 본다(rec 가 {} 일 수 있다 — 클로드 길)
-            if not alive:
-                return False
-            ms.tmux_leave_mode(tmux)
-            if busy and busy_after > 0 and time.time() - waited_from >= busy_after:
-                busy = False                 # 빈 입력창(❯ 뒤 공백 — 권한·선택 창 '❯ 1. Yes' 는 아님)에만 친다
-            if not busy and eng.input_empty(tmux):
-                if guard is not None and not guard():
-                    _log(f"type {tmux}: 정할 때와 달라져 포기 {cmd[:40]!r}")
-                    return False             # 치기 직전 마지막 확인(사람이 말했거나 터미널로 봄)
-                ms._tmux("send-keys", "-t", tmux, "-l", cmd)
-                # 글과 Enter 가 한꺼번에 들어가면 붙여넣기로 보고 Enter 를 줄바꿈으로 먹는다(실사용: '입력함' 인데 안 보내짐)
-                time.sleep(float(os.environ.get("MARINA_ENTER_DELAY") or 0.6))
-                ms._tmux("send-keys", "-t", tmux, "Enter")
-                typed = True
-                time.sleep(1.5)
-                after = ms._tmux("capture-pane", "-p", *eng.CAPTURE_ARGS, "-t", tmux).stdout or ""
-                for _ in range(3):                       # Enter 가 붙여넣기 줄바꿈으로 먹히면 글이 입력창에 남는다 — 남아 있는 동안 Enter 를 다시(최대 3번)
-                    if eng.input_holds_text(after, cmd) is not True:
-                        break
-                    ms._tmux("send-keys", "-t", tmux, "Enter")
-                    _log(f"type {tmux}: 입력창에 남아 Enter 다시")
-                    time.sleep(1.5)
-                    after = ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or ""
-                _log(f"type {tmux}: 입력함 {cmd[:60]!r} · 화면 끝: "
-                     f"{' | '.join(_ANSI.sub('', after).rstrip().splitlines()[-6:])[:400]!r}")
-                if return_after_type:            # room-send: 상대 턴이 끝나길 기다리면 보낸 방의 도구 호출이 그동안 묶인다
-                    ok = True
-                    return True
-                break
-            time.sleep(poll)
-        if not typed:
-            _log(f"type {tmux}: 못 침(쉬는 순간이 안 옴) {cmd[:60]!r}")
-            return False
-        seen, start = False, time.time()
-        while time.time() < end:             # 명령이 돌기 시작했다가(짧으면 못 볼 수도) 끝날 때까지
-            time.sleep(poll)
-            alive, busy = _room_busy({**rec, "tmux": tmux})       # 넘겨받은 tmux 로 본다(rec 가 {} 일 수 있다 — 클로드 길)
-            if not alive:
-                return typed
-            seen = seen or busy
-            if not busy and (seen or time.time() - start > 10 * poll):
-                ok = True
-                break
-        return typed          # 친 것까지가 성공 — 그 턴이 길어 끝을 못 봐도 입력은 들어갔다(리뷰 C1)
-    finally:
-        if dc is not None:
-            for fn, e in ((dc.remove_reaction, emoji), (dc.add_reaction, "✅" if ok else "⚠️")):
-                try:
-                    fn(channel, mid, e)
-                except ms.SessionError:
-                    pass
-        if lockf:
-            lockf.close()
-        mark_dirty()
 
 
 # ── 봇 프로세스·데몬 루프 ────────────────────────────────────────────────────
@@ -1764,7 +1031,7 @@ class Loop:
         self.last_vsweep = -3600.0       # 보기 기록 정리(원본이 7일 넘게 없는 것) — 한 시간마다
         self.vnext = 0.0                 # 포트를 못 열었으면 이 시각 전엔 다시 안 시도
         self.last_tsweep = -60.0         # 터미널 넘기기 정리(미개봉 10분·무활동 30분) — 1분마다
-        self.last_twatch = -TERM_WATCH_EVERY   # 터미널 넘기기 끝 감지 — 5초마다
+        self.last_twatch = -marina_discord_input.TERM_WATCH_EVERY   # 터미널 넘기기 끝 감지 — 5초마다
         self.idler: Any = None           # 쉰 방 내리기(marina_discord_idle.Idler) — 속도 제한(20초 표본·1분에 하나)은 Idler 안
         self.born = time.time()          # 이 데몬이 뜬 시각 — 쉰 방 내리기는 그 뒤 글 이벤트를 받은 표식이 있어야 동작
 
@@ -1836,7 +1103,7 @@ class Loop:
         self.stop_view()
         if now < self.vnext:
             return
-        srv = mv.ViewServer(port, base, on_share=share_term_screen)
+        srv = mv.ViewServer(port, base, on_share=marina_discord_input.share_term_screen)
         if srv.start():
             self.vsrv = srv
             _log(f"view server: 127.0.0.1:{srv.port}")
@@ -1863,13 +1130,13 @@ class Loop:
 
     def watch_term(self, now: float) -> None:
         """넘긴 명령이 끝났는지 5초마다 본다(페이지가 안 열려 있어도). 끝났으면 요청한 세션에 한 번 알린다."""
-        if now - self.last_twatch < TERM_WATCH_EVERY:
+        if now - self.last_twatch < marina_discord_input.TERM_WATCH_EVERY:
             return
         self.last_twatch = now
         import marina_termbridge as tb
         for token, data in tb.watch(now):
             try:
-                notify_term_done(token, data)
+                marina_discord_input.notify_term_done(token, data)
                 tb.mark_notified(token)
             except Exception as exc:     # 한 터미널의 실패가 나머지를 막지 않는다 — 알렸다고 안 적었으니 다음 훑기에 다시
                 _log(f"term done notify failed: {exc!r}")
@@ -1981,7 +1248,7 @@ class Loop:
             except Exception as exc:
                 _log(f"orphan_wait failed: {type(exc).__name__}: {exc}")
             try:
-                stuck_input_tick(now)
+                marina_discord_input.stuck_input_tick(now)
             except Exception as exc:
                 _log(f"stuck_input failed: {type(exc).__name__}: {exc}")
         if should_render(now, self.last_render, dirty_mtime(), light["anyBusy"]):
@@ -2119,50 +1386,50 @@ def main(argv: list[str]) -> int:
         a.channel = ms.room_channel(a.channel)        # 포럼 글 안에서 누른 것 — 봇은 글 id 를 넘기고 방은 장부가 안다
     if a.cmd == "perm":
         try:
-            print(perm(a.channel, a.user, a.token, a.allow, a.pick))
+            print(marina_discord_slash.perm(a.channel, a.user, a.token, a.allow, a.pick))
         except ms.SessionError as exc:
             print(str(exc))
         return 0
     if a.cmd == "slash-cmd":
         try:
-            print(slash(a.channel, a.user, a.name, a.value, a.args, a.message))
+            print(marina_discord_slash.slash(a.channel, a.user, a.name, a.value, a.args, a.message))
         except ms.SessionError as exc:
             print(str(exc))
         return 0
     if a.cmd == "skills":
         rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(a.channel)), None)
-        print(json.dumps(list_skills(rec, a.query) if rec and rec.get("kind") not in ms.CHAT_KINDS else [], ensure_ascii=False))
+        print(json.dumps(marina_discord_slash.list_skills(rec, a.query) if rec and rec.get("kind") not in ms.CHAT_KINDS else [], ensure_ascii=False))
         return 0
     if a.cmd == "commands":
-        print(json.dumps(slash_commands(), ensure_ascii=False))
+        print(json.dumps(marina_discord_slash.slash_commands(), ensure_ascii=False))
         return 0
     if a.cmd == "say":
         try:
-            print(say(a.channel, a.user, a.message))
+            print(marina_discord_input.say(a.channel, a.user, a.message))
         except ms.SessionError as exc:
             print(str(exc))
         return 0
     if a.cmd == "suggest":
-        run_suggest(a.tmux, a.channel, a.msg, started=a.started)
+        marina_discord_input.run_suggest(a.tmux, a.channel, a.msg, started=a.started)
         return 0
     if a.cmd == "type":
-        if typeable(a.text, a.channel):
+        if marina_discord_input.typeable(a.text, a.channel):
             keep = ms.is_keep_prompt(a.text) or a.text == ms.CONTINUE_TEXT     # 이어서는 사람 글처럼 다루지만 입력은 같은 확인·기록 경로
             krec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(a.channel)), None) if keep else None
             if keep:
                 import marina_discord_idle as mi
-            typed = run_slash(a.tmux, a.text, a.channel, a.mid,
-                              timeout=float(os.environ.get("MARINA_TYPE_TIMEOUT") or type_timeout(a.text)),
-                              busy_after=room_send_busy_after(a.text),
+            typed = marina_discord_slash.run_slash(a.tmux, a.text, a.channel, a.mid,
+                              timeout=float(os.environ.get("MARINA_TYPE_TIMEOUT") or marina_discord_input.type_timeout(a.text)),
+                              busy_after=marina_discord_input.room_send_busy_after(a.text),
                               return_after_type=keep,       # 캐시 손쓰기는 치기만 하고 끝을 기다리지 않는다(slash.lock 을 오래 쥐지 않게)
                               guard=(lambda: bool(krec) and mi.keep_guard(krec, a.text)) if keep else None)
             if keep and typed and krec:
                 mi.keep_done(krec)                          # 친 것까지가 성공 — 그제야 기준 시각을 적는다
             import marina_discord_wake as mw
             if not typed and a.text.startswith(mw.ROOM_SEND_PREFIX):        # room-send 글이 끝내 안 들어갔다 — 조용히 사라지지 않게 대상 채널에 알린다
-                _room_send_lost(a.channel, a.text)
+                marina_discord_input._room_send_lost(a.channel, a.text)
             if not typed and a.button:
-                _restore_suggest(a.channel, a.button, a.text[len(SUGGEST_MARK):] if a.text.startswith(SUGGEST_MARK) else a.text)
+                marina_discord_input._restore_suggest(a.channel, a.button, a.text[len(marina_discord_input.SUGGEST_MARK):] if a.text.startswith(marina_discord_input.SUGGEST_MARK) else a.text)
         return 0
     if a.cmd == "new-from-text":
         # 봇이 띄운 python 의 PATH 는 짧다(<bun>:/usr/bin:/bin) — claude·tmux·git 을 찾게 데몬과 같은 경로로 보강
@@ -2171,16 +1438,16 @@ def main(argv: list[str]) -> int:
         return 0
     if a.cmd == "view":
         try:
-            print(view(a.channel, a.user))
+            print(marina_discord_input.view(a.channel, a.user))
         except ms.SessionError as exc:
             print(str(exc))
         return 0
     if a.cmd == "slash":
         if ms.slash_allowed(a.command):
-            run_slash(a.tmux, a.command, a.channel, a.message)
+            marina_discord_slash.run_slash(a.tmux, a.command, a.channel, a.message)
         return 0
     try:
-        print(interrupt(a.channel, a.user, a.message))
+        print(marina_discord_input.interrupt(a.channel, a.user, a.message))
         return 0
     except ms.SessionError as exc:
         print(str(exc), file=sys.stderr)

@@ -396,6 +396,7 @@ def force_restart(refs: list[str], log: Any = None) -> tuple[list[str], list[str
 
 def _drop_pending_prompts(rec: dict[str, Any]) -> None:
     """죽은 세션이 남긴 질문·권한 버튼과 기록을 정리한다(기존 정리 함수 — 버튼은 늦게 눌러도 소용없다)."""
+    import marina_discord_slash
     import marina_discord_bot as mb
     sd, ch = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("channelId") or "")
     if not sd.is_dir():
@@ -407,7 +408,7 @@ def _drop_pending_prompts(rec: dict[str, Any]) -> None:
     except Exception:
         pass
     try:
-        mb.clear_perms(sd, ch)
+        marina_discord_slash.clear_perms(sd, ch)
     except Exception:
         pass
 

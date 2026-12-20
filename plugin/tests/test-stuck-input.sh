@@ -11,6 +11,7 @@ msess new proj feat/a --no-start >/dev/null 2>&1 || fail "new"
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 fails = []
 def check(cond, msg):
     if not cond: fails.append(msg)
@@ -21,15 +22,15 @@ def screen(box, dim=False, more=True):
     return "\n".join(["⏺ 끝났어", SEP, f"❯ {body}"] + (["  이어지는 줄"] if more else []) + [SEP, "  ⏵⏵ bypass permissions on"])
 
 STUCK = screen("[마리나 · story-chat/glamchat 방에서] 받았습니다: 094d936db")
-check(mb.input_box_text(STUCK).startswith("[마리나"), f"입력창 글 읽기: {mb.input_box_text(STUCK)!r}")
-check(mb.input_box_text(screen("", more=False)) == "", "빈 입력창")
-check(mb.input_box_text(screen("다음 할 일 추천", dim=True, more=False)) == "", "흐린 추천은 글 아님")
-check(mb.input_box_text("아무것도 없음") is None, "입력창 못 찾음")
+check(marina_discord_input.input_box_text(STUCK).startswith("[마리나"), f"입력창 글 읽기: {marina_discord_input.input_box_text(STUCK)!r}")
+check(marina_discord_input.input_box_text(screen("", more=False)) == "", "빈 입력창")
+check(marina_discord_input.input_box_text(screen("다음 할 일 추천", dim=True, more=False)) == "", "흐린 추천은 글 아님")
+check(marina_discord_input.input_box_text("아무것도 없음") is None, "입력창 못 찾음")
 
 entered = []
 state = {"scr": STUCK, "busy": False, "alive": True, "human": False}
 def tick(now):
-    return mb.stuck_input_tick(now, screen=lambda r: state["scr"], busy=lambda r: (state["alive"], state["busy"]),
+    return marina_discord_input.stuck_input_tick(now, screen=lambda r: state["scr"], busy=lambda r: (state["alive"], state["busy"]),
                                enter=lambda r: entered.append(r["task"]), human=lambda r: state["human"])
 T = 1000.0
 check(tick(T) == [] and not entered, "처음 본 건 기다림")
@@ -67,9 +68,9 @@ from pathlib import Path
 sd = Path(ms.find_session("proj/feat/a")["stateDir"])
 (sd / "interrupted").write_text(f"m1 {_t.time() - 30}\n")
 state["scr"] = screen("[마리나 · 멈춘 뒤 돌아온 글]")
-check(mb.stuck_input_tick(None, screen=lambda r: state["scr"], busy=lambda r: (True, False),
+check(marina_discord_input.stuck_input_tick(None, screen=lambda r: state["scr"], busy=lambda r: (True, False),
                           enter=lambda r: entered.append(1), human=lambda r: False) == [], "멈춘 직후 첫 tick")
-check(mb.stuck_input_tick(_t.time() + 120, screen=lambda r: state["scr"], busy=lambda r: (True, False),
+check(marina_discord_input.stuck_input_tick(_t.time() + 120, screen=lambda r: state["scr"], busy=lambda r: (True, False),
                           enter=lambda r: entered.append(1), human=lambda r: False) == [] and not entered, "/stop 뒤 돌아온 글은 안 보냄")
 
 if fails:

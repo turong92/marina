@@ -17,6 +17,7 @@ import json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_slash
 import marina_discord_failover
 import marina_discord_restart
 import marina_board
@@ -120,21 +121,21 @@ ms.set_account(sd, "b")
 
 # ── /account ──
 restarted = []
-mb._spawn_account_restart = lambda ref: restarted.append(ref)
+marina_discord_slash._spawn_account_restart = lambda ref: restarted.append(ref)
 ms.set_default_account("a")
-r = mb.slash(ch, "U1", "account", "b", "")
+r = marina_discord_slash.slash(ch, "U1", "account", "b", "")
 check(ms.account_of(sd) == "b" and "B" in r and not restarted, f"잠든 방: 정하기만(다음에 깨면 b): {r} {restarted}")
 ms.cmd_start("proj/feat/a"); time.sleep(0.3)
-r = mb.slash(ch, "U1", "account", "a", "")
+r = marina_discord_slash.slash(ch, "U1", "account", "a", "")
 check(ms.account_of(sd) == "a" and restarted == ["proj/feat/a"], f"떠 있으면 안전 재시작 예약: {r} {restarted}")
 mb.owner_ids = lambda cfg: ["U1"]
 _al = mb._allowed; mb._allowed = lambda *a: True
-check("형만" in mb.slash(ch, "U9", "account", "b", "default"), "기본 계정은 형만")
+check("형만" in marina_discord_slash.slash(ch, "U9", "account", "b", "default"), "기본 계정은 형만")
 mb._allowed = _al
-r = mb.slash(ch, "U1", "account", "b", "default")
+r = marina_discord_slash.slash(ch, "U1", "account", "b", "default")
 check(ms.default_account() == "b" and ms.account_of(sd) == "a", f"default: 기본만 바꾼다: {r}")
-check("없는" in mb.slash(ch, "U1", "account", "zz", ""), "없는 계정")
-cmds = json.loads(json.dumps(mb.slash_commands()))
+check("없는" in marina_discord_slash.slash(ch, "U1", "account", "zz", ""), "없는 계정")
+cmds = json.loads(json.dumps(marina_discord_slash.slash_commands()))
 acc = next((c for c in cmds if c["name"] == "account"), None)
 check(acc and [x["value"] for x in acc["options"][0]["choices"]] == ["a", "b"], f"/account 선택지 = 계정 목록: {acc}")
 
@@ -187,11 +188,11 @@ state["fail"] = False
 # 6) 슬래시 응답은 '쉬면'이 아니라 바로/최대 3분
 import subprocess as _sp
 spawned = []
-mb._spawn_account_restart = lambda ref: spawned.append(ref)
+marina_discord_slash._spawn_account_restart = lambda ref: spawned.append(ref)
 ms.set_account(sd, "a")
 marina_discord_restart.restart_status = lambda *a, **k: None
 ms.running_account = lambda d: "b"
-r = mb.slash(ch, "U1", "account", "a", "")
+r = marina_discord_slash.slash(ch, "U1", "account", "a", "")
 check(spawned == ["proj/feat/a"] and "3분" in r and "쉬면" not in r, f"슬래시 응답: {r}")
 
 # ── 사용량: 헤더 → 창 ──
@@ -265,7 +266,7 @@ top = json.dumps(mb.render(snap)[0], ensure_ascii=False)
 check("R 주간" in top and "T 주간" in top and "A 주간" not in top, f"사용량 줄 계정 글자: {top}")
 check(ms.account_label("c") == "C", "labels 에 없는 계정은 이름 대문자")
 # 나머지 표시도 같은 글자(형 2026-12-08 "abc 저거 다 빼야 직관적이지") — /account 선택지 이름, 계정 바꿈 답
-acc = [c for c in mb.slash_commands() if c["name"] == "account"][0]
+acc = [c for c in marina_discord_slash.slash_commands() if c["name"] == "account"][0]
 check({x["name"]: x["value"] for x in acc["options"][0]["choices"]}.get("T") == "b", f"/account 선택지 = 계정 글자: {acc['options'][0]['choices']}")
 import inspect
 src = inspect.getsource(mb)

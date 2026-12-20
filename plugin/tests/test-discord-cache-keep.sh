@@ -15,6 +15,7 @@ import datetime, json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_discord_restart
 import marina_engine_claude
 import marina_discord_idle as mi
@@ -163,7 +164,7 @@ ms.tmux_alive = real_alive
 check(ksf(H0 + 55 * MIN) == [ms.COMPACT_KEEP_TEXT], "복구되면 동작")
 # ── 내리기와의 관계: 진행 문서가 열린 방은 8시간 전엔(컴팩트 전엔) 2시간에 안 내린다 ──
 mw.mark_seen()
-mb._input_empty = lambda n: True; mi._pane_tail = lambda n: ""
+marina_discord_input._input_empty = lambda n: True; mi._pane_tail = lambda n: ""
 mw.allow_list = lambda r: []
 (sd / "keep.json").unlink(missing_ok=True)
 A = 2 * H
@@ -189,9 +190,9 @@ check(not (sd / "activity-at").exists(), "캐시 유지 글은 입력 중 표시
 ms.hook_prompt({"hook_event_name": "UserPromptSubmit", "prompt": "진짜 말", "transcript_path": str(tr)})
 check((sd / "turn-at").read_text() != "111", "사람 글은 turn-at 을 쓴다")
 # ── 입력 허용 ──
-check(mb.typeable(ms.KEEPALIVE_TEXT, rec["channelId"]) and mb.typeable(ms.COMPACT_KEEP_TEXT, rec["channelId"]), "type 이 두 글을 친다")
-check(not mb.typeable(ms.COMPACT_KEEP_TEXT + " 그리고 rm", rec["channelId"]), "고정 문구 정확 일치만")
-check(mb.type_timeout(ms.KEEPALIVE_TEXT) <= 300, "캐시 유지 글은 오래 기다리지 않는다")
+check(marina_discord_input.typeable(ms.KEEPALIVE_TEXT, rec["channelId"]) and marina_discord_input.typeable(ms.COMPACT_KEEP_TEXT, rec["channelId"]), "type 이 두 글을 친다")
+check(not marina_discord_input.typeable(ms.COMPACT_KEEP_TEXT + " 그리고 rm", rec["channelId"]), "고정 문구 정확 일치만")
+check(marina_discord_input.type_timeout(ms.KEEPALIVE_TEXT) <= 300, "캐시 유지 글은 오래 기다리지 않는다")
 check(ms.KEEPALIVE_TEXT.startswith(ms.KEEPALIVE_MARK) and ms.COMPACT_KEEP_TEXT.startswith("/compact "), "문구 형식")
 # ── 리뷰 반영 ──
 tr.write_text(base)
@@ -244,7 +245,7 @@ check(ks(H0 + 30 * MIN) == [] and ks(H0 + 75 * MIN) == [] and ks(H0 + 8 * H + MI
 ms.load_sessions = real_find
 blockers[0] = []
 # 2) 컴팩트 입력은 120초만 기다리고, 치기만 하고 끝을 기다리지 않는다(slash.lock 을 오래 쥐지 않게)
-check(mb.type_timeout(ms.COMPACT_KEEP_TEXT) <= 120, "컴팩트 입력 대기 120초")
+check(marina_discord_input.type_timeout(ms.COMPACT_KEEP_TEXT) <= 120, "컴팩트 입력 대기 120초")
 # 4) keepalive-turn 표식은 시각이 있고 10분 안일 때만 Stop 정리를 건너뛴다
 (sd / "stopped-at").write_text("222")
 (sd / "keepalive-turn").write_text(f"{time.time() - 1200}\n")
@@ -281,7 +282,7 @@ marina_engine_claude._pane_busy = real_busy
 check(ks(H0 + 9 * MIN) == [ms.CONTINUE_TEXT], f"압축 끝(경계)+쉼 → 이어서 한 줄: {typed}")
 check("continueAfter" not in keep_json() or keep_json().get("continueAfter") is None, "이어서를 친 뒤 표시를 지운다")
 check(ks(H0 + 10 * MIN) == [] and ks(H0 + 11 * MIN) == [], "이어서는 한 번만")
-check(mb.typeable(ms.CONTINUE_TEXT, rec["channelId"]) and not mb.typeable(ms.CONTINUE_TEXT + " 그리고 rm", rec["channelId"]), "type 이 이어서 문구를 친다(정확 일치만)")
+check(marina_discord_input.typeable(ms.CONTINUE_TEXT, rec["channelId"]) and not marina_discord_input.typeable(ms.CONTINUE_TEXT + " 그리고 rm", rec["channelId"]), "type 이 이어서 문구를 친다(정확 일치만)")
 check(not ms.is_keep_prompt(ms.CONTINUE_TEXT), "이어서는 일을 다시 시작하는 턴 — 사람 글처럼 다룬다")
 # 30분 안에 경계가 안 생기면(압축 실패) 이어서 없이 표시만 지운다
 reset_room(); ctx[0] = 90.0
@@ -363,7 +364,7 @@ attached[0] = False
 (sd / "turn-at").write_text(str(t + 6 * MIN))
 check(mi.keep_guard(rec_now, ms.CONTINUE_TEXT) is False, "I3: 입력 직전 사람이 말했으면 포기")
 (sd / "turn-at").write_text(str(T0))
-check(mb.type_timeout(ms.CONTINUE_TEXT) <= 120, "I4: 이어서 입력 대기 120초")
+check(marina_discord_input.type_timeout(ms.CONTINUE_TEXT) <= 120, "I4: 이어서 입력 대기 120초")
 # I2: continueAfter 가 남은 방은 압축 판정을 건너뛴다
 reset_room(); ctx[0] = 90.0
 (sd / "keep.json").write_text(json.dumps({"continueAfter": H0 + 1}))

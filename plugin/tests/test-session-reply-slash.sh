@@ -14,6 +14,8 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_slash
+import marina_discord_input
 import marina_engine_claude
 fd = Path(sys.argv[1])
 fails = []
@@ -122,7 +124,7 @@ def fake_busy(name):
     v = next(states, False); seen_at_type.append(v); return (True, v)
 marina_engine_claude._pane_busy = fake_busy
 n = len(log())
-mb.run_slash(rec["tmux"], "/compact", ch, "5002", poll=0.05, settle=0)
+marina_discord_slash.run_slash(rec["tmux"], "/compact", ch, "5002", poll=0.05, settle=0)
 time.sleep(0.3)
 pane = subprocess.run(base + ["capture-pane", "-p", "-t", rec["tmux"]], capture_output=True, text=True).stdout
 check("/compact" in pane, f"입력창에 쳤다: {pane!r}")
@@ -131,17 +133,17 @@ check(any(x["m"] == "PUT" and "/messages/5002/reactions/%F0%9F%97%9C" in x["p"] 
 check(any(x["m"] == "PUT" and "/messages/5002/reactions/%E2%9C%85" in x["p"] for x in log()[n:])
       and any(x["m"] == "DELETE" and "/messages/5002/reactions/%F0%9F%97%9C" in x["p"] for x in log()[n:]), "끝나면 🗜️ → ✅")
 # 입력창이 정말 비었을 때만 친다 — 권한 확인창(❯ 1. Yes)에 Enter 가 가면 승인돼 버린다, 쓰던 초안 뒤에 붙지 않게(리뷰 I1)
-check(mb._input_empty_text("❯ \x1b[2m/compact\x1b[22m") is True, "흐린 추천 글씨는 빈 입력창")
-check(mb._input_empty_text("❯ ") is True, "빈 입력창")
-check(mb._input_empty_text("❯ 1. Yes") is False, "선택·권한 창")
-check(mb._input_empty_text("❯ 쓰던 초안") is False, "쓰던 초안")
+check(marina_discord_input._input_empty_text("❯ \x1b[2m/compact\x1b[22m") is True, "흐린 추천 글씨는 빈 입력창")
+check(marina_discord_input._input_empty_text("❯ ") is True, "빈 입력창")
+check(marina_discord_input._input_empty_text("❯ 1. Yes") is False, "선택·권한 창")
+check(marina_discord_input._input_empty_text("❯ 쓰던 초안") is False, "쓰던 초안")
 subprocess.run(base + ["kill-session", "-t", rec["tmux"]], capture_output=True)
 subprocess.run(base + ["new-session", "-d", "-s", rec["tmux"], "sh", "-c",
                        "printf 'Do you want to proceed?\n❯ 1. Yes\n  2. No\n'; exec cat -v"], check=True)
 time.sleep(0.5)
 marina_engine_claude._pane_busy = lambda name: (True, False)
 n = len(log())
-mb.run_slash(rec["tmux"], "/compact", ch, "5003", poll=0.05, settle=0, timeout=0.5)
+marina_discord_slash.run_slash(rec["tmux"], "/compact", ch, "5003", poll=0.05, settle=0, timeout=0.5)
 time.sleep(0.3)
 pane = subprocess.run(base + ["capture-pane", "-p", "-t", rec["tmux"]], capture_output=True, text=True).stdout
 check("/compact" not in pane and "^M" not in pane, f"권한 창엔 아무 키도 안 보낸다: {pane!r}")
@@ -160,7 +162,7 @@ def spy(*a):
         active[0] += 1; overlap[0] |= active[0] > 1; time.sleep(0.05); active[0] -= 1
     return orig_tmux(*a)
 ms._tmux = spy
-ts = [threading.Thread(target=mb.run_slash, args=(rec["tmux"], c, ch, m), kwargs=dict(poll=0.02, settle=0, timeout=2))
+ts = [threading.Thread(target=marina_discord_slash.run_slash, args=(rec["tmux"], c, ch, m), kwargs=dict(poll=0.02, settle=0, timeout=2))
       for c, m in (("/compact", "6001"), ("/effort high", "6002"))]
 [t.start() for t in ts]; [t.join(10) for t in ts]
 ms._tmux = orig_tmux
@@ -173,7 +175,7 @@ time.sleep(0.5)
 subprocess.run(base + ["copy-mode", "-t", rec["tmux"]], check=True)
 check(subprocess.run(base + ["display", "-p", "-t", rec["tmux"], "#{pane_in_mode}"], capture_output=True, text=True).stdout.strip() == "1", "준비: 보기 모드")
 os.environ["MARINA_ENTER_DELAY"] = "0.1"
-ok = mb.run_slash(rec["tmux"], "/compact", ch, "", poll=0.05, settle=0, timeout=3)
+ok = marina_discord_slash.run_slash(rec["tmux"], "/compact", ch, "", poll=0.05, settle=0, timeout=3)
 time.sleep(0.3)
 pane = subprocess.run(base + ["capture-pane", "-p", "-t", rec["tmux"]], capture_output=True, text=True).stdout
 check(ok and "/compact" in pane, f"보기 모드에서 빠져나와 입력: {ok} {pane!r}")

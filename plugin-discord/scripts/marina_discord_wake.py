@@ -15,6 +15,8 @@ from typing import Any
 import marina_session as ms
 import marina_board_agents
 import marina_discord_bot as mb
+import marina_discord_slash
+import marina_discord_input
 import marina_discord_restart
 import marina_engine
 
@@ -433,7 +435,7 @@ def _clean(message: str) -> str:
 def _left_in_input(tmux: str, text: str) -> bool:
     """친 글이 입력창에 그대로 남았나 — 마지막 ❯ 줄부터 끝까지(줄바꿈으로 이어진 칸 포함)에 글 머리·꼬리나 붙여넣기 표시가 있으면 True.
     입력창을 못 찾으면(화면을 못 읽음) 애매하니 True — '갔다' 고 단정하지 않는다(안 갔는데 갔다고 하는 쪽이 더 나쁘다)."""
-    return mb.input_holds(ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or "", text) is not False
+    return marina_discord_input.input_holds(ms._tmux("capture-pane", "-p", "-e", "-t", tmux).stdout or "", text) is not False
 
 
 def say(ref: str, message: str, source: str = "say") -> str:
@@ -459,7 +461,7 @@ def say(ref: str, message: str, source: str = "say") -> str:
             if not ms.tmux_alive(tmux):
                 raise ms.SessionError(f"{name}: 방을 못 띄웠어 — {(failed[0] if failed else '알 수 없는 이유')[:200]}")
     # 이미 떠 있다 — 잠금은 놓고(쉬는 순간을 기다리는 동안 재시작·깨우기를 막지 않게) 입력창에 친다
-    if not mb.run_slash(tmux, text, str(rec["channelId"]), "", timeout=mb.type_timeout(text)):
+    if not marina_discord_slash.run_slash(tmux, text, str(rec["channelId"]), "", timeout=marina_discord_input.type_timeout(text)):
         raise ms.SessionError(f"{name}: 입력창에 못 쳤어(계속 바쁘거나 꺼짐)")
     # 한 번이라도 입력창이 비어 보이면 들어간 것. 끝까지 남아 있으면(또는 화면을 못 읽어 애매하면) 확인 못 한 쪽 — 들어갔다고 지어내지 않는다
     for i in range(SAY_CHECK_TRIES):

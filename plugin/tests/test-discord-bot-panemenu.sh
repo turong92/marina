@@ -16,6 +16,7 @@ import json, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_slash
 import marina_discord_panes
 fd, tmp = Path(sys.argv[1]), Path(sys.argv[2])
 fails = []
@@ -64,7 +65,7 @@ check(len(files) == 1 and files[0].get("msg"), f"기록: {files}")
 
 # ② 버튼 → 화면이 같을 때만 커서를 옮겨 Enter
 tok = files[0]["token"]
-r = mb.perm(ch, "U1", tok, False, pick=2)
+r = marina_discord_slash.perm(ch, "U1", tok, False, pick=2)
 check(keys == ["Down", "Enter"] and "2" in r, f"2번 → Down Enter: {keys} {r}")
 check(targets and all(t == f"={rec['tmux']}:" for t in targets), f"정확한 세션 이름: {targets}")
 check(menu_files() == [] and any(x["m"] == "PATCH" for x in log()), "누르면 기록 정리 + 버튼 거둠")
@@ -74,7 +75,7 @@ keys.clear(); pane(IDLE); marina_discord_panes.pane_ask_tick(now=t0 + 600)
 pane(LIMIT); marina_discord_panes.pane_ask_tick(now=t0 + 601); marina_discord_panes.pane_ask_tick(now=t0 + 601 + marina_discord_panes.PANE_ASK_GRACE + 1)
 tok = menu_files()[0]["token"]
 pane(LIMIT.replace("limit to reset", "something else"))
-r = mb.perm(ch, "U1", tok, False, pick=1)
+r = marina_discord_slash.perm(ch, "U1", tok, False, pick=1)
 check(keys == [] and "바뀌" in r, f"다른 창이면 안 누른다: {r} {keys}")
 
 # ④ 터미널에서 먼저 풀리면 버튼을 거둔다
@@ -87,7 +88,7 @@ check(menu_files() == [] and len([x for x in log() if x["m"] == "PATCH"]) > n, "
 # ⑤ 없는 번호는 안 친다
 pane(LIMIT); marina_discord_panes.pane_ask_tick(now=t0 + 800); marina_discord_panes.pane_ask_tick(now=t0 + 800 + marina_discord_panes.PANE_ASK_GRACE + 1)
 tok = menu_files()[0]["token"]; keys.clear()
-r = mb.perm(ch, "U1", tok, False, pick=7)
+r = marina_discord_slash.perm(ch, "U1", tok, False, pick=7)
 check(keys == [], f"범위 밖: {keys} {r}")
 
 # ⑥ 권한 창은 pane_perm 몫 — 버튼 안 올린다

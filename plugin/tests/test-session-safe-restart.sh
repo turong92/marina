@@ -14,6 +14,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
+import marina_discord_input
 import marina_discord_restart
 import marina_board_agents
 fails = []
@@ -243,7 +244,7 @@ typed = []
 mb._spawn_type = lambda tmux, text, channel, mid, button="": typed.append(text)
 (sd / "stopped-at").write_text(str(time.time() - 100)); (sd / "turn-at").write_text(str(time.time() - 50))
 ms.resume_unanswered(rec)
-check(typed and typed[0].startswith("[마리나]") and mb.typeable(typed[0]), f"턴 도중 끊겼으면 이어서 답하라고 입력: {typed}")
+check(typed and typed[0].startswith("[마리나]") and marina_discord_input.typeable(typed[0]), f"턴 도중 끊겼으면 이어서 답하라고 입력: {typed}")
 typed.clear(); ms.resume_unanswered(rec)
 check(not typed, "(리뷰 I3) 이미 이어받기를 걸었으면 또 안 건다")
 (sd / "resume-at").unlink()
