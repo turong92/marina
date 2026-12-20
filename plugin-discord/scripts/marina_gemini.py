@@ -319,7 +319,7 @@ def brain_root() -> Path:
     return Path(os.environ.get("MARINA_AGY_BRAIN") or Path.home() / ".gemini" / "antigravity-cli" / "brain")
 
 
-def transcript_of(rec: "dict[str, Any]") -> "Optional[Path]":
+def _transcript_raw(rec: "dict[str, Any]") -> "Optional[Path]":
     sid = str(rec.get("sessionId") or "")
     if not sid:
         return None
@@ -404,7 +404,7 @@ def inbound_ids(transcript: Path, channel: Any) -> "list[str]":
 
 # ── 방 입력창 전달 — 코덱스와 같은 이름(marina_discord_wake·bot·session 이 agent_mod 로 부른다) ──
 
-rollout_of = transcript_of          # 코덱스의 rollout_of 와 같은 이름
+rollout_of = _transcript_raw          # 코덱스의 rollout_of 와 같은 이름
 
 
 def _screen(tmux: str) -> str:
@@ -449,7 +449,7 @@ def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, t
     (바쁠 때는 transcript 가 늦다). 입력창이 비었다는 것만으로는 접수로 보지 않는다 — 붙여넣기가 씹혀도 비어 있다. 다만 transcript 를
     아직 못 찾는 방(첫 글 전)은 다른 확인 수단이 없어 1초 뒤 입력창이 비면 접수로 본다. 입력창에 글이 남아 있으면 Enter 를 다시(최대 3번).
     호출자가 방 잠금을 쥐고 있어야 한다."""
-    tr = transcript_of(rec)
+    tr = _transcript_raw(rec)
     offset = tr.stat().st_size if tr else 0
     queued_before = queued_count(_screen(name))
     type_text(name, text)
@@ -457,7 +457,7 @@ def type_and_confirm(rec: "dict[str, Any]", name: str, text: str, marker: str, t
     deadline, resent, last_enter, t0 = time.time() + wait, 0, time.time(), time.time()
     while True:
         if tr is None:
-            tr = transcript_of(_fresh_rec(rec))
+            tr = _transcript_raw(_fresh_rec(rec))
         if tr is not None:
             try:
                 with tr.open("rb") as fh:
@@ -517,7 +517,15 @@ def born_after(tmux: str) -> float:
     return mb._session_born(tmux)
 
 
-# ── 기록 묶음(marina_engine.REQUIRED) — transcript_of·unanswered_mid 는 위에 이미 있다 ──
+# ── 기록 묶음(marina_engine.REQUIRED) — unanswered_mid 는 위에 이미 있다 ──
+def transcript_of(rec: "Dict[str, Any]") -> "Optional[Path]":
+    """어댑터 길(bot `_session_transcript`) — 기록이 옮겨지거나 못 읽히면(OSError) 없음으로. 모듈 안 호출(type_and_confirm 등)은 `_transcript_raw` 그대로."""
+    try:
+        return _transcript_raw(rec)
+    except OSError:
+        return None
+
+
 def ctx_percent(rec: "Dict[str, Any]") -> "Optional[float]":
     ro = transcript_of(rec)
     return context_percent(ro) if ro else None

@@ -55,3 +55,8 @@
 - **지표**(`is_codex(|is_gemini(|agent_mod(` 수) 전→후: bot 13→12 · idle 4→4 · wake 5→5 · session 26→26.
 - **시험**: contract(REQUIRED·HAS_SUBAGENTS·orphan_waits 위임·`orphan_wait_tick` 이 클로드 방만 훑음 추가, 새 파일 없음)·py39·test-orphan-wait PASS. 빨강 확인: HAS_SUBAGENTS 없을 때 AttributeError. run-affected 결과는 아래.
 - run-affected(마지막 수정 뒤 끝까지): PASS=63 FAIL=3 (선택 66개) — discord-idle·new-task·wake, 모두 이미 깨진 목록 안(새 실패 0).
+
+## 2묶음 리뷰 수정 (fix(engine))
+- **I1**: 제미나이 원래 `transcript_of` 를 `_transcript_raw` 로 이름만 바꾸고(`rollout_of` 별칭·`type_and_confirm` 의 두 호출은 그대로 raw — 동작 변화 0), 어댑터용 새 `transcript_of` 가 raw 를 `except OSError: return None` 으로 감싼다. bot `_session_transcript`·`ctx_percent` 길만 이 새 것을 쓴다. 계약 시험에 `Path.is_file` 이 PermissionError 를 던지는 경우(어댑터는 None · raw 는 OSError 그대로) 추가.
+- **I2**: 기준선(809e585, 임시 worktree 는 치움)과 HEAD 의 FAIL 항목 비교. test-discord-idle: 기준선 3번 모두·HEAD 4번 중 3번이 같은 한 항목 "내릴 때마다 그 방 밀린 글을 확인: ['1004','1003','1004']" 로 실패(백그라운드 wake 스레드 경합으로 순서·개수가 흔들리는 기존 불안정, HEAD 한 번은 통과; 기준선에서 한 번 "1분 뒤에 나머지: None" 도 같이 떴다). **새로 실패한 항목 없음**. test-discord-new-task: 기준선과 HEAD 의 FAIL 출력이 완전히 같다.
+- 시험: contract·py39·gemini-tui PASS. 마지막 수정 뒤 run-affected(변경 파일만 보는 선택) `PASS=5 FAIL=0 (선택 5개)`.

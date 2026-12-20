@@ -212,6 +212,19 @@ check(mg.deliver_missed.__module__ == "marina_gemini" and callable(mc.deliver_mi
 import marina_discord_bot as mb
 check(mb._session_transcript(crec) == mc.rollout_of(crec) and mc.transcript_of(crec) == mc.rollout_of(crec), "코덱스 transcript_of")
 check(mb._session_transcript(grec) == mg.transcript_of(grec) and mg.ctx_percent(grec) is None and mc.ctx_percent(crec) is None, "제미나이 transcript·% 기록 없음")
+import pathlib
+_orig_isfile = pathlib.Path.is_file
+def _eacces(self):
+    raise PermissionError(13, "denied")
+pathlib.Path.is_file = _eacces
+try:
+    check(mg.transcript_of({"sessionId": "abc"}) is None and mb._session_transcript(grec) is None, "제미나이 transcript_of: OSError(EACCES) → None")
+    try:
+        mg._transcript_raw({"sessionId": "abc"}); check(False, "모듈 안 호출(_transcript_raw)은 OSError 그대로")
+    except OSError:
+        check(True, "")
+finally:
+    pathlib.Path.is_file = _orig_isfile
 check(mb._ctx_percent(crec) is None and mb._ctx_percent(grec) is None, "_ctx_percent 어댑터 경유")
 
 # 하위 에이전트 묶음 — 클로드만 서브에이전트 기록(subagents/)이 있다. 코덱스·제미나이는 옛 호출부처럼 건너뛴다(빈 목록)
