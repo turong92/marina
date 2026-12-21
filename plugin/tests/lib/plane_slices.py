@@ -92,6 +92,97 @@ sd2 = root / "sd" / "marina-b"; sd2.mkdir()
 r = cli("add", "sid 없음", state_dir=str(sd2))
 check(r.returncode == 0 and json.loads((sd2 / "slices.json").read_text())["slices"]["S1"]["sid"] == "", f"sid 없음: {r}")
 
+# --- T2: Plane 비추기 (가짜 Plane) — 조각 이벤트 한 줄 = 카드 하나, parent=지시 카드(없으면 방 카드) ---
+import plane_env as pe
+import marina_plane as mp
+import marina_plane_sync as ps
+from plane_env import T0
+
+
+def sl(e, key, state, sid="sid-1", note="", ts=1.0, frm="marina/a", title=None):
+    e.event(None, None, None, raw=json.dumps({"ts": ts, "type": "slice", "from": frm, "key": key,
+            "title": title or "조각 " + key, "state": state, "sid": sid, "note": note}, ensure_ascii=False))
+
+def slice_issues(e):
+    return [i for i in e.fp.issues().values() if "#slice:" in (i["external_id"] or "")]
+
+def kcheck(cond, msg):
+    pe.check(cond, msg)
+
+e = pe.Env()
+e.room("a", **{"turn-at": str(T0 + 1)})
+e.sync(T0 + 60)
+room_card = e.state()["links"]["marina/a@%d" % (T0 - 100)]["issueId"]
+e.event(None, None, None, raw=json.dumps({"ts": 1.0, "type": "new-session", "from": "marina/a", "old": "o", "new": "sid-1",
+                                          "mid": "m1", "ch": "c1", "text": "첫 지시", "why": "새 지시"}, ensure_ascii=False))
+sl(e, "S1", "todo")
+sl(e, "S2", "working", sid="sid-none")                   # 지시 카드가 없는 sid → 방 카드가 parent
+e.sync(T0 + 70)
+inst = e.state()["links"]["marina/a@%d" % (T0 - 100)]["cards"]["sid-1"]["issueId"]
+iss = {i["external_id"].rpartition("#")[2]: i for i in slice_issues(e)}
+kcheck(set(iss) == {"slice:S1", "slice:S2"}, f"조각 카드 2장: {list(iss)}")
+kcheck(iss["slice:S1"]["name"] == "S1 조각 S1" and iss["slice:S1"]["parent"] == inst, f"S1 제목·parent=지시 카드: {iss['slice:S1']}")
+kcheck(iss["slice:S2"]["parent"] == room_card, "지시 카드가 없으면 parent=방 카드")
+kcheck(iss["slice:S1"]["external_id"] == "marina/a@%d#slice:S1" % (T0 - 100), "external_id=<방 ext>#slice:S1")
+kcheck(pe.issue_state_name(e, iss["slice:S1"]["id"]) == "할 일" and pe.issue_state_name(e, iss["slice:S2"]["id"]) == "진행 중", "처음 상태로 만듦")
+lk = e.state()["links"]["marina/a@%d" % (T0 - 100)]["slices"]
+kcheck(lk["S1"]["issueId"] == iss["slice:S1"]["id"] and lk["S1"]["pushed"] == "todo", f"link.slices: {lk}")
+
+# 같은 줄을 다시 읽어도 카드가 하나(409)
+st = e.state(); st["eventsOffset"] = 0; st["links"]["marina/a@%d" % (T0 - 100)].pop("slices")
+(e.home / "plane" / "state.json").write_text(json.dumps(st))
+e.sync(T0 + 80)
+kcheck(len(slice_issues(e)) == 2, f"다시 읽어도 카드 둘: {len(slice_issues(e))}")
+
+# 상태 PATCH + 📝 인계 댓글(줄마다 <p>, 이스케이프), 같은 note 는 다시 안 닮
+sl(e, "S1", "review", note="결과: 끝\n<b>x</b> & y")
+e.sync(T0 + 90)
+kcheck(pe.issue_state_name(e, iss["slice:S1"]["id"]) == "리뷰", "review → 리뷰 칸")
+cm = [c["comment_html"] for c in e.fp.comments() if c["issue"] == iss["slice:S1"]["id"]]
+kcheck(cm == ["<p>📝 S1 인계</p><p>결과: 끝</p><p>&lt;b&gt;x&lt;/b&gt; &amp; y</p>"], f"인계 댓글: {cm}")
+sl(e, "S1", "done", note="결과: 끝\n<b>x</b> & y")
+e.sync(T0 + 100)
+kcheck(pe.issue_state_name(e, iss["slice:S1"]["id"]) == "끝", "done → 끝 칸")
+kcheck(len([c for c in e.fp.comments() if c["issue"] == iss["slice:S1"]["id"]]) == 1, "같은 note 는 댓글 다시 안 닮")
+
+# 예산 3 미만이면 줄을 시작하지 않는다
+sl(e, "S3", "todo")
+e.fp.clear_log()
+e.client.budget = 2
+with ps._open_state(e.home, T0 + 110) as st:
+    off = st["eventsOffset"]
+    ps._consume_events(e.client, st, e.home, {"created": 0, "updated": 0, "comments": 0, "skipped": 0}, mp.load_config(e.home), e.recs, T0 + 110)
+    kcheck(st["eventsOffset"] == off and not e.writes(), "예산 2 → 줄 시작 안 함, 오프셋 그대로")
+
+# PlaneDown 이면 오프셋 그대로, 되살아나면 만든다
+e.fp.mode("503")
+r = e.sync(T0 + 120)
+kcheck(r["down"] and len(slice_issues(e)) == 2, "PlaneDown → S3 못 만듦")
+e.fp.mode("off")
+e.sync(T0 + 130)
+kcheck(len(slice_issues(e)) == 3, "되살아나면 S3 생김")
+
+# 상태 캐시에 done 이 없으면 채운다(옛 캐시)
+st = e.state()
+for p in st["projects"].values():
+    p["states"].pop("done", None)
+(e.home / "plane" / "state.json").write_text(json.dumps(st))
+sl(e, "S3", "done")
+e.sync(T0 + 140)
+kcheck(pe.issue_state_name(e, [i for i in slice_issues(e) if i["external_id"].endswith("S3")][0]["id"]) == "끝", "done 없는 캐시도 채워서 끝 칸")
+
+# 방 카드가 아직 없으면(등록 대상인데 카드 없음) 줄을 미루고 오프셋을 안 옮긴다
+e.room("zz")
+e.fp.mode("503")                                          # 방 카드를 못 만들게
+sl(e, "S1", "todo", frm="marina/zz")
+e.sync(T0 + 150)
+off = e.state()["eventsOffset"]
+e.fp.mode("off")
+e.sync(T0 + 160)
+kcheck(len(slice_issues(e)) == 4 and e.state()["eventsOffset"] > off, f"방 카드가 생긴 뒤 미룬 줄 처리: {len(slice_issues(e))}")
+fails.extend(pe.fails)
+e.stop()
+
 print("")
 print("FAILED: %d" % len(fails) if fails else "PASS test-plane slices")
 sys.exit(1 if fails else 0)

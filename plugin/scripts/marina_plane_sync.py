@@ -8,6 +8,7 @@ python3.9 호환·표준 라이브러리만.
 """
 import contextlib
 import fcntl
+import hashlib
 import html
 import json
 import os
@@ -98,9 +99,10 @@ def external_id(rec: dict) -> str:
 MAX_CALLS = 40            # 한 판의 Plane 호출 상한(한도 60/분의 여유분)
 DEFER_MAX = 600           # 방 카드가 없어 미룬 new-session 줄을 기다리는 상한(초) — 넘기면 버리고 오프셋을 옮긴다(한 방이 전역을 막지 않게)
 LINE_CALLS = 1            # room-events 한 줄이 쓰는 최대 호출(보낸 방 댓글 하나)
+SLICE_LINE_CALLS = 3      # slice 줄은 만들기·상태 PATCH·인계 댓글까지 최대 3번
 BODY_MAX = 300            # room-send 댓글에 싣는 본문 길이
 TURN_END = "✅ 턴 끝"
-STATE_NAMES = {"todo": "할 일", "working": "진행 중", "review": "리뷰", "cancelled": "취소"}
+STATE_NAMES = {"todo": "할 일", "working": "진행 중", "review": "리뷰", "done": "끝", "cancelled": "취소"}
 _RENAMES = (("Todo", "unstarted", "할 일"), ("In Progress", "started", "진행 중"),
             ("Done", "completed", "끝"), ("Cancelled", "cancelled", "취소"))
 _EXTRA_STATES = (("리뷰", "started", "#8B5CF6"),)
@@ -227,8 +229,13 @@ def _body(rec: dict) -> str:
 def _ensure_project(client, st, ident, memo):
     """상태 id 캐시. 없으면 Plane 에서 읽는다(2호출). 상태 이름이 안 맞으면(setup 전) None."""
     pr = st["projects"].get(ident)
-    if pr:
+    if pr and len(pr["states"]) >= len(STATE_NAMES):
         return pr
+    if pr:                              # 옛 캐시(done 이 없던 때) — 상태만 다시 읽어 채운다
+        pr = _project_entry(pr["id"], client.states(pr["id"]))
+        if len(pr["states"]) >= len(STATE_NAMES):
+            st["projects"][ident] = pr
+            return pr
     if "projs" not in memo:
         memo["projs"] = {p["identifier"]: p for p in client.projects()}
     p = memo["projs"].get(ident)
@@ -411,11 +418,17 @@ def _consume_events(client, st, home, res, cfg, recs, now) -> None:
         except ValueError:
             ev = None
         kind = ev.get("type") if isinstance(ev, dict) else None
-        if kind in ("room-send", "new-session"):
-            if client.budget is not None and client.budget < LINE_CALLS:
+        if kind in ("room-send", "new-session", "slice"):
+            need = SLICE_LINE_CALLS if kind == "slice" else LINE_CALLS
+            if client.budget is not None and client.budget < need:
                 break                                   # 한도가 없으면 줄을 시작하지 않는다 — 다음 판에
             if kind == "room-send":
                 _send_to_plane(client, links, ev, res)
+            elif kind == "slice":
+                if not _slice_line(client, st, cfg, recs, links, ev, res):
+                    if now - float(ev.get("ts") or 0) <= DEFER_MAX:
+                        break                           # 방 카드가 아직 없다 — 이 줄부터 다음 판에
+                    _log("조각 카드 포기 %s: 방 카드가 %d초 넘게 없음" % (ev.get("from"), DEFER_MAX))
             elif not _new_session(client, st, cfg, recs, links, ev, res):
                 if now - float(ev.get("ts") or 0) <= DEFER_MAX:
                     break                               # 방 카드가 아직 없다 — 이 줄부터 다음 판에
@@ -471,6 +484,46 @@ def _new_session(client, st, cfg, recs, links, ev, res) -> bool:
         cards[sid] = card
     if sid in cards:
         link["current"] = sid
+    return True
+
+
+def _slice_line(client, st, cfg, recs, links, ev, res) -> bool:
+    """slice 줄 하나 → 조각 카드(parent=그 지시 카드, 없으면 방 카드). 처음 보는 키면 만들고, 상태가 달라졌으면 PATCH, 새 note 면 📝 댓글.
+    link["slices"][키] 는 호출마다 바로 갱신해 PlaneDown 으로 줄을 다시 읽어도 카드·댓글이 겹치지 않는다. 방 카드가 아직 없어 미루면 False."""
+    ref, key, state = str(ev.get("from") or ""), str(ev.get("key") or ""), str(ev.get("state") or "")
+    hit = links.get(ref)
+    if hit is None:
+        rec = next((r for r in recs if "%s/%s" % (r.get("project"), r.get("task")) == ref), None)
+        return not (rec and eligible(rec, cfg) and not rec.get("archived"))
+    ext, link = hit
+    pr = _ensure_project(client, st, cfg["projects"][ref.split("/")[0]], {})
+    if not key or not pr or state not in pr["states"]:
+        res["skipped"] += 1
+        return True
+    ents = link.setdefault("slices", {})
+    ent = ents.get(key)
+    try:
+        if ent is None:
+            parent = (link.get("cards") or {}).get(str(ev.get("sid") or "")) or link
+            title = ("%s %s" % (key, ev.get("title") or ""))[:TITLE_MAX]
+            iss = client.create_issue(pr["id"], title, "<p>%s</p>" % html.escape(title), pr["states"][state],
+                                      "%s#slice:%s" % (ext, key), parent=parent["issueId"])
+            ent = ents[key] = {"issueId": iss["id"], "projectId": pr["id"], "pushed": state, "noted": ""}
+            if not iss.get("duplicate"):
+                res["created"] += 1
+            elif iss.get("state") != pr["states"][state]:
+                ent["pushed"] = ""
+        if ent["pushed"] != state:
+            _push(client, ent, pr, state, res)
+        note = str(ev.get("note") or "")
+        digest = hashlib.md5(note.encode("utf-8")).hexdigest()
+        if note.strip() and digest != ent["noted"]:
+            body = "".join("<p>%s</p>" % html.escape(x) for x in note.splitlines() if x.strip())
+            _comment(client, ent, "<p>📝 %s 인계</p>%s" % (html.escape(key), body), res)
+            ent["noted"] = digest
+    except mp.PlaneError as e:
+        res["skipped"] += 1
+        _log("조각 카드 건너뜀 %s %s: %s" % (ref, key, e))
     return True
 
 
