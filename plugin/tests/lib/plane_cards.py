@@ -6,8 +6,8 @@ from plane_env import *
 def ext(task, project="marina"):
     return "%s/%s@%d" % (project, task, T0 - 100)
 
-def ns(e, frm, new, text, mid="m1", ch="c1"):
-    e.event(None, None, None, raw=json.dumps({"ts": 1.0, "type": "new-session", "from": frm, "old": "o", "new": new,
+def ns(e, frm, new, text, mid="m1", ch="c1", ts=1.0):
+    e.event(None, None, None, raw=json.dumps({"ts": ts, "type": "new-session", "from": frm, "old": "o", "new": new,
                                              "mid": mid, "ch": ch, "text": text, "why": "새 지시"}, ensure_ascii=False))
 
 def cards(e):
@@ -55,13 +55,20 @@ try:
     e.sync(T0 + 500)
     c = cards(e)[0]
     cc = card_comments(e, c)
-    check(len(cc) == 2 and "턴 끝" in cc[0] and "📤" in cc[1] and not e.comments_of(ext("a")), f"댓글이 카드에만: {cc} 방={e.comments_of(ext('a'))}")
+    check(len(cc) == 2 and any("턴 끝" in x for x in cc) and any("📤" in x for x in cc) and not e.comments_of(ext("a")), f"댓글이 카드에만: {cc} 방={e.comments_of(ext('a'))}")
     check(issue_state_name(e, c["id"]) == "리뷰" and issue_state_name(e, room_issue(e, "a")["id"]) == "리뷰", "current 카드도 방 상태(리뷰)")
 
     # 4) 새 지시 s2 → 카드 2개, 옛 s1 로 돌아가는 줄은 새 카드 없이 current 만 바뀜(호출 0)
+    sd = e.home.parent / "sd" / "marina-a"
+    s1 = cards(e)[0]
+    (sd / "turn-at").write_text(str(T0 + 540))        # 새 지시로 방이 다시 일하는 중 — 같은 판에 new-session 줄도 보인다
     ns(e, "marina/a", "s2", "둘째 지시", mid="m2")
-    e.sync(T0 + 560); e.sync(T0 + 590)             # 590: 새 current 카드가 방 상태(리뷰)를 따라간 뒤
+    e.sync(T0 + 560)
+    s2 = next(i for i in cards(e) if i["external_id"].endswith("#s2"))
     check(len(cards(e)) == 2 and e.state()["links"][ext("a")]["current"] == "s2", "s2 카드, current=s2")
+    check(issue_state_name(e, s1["id"]) == "리뷰" and issue_state_name(e, s2["id"]) == "진행 중", "옛 카드는 리뷰로 남고 새 카드가 진행 중")
+    (sd / "stopped-at").write_text(str(T0 + 580)); e.sync(T0 + 590)       # 짧은 턴 — 턴 끝 댓글은 s2 에만
+    check(len(card_comments(e, s1)) == 2 and len(card_comments(e, s2)) == 1 and not e.comments_of(ext("a")), "턴 끝 댓글은 새 current 카드에만")
     ns(e, "marina/a", "s1", "다시 옛 글", mid="m3")
     e.fp.clear_log(); e.sync(T0 + 620)
     check(len(cards(e)) == 2 and e.state()["links"][ext("a")]["current"] == "s1" and not e.writes(), f"옛 sid 로 복귀: 카드 {len(cards(e))} 쓰기 {e.writes()}")
@@ -93,12 +100,27 @@ try:
     e.cfg(projects={"marina": "NOPE"})
     e.room("a")
     e.sync(T0 + 30)
-    ns(e, "marina/a", "s1", "미뤄진 지시")
+    ns(e, "marina/a", "s1", "미뤄진 지시", ts=T0 + 40)
     e.sync(T0 + 60)
     check(not cards(e) and e.state()["eventsOffset"] == 0, f"방 카드 없으면 미룸: {len(cards(e))} {e.state()['eventsOffset']}")
     e.cfg(projects={"marina": "MAR"}); ps.setup(e.home, e.client)
     e.sync(T0 + 120)
     check(len(cards(e)) == 1 and e.state()["eventsOffset"] > 0, "방 카드가 생긴 뒤 카드 생성·오프셋 이동")
+finally:
+    e.stop()
+
+# 7b) 등록이 계속 실패하는 방의 줄은 10분 뒤 버린다 — 그 뒤 다른 방의 📤 가 막히지 않는다
+e = Env(run_setup=False)
+try:
+    e.cfg(projects={"marina": "NOPE", "ovation": "OVA"}); ps.setup(e.home, e.client)
+    e.room("a"); e.room("c", project="ovation")
+    e.sync(T0 + 30)
+    ns(e, "marina/a", "s1", "영영 못 만드는 방", ts=T0 + 40)
+    e.event("ovation/c", "marina/a", "뒤 줄")
+    e.sync(T0 + 60)
+    check(not e.comments_of(ext("c", "ovation")) and e.state()["eventsOffset"] == 0, "기한 안에는 뒤 줄도 대기")
+    e.sync(T0 + 40 + ps.DEFER_MAX + 1)
+    check(len(e.comments_of(ext("c", "ovation"))) == 1 and not cards(e) and e.state()["eventsOffset"] > 0, "기한 뒤 버리고 뒤 줄 처리")
 finally:
     e.stop()
 

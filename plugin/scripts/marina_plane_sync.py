@@ -96,6 +96,7 @@ def external_id(rec: dict) -> str:
 
 # --- 등록·상태 밀기·댓글(스펙 6.2·6.3·6.4) ---
 MAX_CALLS = 40            # 한 판의 Plane 호출 상한(한도 60/분의 여유분)
+DEFER_MAX = 600           # 방 카드가 없어 미룬 new-session 줄을 기다리는 상한(초) — 넘기면 버리고 오프셋을 옮긴다(한 방이 전역을 막지 않게)
 LINE_CALLS = 1            # room-events 한 줄이 쓰는 최대 호출(보낸 방 댓글 하나)
 BODY_MAX = 300            # room-send 댓글에 싣는 본문 길이
 TURN_END = "✅ 턴 끝"
@@ -307,22 +308,34 @@ def _turn_end(client, rec, link, res) -> None:
 
 
 def _pass(client, cfg, recs, st, now, res) -> None:
+    """1단계 — 아직 없는 방 카드를 만든다(상태 밀기·턴 끝은 _follow). 지시 카드(room-events)가 current 를 옮긴 뒤에 _follow 가 돌아야 한다."""
     memo = {}
-    by_ext = {external_id(r): r for r in recs}
     for rec in recs:
         ext = external_id(rec)
-        link = st["links"].get(ext)
-        if link is None and not eligible(rec, cfg):
+        if ext in st["links"] or not eligible(rec, cfg):
             continue
         state = _state_of(rec, now)
         if state is None:
             continue
         try:
-            if link is None:
-                link = _create(client, st, cfg, rec, state, memo, res)
-                if link is None:
-                    continue
+            link = _create(client, st, cfg, rec, state, memo, res)
+            if link is not None:
                 st["links"][ext] = link
+        except mp.PlaneError as e:
+            res["skipped"] += 1
+            _log("%s 건너뜀: %s" % (ext, e))
+
+
+def _follow(client, recs, st, now, res) -> None:
+    """3단계 — current 카드까지 방 상태를 따라 밀고, 턴 끝 댓글, 사라진 방 취소."""
+    by_ext = {external_id(r): r for r in recs}
+    for rec in recs:
+        ext = external_id(rec)
+        link = st["links"].get(ext)
+        state = _state_of(rec, now)
+        if link is None or state is None:
+            continue
+        try:
             pr = _pr_of(st, link)
             if state != link["pushed"] and pr:
                 _push(client, link, pr, state, res)
@@ -372,7 +385,7 @@ def _link_by_ref(st) -> dict:
     return out
 
 
-def _consume_events(client, st, home, res, cfg, recs) -> None:
+def _consume_events(client, st, home, res, cfg, recs, now) -> None:
     """room-events.jsonl 을 eventsOffset 부터 한 줄씩 — room-send 마다 보낸 방 일감에 📤 댓글 하나(받는 방엔 안 씀),
     new-session 마다 지시 카드 하나(_new_session). 한 줄을 다 처리한 뒤에 오프셋을 옮긴다(PlaneDown·미룸이면 그 줄부터 다시).
     파일이 오프셋보다 짧으면 0부터."""
@@ -404,7 +417,9 @@ def _consume_events(client, st, home, res, cfg, recs) -> None:
             if kind == "room-send":
                 _send_to_plane(client, links, ev, res)
             elif not _new_session(client, st, cfg, recs, links, ev, res):
-                break                                   # 방 카드가 아직 없다 — 이 줄부터 다음 판에
+                if now - float(ev.get("ts") or 0) <= DEFER_MAX:
+                    break                               # 방 카드가 아직 없다 — 이 줄부터 다음 판에
+                _log("지시 카드 포기 %s: 방 카드가 %d초 넘게 없음" % (ev.get("from"), DEFER_MAX))
         st["eventsOffset"] += len(raw) + 1
 
 
@@ -486,7 +501,8 @@ def sync_once(home, client, now) -> dict:
     with _open_state(home, now) as st:
         try:
             _pass(client, cfg, recs, st, now, res)
-            _consume_events(client, st, home, res, cfg, recs)
+            _consume_events(client, st, home, res, cfg, recs, now)
+            _follow(client, recs, st, now, res)
         except mp.BudgetExhausted:
             pass
         except mp.PlaneDown as e:
