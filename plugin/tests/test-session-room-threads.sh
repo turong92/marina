@@ -85,6 +85,10 @@ check(ms._turn_from_terminal(tr, ms.room_chans(rec)) is False, "스레드 글로
 tr.write_text(urow("7002", TID) + "\n")
 check(ms._turn_from_terminal(tr, ms.room_chans(rec)) is False, "스레드 글만 있어도 Discord 턴")
 check(ms._turn_from_terminal(tr, "7777777") is True, "모르는 채널 글이면 터미널 턴")
+# 사진을 Read 하면 하네스가 '[Image: …]' 글을 isMeta 사용자 줄로 끼운다 — 터미널에서 친 말이 아니다(2.1.353 실사용 12-21)
+meta = json.dumps({"type": "user", "isMeta": True, "message": {"role": "user", "content": "[Image: original 2736x2350, displayed at 2000x1718.]"}})
+tr.write_text(urow("7001", ch) + "\n" + meta + "\n")
+check(ms._turn_from_terminal(tr, ms.room_chans(rec)) is False, "하네스가 끼운 isMeta 줄은 건너뛴다")
 
 # ③ 미답 — 답한 채널의 것만 지운다
 tr.write_text(urow("7001", ch) + "\n" + urow("7002", TID) + "\n" + areply(TID) + "\n")

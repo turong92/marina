@@ -198,7 +198,7 @@ PANE_ASK_GRACE = 45.0       # 질문 훅이 카드를 올릴 틈 — 그 뒤에�
 PANE_MENU_ALERT = 180.0     # 모르는 선택창은 사람이 터미널을 보고 있을 수 있어 좀 더 기다린 뒤 알린다
 
 
-_MENU_MARK = re.compile(r"Enter to (select|confirm)|Esc to cancel")
+_MENU_MARK = re.compile(r"Enter to (select|confirm)|Esc to cancel", re.I)     # 2.1.353 부터 소문자(12-21)
 
 
 _MENU_SEEN: dict[str, dict[str, Any]] = {}      # tmux 이름 → {"since": 처음 본 시각, "done": 이번 창은 처리함}

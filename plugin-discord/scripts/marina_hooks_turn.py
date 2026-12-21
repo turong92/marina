@@ -99,8 +99,8 @@ def _turn_from_terminal(transcript: Path, ch: Any) -> bool:
             row = json.loads(raw)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("type") != "user":
-            continue
+        if not isinstance(row, dict) or row.get("type") != "user" or row.get("isMeta"):
+            continue                     # isMeta = 하네스가 끼운 줄(사진 Read 의 '[Image: …]' 등) — 사람이 친 말이 아니다(12-21)
         c = (row.get("message") or {}).get("content")
         texts = [c] if isinstance(c, str) else [str(b.get("text") or "") for b in c or []
                                                 if isinstance(b, dict) and b.get("type") == "text"]

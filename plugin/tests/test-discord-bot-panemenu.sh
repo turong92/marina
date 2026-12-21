@@ -45,7 +45,7 @@ mb._session_transcript = lambda rec: None
 
 LIMIT = ("────\\n  You\\x27ve hit your usage limit token=sk-abcdef123456\\n\\n What do you want to do?\\n\\n"
          " ❯ 1. Stop and wait for limit to reset\\n   2. Switch to extra usage\\n   3. Upgrade your plan\\n"
-         "\\n Enter to confirm · Esc to cancel\\n")
+         "\\n enter to confirm · esc to cancel\\n")      # 2.1.353 부터 소문자(실사용 12-21) — 대소문자 안 가린다
 IDLE = "✻ Worked\\n────\\n❯ \\n────\\n"
 t0 = 1000.0
 
