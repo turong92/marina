@@ -66,6 +66,7 @@ _DROPPED = " 앞선 글 {n}개는 길어서 뺐어 — fetch_messages 로 읽어
 _UNANSWERED = " 재시작 전에 받고 답하지 못한 메시지가 있으면 그것도 이어서 답해 줘."
 _NAME = re.compile(r"[\s\"<>`@\\]+")
 _FILE = re.compile(r"[\"<>;]+")
+MODORI_TELL_MARK = "📱 형(모도리): "      # marina_modori_reply.TELL_MARK 와 같다(그쪽이 이 값을 쓴다)
 
 
 def enabled(cfg: dict[str, Any]) -> bool:
@@ -193,6 +194,8 @@ def _tag(m: dict[str, Any], default_channel: str = "") -> str:
     uid = re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or ""))
     atts = [x for x in m.get("attachments") or [] if isinstance(x, dict)]
     body = (str(m.get("content") or "") or ("(attachment)" if atts else "")).replace("</channel", "<\u200b/channel")
+    if a.get("bot") and body.startswith(MODORI_TELL_MARK):      # 모도리 tell 이 올린 봇 글 = 형 글 — 새 세션·깨우기가 봇 글로 흘리지 않게
+        who, body = "형(모도리)", body[len(MODORI_TELL_MARK):]
     extra = ""
     if atts:
         names = "; ".join("{} ({}, {}KB)".format(_FILE.sub("_", str(x.get("filename") or "file")),

@@ -196,6 +196,8 @@ def handover_text(rec: dict[str, Any], dc: Any, before_mid: str, old_path: str =
         text = _CHANNEL_OPEN.sub("<\u200b\\1", text)
         at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mw.snowflake_ts(str(r["id"]))))
         who = "방" if bot else "형"
+        if bot and text.startswith(mw.MODORI_TELL_MARK):      # 모도리 tell 이 방 봇으로 올린 형 글
+            who, text = "형", text[len(mw.MODORI_TELL_MARK):]
         full.append(json.dumps({"at": at, "from": who, "text": text}, ensure_ascii=False))
         cut = text if len(text) <= HANDOVER_MSG_CHARS else text[:HANDOVER_MSG_CHARS - 1] + "…"
         short.append(json.dumps({"at": at, "from": who, "text": cut}, ensure_ascii=False))

@@ -423,6 +423,9 @@ _CMDS = {
     "route-codex": ("marina_route_codex", "cli_route_codex"),
     "route": ("marina_accounts", "cli_route"),
     "room-send": ("marina_discord_wake", "cli_room_send"),
+    "asks": ("marina_modori_reply", "cli_asks"),
+    "answer": ("marina_modori_reply", "cli_answer"),
+    "tell": ("marina_modori_reply", "cli_tell"),
     "remind-run": ("marina_discord_brief", "cli_remind_run"),
     "brief-install": ("marina_discord_brief", "cli_brief"),
     "brief-uninstall": ("marina_discord_brief", "cli_brief"),
@@ -486,6 +489,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name")
     p = sub.add_parser("room-send", help="다른 개발 방(클로드·코덱스)에 말을 건다 — 알림만 입력창으로, 긴 내용은 레포 공통 파일(docs/handoff/…md). 잠든 방은 깨우지 않고 보관(--wake 면 깨운다)")
     p.add_argument("--wake", action="store_true", help="잠든 방이면 이 글을 첫 지시로 줘 깨운다(정말 일을 시킬 때만 — 깨우면 토큰이 든다)")
+    p.add_argument("ref")
+    p.add_argument("text", nargs="+")
+    p = sub.add_parser("asks", help="(모도리 비서용) 답을 기다리는 질문 카드 — 방·질문 번호·선택지")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("answer", help="(모도리 비서용) 질문 카드에 형 대신 답한다 — 고를 것은 번호·라벨(여럿은 쉼표), 글 답은 --text")
+    p.add_argument("ref")
+    p.add_argument("n", type=int, help="질문 번호(1부터)")
+    p.add_argument("pick", nargs="*")
+    p.add_argument("--text", default=None)
+    p.add_argument("--msg", default="", help="asks 가 준 카드 id — 그 사이 질문이 바뀌었으면 거절")
+    p = sub.add_parser("tell", help="(모도리 비서용) 형이 모도리에서 쓴 글을 개발 방에 지시로 넣는다 — Discord 채널에도 한 줄 남긴다. 방 안에서는 못 쓴다")
     p.add_argument("ref")
     p.add_argument("text", nargs="+")
     p = sub.add_parser("renew", help="(훅이 부른다) 지시 하나 = 세션 하나 — 이 방을 새 세션으로 갈아타며 그 글을 넘긴다. 실패하면 옛 세션이 받는다")

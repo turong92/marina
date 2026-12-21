@@ -173,4 +173,145 @@ except ms.SessionError as exc:
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
+
+# ── 모도리 앱에서 마리나 방에 답하기(형 2026-12-21) — asks·answer·tell (시험 상한 때문에 여기 합침) ──
+unset DISCORD_STATE_DIR           # 방 세션에서 돌려도 '방 안' 막기에 걸리지 않게(막기는 아래에서 따로 본다)
+
+out="$(msess asks 2>&1)" || fail "asks 실패: $out"
+echo "$out" | grep -q "질문이 없어" || fail "빈 목록 안내: $out"
+
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$FD" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+import marina_session as ms
+import marina_room_store as mst
+import marina_discord_ask as ask
+import marina_discord_roomsend as mrs
+import marina_modori_reply as mr
+fd = Path(sys.argv[1])
+fails = []
+def check(cond, msg):
+    if not cond: fails.append(msg)
+def log():
+    return [json.loads(l) for l in (fd / "log.jsonl").read_text().splitlines()]
+def raises(fn, word):
+    try:
+        fn()
+    except mst.SessionError as exc:
+        return word in str(exc)
+    return False
+rec = ms.find_session("proj/feat/a"); sd = Path(rec["stateDir"]); ch = rec["channelId"]
+os.environ.pop("DISCORD_STATE_DIR", None)
+
+Q1 = {"question": "방향?", "header": "방향", "multiSelect": False, "options": [{"label": "맨팔 (추천)"}, {"label": "옷마다"}, {"label": "빼기"}]}
+Q2 = {"question": "범위?", "header": "범위", "multiSelect": True, "options": [{"label": "x"}, {"label": "y"}, {"label": "z"}]}
+check(mr.pending_asks() == [], "처음엔 질문 없음")
+ask.post_question(str(sd), ch, {"questions": [Q1, Q2]}, started=time.time())
+rows = mr.pending_asks()
+check(len(rows) == 1 and rows[0]["room"] == "proj/feat/a" and [q["n"] for q in rows[0]["questions"]] == [1, 2], f"목록: {rows}")
+check(rows and rows[0]["questions"][0]["options"] == ["맨팔 (추천)", "옷마다", "빼기"] and rows[0]["questions"][1]["multi"], f"선택지: {rows}")
+
+# 방 안에서는 못 쓴다
+os.environ["DISCORD_STATE_DIR"] = str(sd)
+check(raises(lambda: mr.answer("proj/feat/a", 1, "1"), "방 세션 안"), "방 안 answer 막음")
+check(raises(lambda: mr.tell("proj/feat/a", "해"), "방 세션 안"), "방 안 tell 막음")
+os.environ.pop("DISCORD_STATE_DIR")
+
+driven = []
+ask._spawn_drive = lambda tmux, channel: driven.append(channel)
+check(raises(lambda: mr.answer("proj/feat/a", 1, "없는것"), "1. 맨팔 (추천)"), "못 맞추면 선택지를 보여 준다")
+check(raises(lambda: mr.answer("proj/feat/a", 3, "1"), "1~2"), "없는 질문 번호")
+check(raises(lambda: mr.answer("proj/feat/a", 1, "0"), "0번 선택지는 없어"), "범위 밖 숫자는 부분 일치로 넘어가지 않는다")
+check(raises(lambda: mr.answer("proj/feat/a", 1, "1", text="글"), "하나만"), "고를 것과 글을 같이 주면 거절")
+check(raises(lambda: mr.answer("proj/feat/a", 1, "1", msg="OLD"), "바뀌었어"), "카드가 바뀌었으면 옛 번호를 넣지 않는다")
+check(json.loads((sd / "question.json").read_text())["answers"] == [None, None], "거절된 답은 안 들어감")
+out = mr.answer("proj/feat/a", 1, "맨팔", msg=rows[0]["msg"])          # 라벨 일부로
+check(out == "골랐어" and json.loads((sd / "question.json").read_text())["answers"] == [[0], None], f"라벨로 고름: {out}")
+check(any(x["m"] == "PATCH" and x["p"] == f"/channels/{ch}/messages/m-sent" for x in log()), "Discord 카드에도 고른 답 표시")
+check(mr.pending_asks()[0]["questions"][0]["answered"], "답한 질문 표시")
+out = mr.answer("proj/feat/a", 2, "1,3")
+check("다 골랐어" in out and json.loads((sd / "question.json").read_text())["answers"] == [[0], [0, 2]] and driven == [ch],
+      f"번호 여럿(다중) → 다 모여 입력: {out} {driven}")
+check(mr.pending_asks() == [], "다 답한 카드는 목록에서 빠짐")
+check(raises(lambda: mr.answer("proj/feat/a", 1, "1"), "이미 다 답했어"), "ask.answer 의 거절 문구는 오류로 올린다")
+ask.done(sd, ch)
+
+ask.post_question(str(sd), ch, {"questions": [Q1]}, started=time.time())
+out = mr.answer("proj/feat/a", 1, text="직접 쓴 답")
+check(json.loads((sd / "question.json").read_text())["answers"] == [{"text": "직접 쓴 답"}], f"글 답: {out}")
+ask.done(sd, ch)
+
+# tell ① 잠든 방: Discord 한 줄 먼저, 그 글 id 를 <channel> 태그에 붙여 _deliver(깨움)로
+import marina_room_threads as mth
+import marina_discord_slash as mds
+got = []
+real_alive = ms.tmux_alive
+ms.tmux_alive = lambda t: False          # 잠든 방
+mrs._deliver =lambda rec, name, text, before=None, wake=True: (got.append((name, text, wake)), "started")[1]
+check(raises(lambda: mr.tell("proj/feat/a", "  \n "), "비었"), "빈 글 거절")
+check(raises(lambda: mr.tell("proj/feat/a", "가" * 1300), "너무 길어"), "긴 글은 자르지 않고 거절")
+check(raises(lambda: mr.tell("chat/shopping", "해"), "개발 방이 아니야"), "채팅방은 안 받는다")
+check(not got, "거절된 글은 안 넣음")
+how = mr.tell("proj/feat/a", "맨팔로\n가자")
+posts = [x for x in log() if x["m"] == "POST" and x["p"] == f"/channels/{ch}/messages"]
+check(posts and posts[-1]["b"]["content"] == "📱 형(모도리): 맨팔로 가자", f"Discord 한 줄: {posts[-1:]}")
+check(how == "started" and got and got[0][0] == "proj/feat/a" and got[0][2] is True, f"잠든 방은 깨워 넣음: {how} {got}")
+t = got[0][1] if got else ""
+m = mth._CHANNEL_TAG.search(t)
+check(m and m.group(1) == ch and m.group(2) == "m-sent" and "\n" not in t and "맨팔로 가자" in t and "형 지시" in t,
+      f"한 줄 <channel> 태그(훅이 Discord 턴으로 본다): {t}")
+ev = [json.loads(l) for l in (Path(os.environ["MARINA_HOME"]) / "room-events.jsonl").read_text().splitlines()]
+check(ev and ev[-1]["type"] == "modori-tell" and ev[-1]["to"] == "proj/feat/a", f"방 기록: {ev[-1:]}")
+
+# tell ② 떠 있는 클로드 방: 떼어 둔 type(허용 머리말만 친다) 말고 직접 친다 — 바쁘면 40초 뒤 바빠도
+ms.tmux_alive = lambda t: True
+import marina_discord_wake as mw
+mw.SAY_CHECK_GAP = 0
+mw._left_in_input = lambda tmux, text: False
+# 형 답을 기다리는 방(질문 카드)에는 넣지 않는다 — Discord 줄도 안 올린다
+ask.post_question(str(sd), ch, {"questions": [Q1]}, started=time.time())
+n0 = len(log())
+check(raises(lambda: mr.tell("proj/feat/a", "다음 거 해"), "질문 카드가 떠 있어"), "질문 카드 대기 중엔 거절")
+check(not any(x["m"] == "POST" for x in log()[n0:]), "거절하면 Discord 줄도 안 올림")
+ask.done(sd, ch)
+(sd / "question.json").unlink(missing_ok=True)
+typed = []
+mds.run_slash = lambda tmux, text, channel, mid, **kw: (typed.append((text, kw)), True)[1]
+got.clear()
+how = mr.tell("proj/feat/a", "다음 거 해")
+check(how == "delivered" and typed and not got and typed[0][1].get("busy_after", 0) > 0, f"떠 있으면 직접 친다: {how} {typed}")
+# ③ 못 넣으면 Discord 줄을 '전달 못 함'으로 고치고 오류
+mds.run_slash = lambda tmux, text, channel, mid, **kw: False
+n0 = len(log())
+check(raises(lambda: mr.tell("proj/feat/a", "안 들어갈 글"), "못 넣었어"), "못 넣으면 오류")
+check(any(x["m"] == "PATCH" and "전달 못 함" in json.dumps(x["b"], ensure_ascii=False) for x in log()[n0:]), "Discord 줄을 실패로 고침")
+# ④ 쳤는데 입력창에 남으면 'delivered' 라고 하지 않는다
+mds.run_slash = lambda tmux, text, channel, mid, **kw: True
+mw._left_in_input = lambda tmux, text: True
+check(mr.tell("proj/feat/a", "남는 글") == "typed", "입력창에 남으면 typed")
+ms.tmux_alive = real_alive
+# ⑤ 깨우기·새 세션 갈아타기가 다시 읽은 봇 글(📱 형(모도리))은 형 글로 되돌린다 — 다른 봇 글·사람 글은 그대로
+tg = mw._tag({"id": "1500000000000000000", "channel_id": ch, "author": {"username": "marina-bot", "id": "9", "bot": True}, "content": mr.TELL_MARK + "가자"})
+check('user="형(모도리)"' in tg and "\n가자\n" in tg, f"모도리 봇 글 → 형: {tg}")
+tg = mw._tag({"id": "1500000000000000000", "channel_id": ch, "author": {"username": "someone", "id": "8"}, "content": mr.TELL_MARK + "가자"})
+check('user="someone"' in tg and mr.TELL_MARK in tg, f"사람이 같은 머리로 써도 그대로: {tg}")
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+PY
+
+# CLI: 목록·고르기 출력
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 -c "
+import time, marina_session as ms, marina_discord_ask as ask
+r = ms.find_session('proj/feat/a')
+q = {'question': '방향?', 'options': [{'label': 'A'}, {'label': 'B'}]}
+ask.post_question(r['stateDir'], r['channelId'], {'questions': [q, dict(q, question='또?')]}, started=time.time())
+" || fail "질문 준비"
+out="$(msess asks 2>&1)" || fail "asks: $out"
+echo "$out" | grep -q "proj/feat/a · 질문 1 \[카드 m-sent\]: 방향?" && echo "$out" | grep -q "2. B" || fail "asks 출력: $out"
+out="$(msess answer proj/feat/a 1 B --msg m-sent 2>&1)" || fail "answer: $out"      # 질문 둘 중 하나만 — 입력 구동은 안 뜬다
+echo "$out" | grep -q "골랐어" || fail "answer 출력: $out"
+out="$(msess answer proj/feat/a 1 Z 2>&1)" && fail "못 고르면 실패 코드여야: $out"
+echo "$out" | grep -q "선택지: 1. A" || fail "거절 안내: $out"
+out="$(msess tell chat/shopping 해 2>&1)" && fail "채팅방 tell 이 성공함: $out"
+echo "$out" | grep -q "개발 방이 아니야" || fail "채팅방 안내: $out"
 echo "PASS test-session-say"

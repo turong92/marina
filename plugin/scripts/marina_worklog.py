@@ -90,7 +90,7 @@ def users() -> List[str]:
 
 def classify(text: str, users_: Optional[List[str]] = None) -> Optional[Tuple[str, str]]:
     """텍스트 블록 하나 → (kind, 본문). 사람이 한 말이 아니면 None. Discord 글은 users_ 에 든 사용자만 '형'(그 밖은 None)."""
-    t = text.strip()
+    t = re.sub(r'^📱 \d+ (?=<channel )', "", text.strip())      # 모도리 tell 글 머리 — 터미널 말로 적지 않게
     if not t:
         return None
     if t.startswith('<channel source="plugin:discord:discord"'):
