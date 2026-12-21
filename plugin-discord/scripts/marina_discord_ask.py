@@ -413,7 +413,7 @@ def _screen(tmux: str) -> str:
 
 
 def _selector_visible(screen: str) -> bool:
-    return "Enter to select" in screen or any(l.lstrip().startswith("❯ 1.") for l in screen.splitlines())
+    return "enter to select" in screen.lower() or any(l.lstrip().startswith("❯ 1.") for l in screen.splitlines())
 
 
 def _question_visible(screen: str, q: dict[str, Any]) -> bool:
