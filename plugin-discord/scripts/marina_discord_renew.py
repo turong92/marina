@@ -420,7 +420,7 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
         mrs.append_room_event(mst.marina_home(), ev)
         if picked and picked[0] == "all-busy":       # 클로드 계정이 다 찼을 수 있다 — 세션은 이미 떴으니 코덱스로 할지 묻기(진짜 다 찼을 때만, 실패는 로그)
             import marina_discord_ask as mda
-            mda.route_ask(sd, ch, ref)
+            mda.route_ask(sd, ch, ref, first=text, sid=new_sid, mid=mid)
         mw._save_woke(sd, at=now, ok=True, delivered=done)
         mw._spawn_settle(ch, marked, time.time())
         mb._log(f"renew {ref}: {old_sid[:8]} → {new_sid[:8]}")

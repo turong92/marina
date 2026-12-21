@@ -142,9 +142,14 @@ ROUTE_QUESTION = {"question": "클로드 계정이 전부 한도 가까이 찼�
                   "options": [{"label": "예, 코덱스로"}, {"label": "아니오, 기다리기"}]}
 
 
-def route_ask(sdir: Path, ch: str, ref: str) -> None:
+ROUTE_FIRST = "route-ask-first.txt"      # '예' 때 코덱스에 넘길 지시 원문(클로드 첫 지시와 같은 글) — 카드 json 을 키우지 않으려 따로, 0600
+ROUTE_CLAIM = "route-ask.claim"          # '예'를 이긴 쪽이 route-ask.json 을 rename 해 둔 것 — route-codex(R1b)가 읽고 지운다
+
+
+def route_ask(sdir: Path, ch: str, ref: str, first: str = "", sid: str = "", mid: str = "") -> None:
     """세션 라우팅: 클로드 계정이 진짜 다 찼으면(marina_accounts.route_ask_until) 이 방에 '코덱스로 할까?' 버튼(mq: 카드 모양)을 올린다.
-    상태는 route-ask.json 에만, 다시 묻기 전까지의 시각(route-ask-until)은 게시에 성공한 뒤에만 적는다. 지시·세션은 이미 떴다. 실패는 로그 한 줄."""
+    상태는 route-ask.json 에만, 다시 묻기 전까지의 시각(route-ask-until)은 게시에 성공한 뒤에만 적는다. 지시·세션은 이미 떴다. 실패는 로그 한 줄.
+    first = 그 지시 원문(클로드가 받은 첫 지시) · sid = 그 클로드 대화 ID(새 방 첫 기동은 아직 없어 "") · mid = 지시 글 id. 게시에 성공해야 적는다."""
     import marina_accounts as mac
     sd = Path(sdir)
     try:
@@ -154,6 +159,11 @@ def route_ask(sdir: Path, ch: str, ref: str) -> None:
         st: dict[str, Any] = {"questions": [ROUTE_QUESTION], "answers": [None], "route": True, "msg": ""}
         r = _dc()._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st), "allowed_mentions": {"parse": []}})
         st["msg"] = str(r.get("id") or "")
+        st.update(sid=sid, mid=mid, ts=time.time())
+        if first:
+            fp = sd / ROUTE_FIRST
+            fp.write_text(first)
+            fp.chmod(0o600)
         mst._write_json(sd / ROUTE_STATE, st)
         mac.route_ask_mark(sd, until)
     except Exception as exc:
@@ -161,21 +171,66 @@ def route_ask(sdir: Path, ch: str, ref: str) -> None:
         mb._log(f"route-ask {ref}: 못 물음 {type(exc).__name__}: {str(exc)[:200]}")
 
 
+def _route_stale(sd: Path, rec: dict[str, Any], claim: dict[str, Any]) -> str:
+    """넘기기 전 '아직 유효한가' — 어긋나면 사용자에게 돌려줄 한 줄, 통과면 ""."""
+    import marina_room_threads as mth
+    if not (sd / ROUTE_FIRST).exists():
+        return "그 지시 원문이 없어 — 그대로 둘게"
+    if (sd / "codex-task.json").exists():
+        return "이미 코덱스가 하는 중이야"
+    if claim.get("sid") and claim.get("sid") != mth._live_sid(rec):
+        return "다른 세션으로 넘어갔어 — 그대로 둘게"
+    try:
+        stopped = float((sd / "stopped-at").read_text().strip() or 0)
+    except (OSError, ValueError):
+        stopped = 0.0
+    if stopped > float(claim.get("ts") or 0):
+        return "그 지시는 이미 끝났어 — 그대로 둘게"
+    return ""
+
+
+def _spawn_route_codex(ref: str) -> None:
+    """'예' 뒤 넘기기 본체(`marina session route-codex <ref>`, R1b)를 떼어 낸 프로세스로 — 버튼 답은 3초 안에 돌려줘야 한다."""
+    subprocess.Popen([sys.executable, str(Path(ms.__file__).resolve()), "route-codex", ref],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def _route_answer(sd: Path, ch: str, ref: str, st: dict[str, Any], qi: int, picks: list[int] | None, text: str | None, message: str) -> str:
-    """'코덱스로 할까?' 카드의 답 — room-events 에 한 줄 남기고 카드를 정리한다. 세션엔 키를 안 친다. 넘기기 본체는 아직 없다(형이 정할 것)."""
+    """'코덱스로 할까?' 카드의 답 — room-events 에 한 줄 남기고 카드를 정리한다. 세션엔 키를 안 친다.
+    '예' 는 route-ask.json 을 route-ask.claim 으로 rename(원자적) 해 이긴 쪽만 진행 — 아직 유효하면 route-codex 를 스폰, 아니면 안 넘기고 파일 정리."""
     import marina_discord_roomsend as mrs
     if str(st.get("msg")) != str(message):
         return "지난 질문이야 — 지금 질문 메시지에서 골라 줘"
     if qi != 0 or text is not None or not picks or picks[0] not in (0, 1):
         return "고를 수 없는 선택지야"
-    (sd / ROUTE_STATE).unlink(missing_ok=True)
     yes = picks[0] == 0
+    claim = sd / ROUTE_CLAIM
+    if yes:
+        try:
+            os.rename(sd / ROUTE_STATE, claim)
+        except OSError:
+            return "이미 처리했어"
+        try:
+            claim_st = json.loads(claim.read_text())
+        except (OSError, ValueError):
+            claim_st = st
+    else:
+        (sd / ROUTE_STATE).unlink(missing_ok=True)
     mrs.append_room_event(mst.marina_home(), {"ts": time.time(), "type": "route-ask", "from": ref, "answer": "yes" if yes else "wait"})
     try:
         _dc()._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, dict(st, answers=[picks]), "답함")})
     except mst.SessionError:
         pass
-    return "기록함 — 코덱스로 넘기기는 아직 없어 지금 계정으로 계속합니다" if yes else "알았어 — 풀릴 때까지 기다릴게"
+    if not yes:
+        return "알았어 — 풀릴 때까지 기다릴게"
+    rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(ch)), {})
+    why = _route_stale(sd, rec, claim_st)
+    if why:
+        for n in (ROUTE_CLAIM, ROUTE_FIRST):
+            (sd / n).unlink(missing_ok=True)
+        return why
+    _spawn_route_codex(ref)
+    return "코덱스로 넘기는 중…"
 
 
 def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float | None = None,

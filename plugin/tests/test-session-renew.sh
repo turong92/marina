@@ -734,12 +734,20 @@ ask.post_question(str(sd), ch, {"questions": [{"question": "진짜?", "header": 
 check((sd / "route-ask.json").exists() and (sd / "question.json").exists(), "진짜 질문이 와도 route 카드는 그대로, 둘이 따로")
 ask.done(sd, ch, "x")
 check((sd / "route-ask.json").exists() and not (sd / "question.json").exists(), "진짜 질문을 닫아도 route 카드는 남는다")
-# 8b) 답 '예' — 키를 치지 않고(drive 없음) room-events 한 줄 + 확인 글, 카드 정리
+# 8b) 답 '예' — 키를 치지 않고(drive 없음) room-events 한 줄 + "넘기는 중" 즉답, 카드 정리, route-codex 스폰 한 번(R1a)
 spawned_drive = []; ask._spawn_drive = lambda *a: spawned_drive.append(a)
+spawned_rc = []; real_spawn_rc = ask._spawn_route_codex; ask._spawn_route_codex = lambda ref: spawned_rc.append(ref)
 e0 = len(events())
 out = ask.answer(ch, "U1", 0, picks=[0], message="m-sent")
 ev = [x for x in events()[e0:] if x.get("type") == "route-ask"]
-check(len(ev) == 1 and ev[0].get("answer") == "yes" and "기록함" in out and not spawned_drive and not (sd / "question.json").exists(), f"예: {out!r} {ev} {spawned_drive}")
+check(len(ev) == 1 and ev[0].get("answer") == "yes" and "넘기는 중" in out and not spawned_drive and not (sd / "question.json").exists()
+      and spawned_rc == ["proj/feat/a"] and not (sd / "route-ask.json").exists(), f"예: {out!r} {ev} {spawned_drive} {spawned_rc}")
+# 8b-1) (R1a ①) 카드를 올릴 때 지시 원문(클로드 첫 지시와 같은 것)·sid·ts·mid 를 적어 둔다 — 원문은 0600 별도 파일, 카드 json 은 안 키운다
+first_txt = (sd / "route-ask-first.txt").read_text() if (sd / "route-ask-first.txt").exists() else ""
+check(trig["content"] in first_txt and "[마리나]" in first_txt and oct((sd / "route-ask-first.txt").stat().st_mode & 0o777) == "0o600", f"원문 파일: {first_txt[:80]!r}")
+claim8 = json.loads((sd / "route-ask.claim").read_text()) if (sd / "route-ask.claim").exists() else {}
+check(claim8.get("sid") == cur().get("sessionId") and claim8.get("mid") == trig["id"] and claim8.get("ts", 0) >= t8 and "route-ask-first" not in json.dumps(claim8), f"claim 파일(R1b 가 읽는다): {claim8}")
+check(trig["content"] not in json.dumps(st8, ensure_ascii=False), "카드 json 에 원문이 안 들어간다")
 r = renew_once()
 check(r == "renewed" and len(route_cards()[n0:]) == 1, "답한 뒤에도 until 전이면 두 번째 새 세션은 안 묻는다")
 # 8c) '아니오(기다리기)'
@@ -782,6 +790,38 @@ rn = ms.cmd_new("proj", "feat/c3", start=False)
 n2 = len([x for x in log() if x["m"] == "POST" and "mq:" in json.dumps(x["b"])])
 check(n2 == n1 + 1 and (Path(rn["stateDir"]) / "route-ask-until").exists(), f"새 방 첫 기동도 묻는다: {n1} {n2}")
 ms.tmux_start = real_tmux_start; mrn.mla.marina_start = real_marina_start
+# 14) (R1a) '예' 처리 — 두 번 누름은 한 번만 · 낡은 카드는 안 넘기고 정리 · 스폰 인자
+R14 = "proj/feat/a"
+def card14(sid="S-14", first="지시 원문 14"):
+    reset_ask(); usage_full(95.0, 93.0)
+    for n in ("route-ask.claim", "route-ask-first.txt", "codex-task.json"): (sd / n).unlink(missing_ok=True)
+    (sd / "stopped-at").write_text(str(time.time() - 100))
+    rec14 = cur(); items = ms.load_sessions(); [x.update(sessionId="S-14") for x in items if x["stateDir"] == rec14["stateDir"]]; ms.save_sessions(items)
+    ask.route_ask(sd, ch, R14, first=first, sid=sid, mid="777")
+    return json.loads((sd / "route-ask.json").read_text())
+def yes14(st): return ask._route_answer(sd, ch, R14, st, 0, [0], None, "m-sent")
+n_sp = len(spawned_rc)
+st14 = card14(); o1 = yes14(st14); o2 = yes14(st14)       # 같은 읽기(st)로 두 번 — rename 이 한쪽만 이긴다
+check(len(spawned_rc) == n_sp + 1 and "넘기는 중" in o1 and "이미" in o2, f"두 번 누름: {o1!r} {o2!r} {len(spawned_rc) - n_sp}")
+def stale14(prep, word, why):
+    global n_sp
+    st = card14(); prep(); n_sp = len(spawned_rc); o = yes14(st)
+    check(len(spawned_rc) == n_sp and word in o and not (sd / "route-ask.json").exists() and not (sd / "route-ask.claim").exists()
+          and not (sd / "route-ask-first.txt").exists(), f"낡은 카드({why}): {o!r}")
+stale14(lambda: (sd / "stopped-at").write_text(str(time.time() + 5)), "끝났", "지시의 턴이 이미 끝남")
+def other_sid():
+    items = ms.load_sessions(); [x.update(sessionId="S-OTHER") for x in items if x["stateDir"] == cur()["stateDir"]]; ms.save_sessions(items)
+stale14(other_sid, "다른", "다른 세션으로 갈아탐")
+stale14(lambda: (sd / "codex-task.json").write_text("{}"), "이미 코덱스", "이미 코덱스 전환")
+stale14(lambda: (sd / "route-ask-first.txt").unlink(), "원문", "원문 없음(옛 카드)")
+(sd / "codex-task.json").unlink(missing_ok=True)
+# 스폰 인자 — marina session route-codex <ref>, 떼어 낸 프로세스
+calls14 = []; real_popen = ask.subprocess.Popen
+ask.subprocess.Popen = lambda argv, **kw: calls14.append((argv, kw))
+real_spawn_rc(R14)
+ask.subprocess.Popen = real_popen
+check(len(calls14) == 1 and calls14[0][0][1:] == [str(Path(ms.__file__).resolve()), "route-codex", R14]
+      and calls14[0][1].get("start_new_session") is True, f"스폰 인자: {calls14}")
 (accd / "state.json").unlink(missing_ok=True); (accd / "b.token").unlink()
 
 ms.tmux_stop(tmux); kill_settles()

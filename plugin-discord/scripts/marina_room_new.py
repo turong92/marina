@@ -478,7 +478,7 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
                        notify_ref=f"{project}/{task}")
         if route_why == "all-busy":                                     # 클로드 계정이 다 찼을 수 있다 — 코덱스로 할지 묻기(진짜 다 찼을 때만, 실패는 로그)
             import marina_discord_ask as mda
-            mda.route_ask(sdir, channel_id, f"{project}/{task}")
+            mda.route_ask(sdir, channel_id, f"{project}/{task}", first=first)
     except Exception as exc:
         mst.remove_state_dir(sdir)
         if channel_id:
