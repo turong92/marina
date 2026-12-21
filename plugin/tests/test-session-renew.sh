@@ -610,6 +610,7 @@ check(r == "renewed" and rd("account-last") == "b" and rd("account-running") == 
 check(rd("account") is None and rd("account-origin") is None, "고정·origin 은 안 만든다")
 e = [x for x in events() if x.get("type") == "new-session"][-1]
 check(len(events()) == before + 1 and e.get("engine") == "claude" and e.get("account") == "B" and e.get("routeWhy") == "headroom" and e.get("why"), f"new-session 필드: {e}")
+check(e.get("text") == "새 지시: 로그인 고쳐줘" and e.get("ch") == ch, f"new-session text·ch(Plane 지시 카드용): {e.get('text')!r} {e.get('ch')!r}")
 kill_settles()
 # 2) 고정 방은 그대로(pinned)
 rec = fresh(); usage(80.0, 20.0); ms.set_account(sd, "a"); (sd / "account-running").unlink(missing_ok=True)

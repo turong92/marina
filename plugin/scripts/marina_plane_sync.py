@@ -96,6 +96,7 @@ def external_id(rec: dict) -> str:
 
 # --- 등록·상태 밀기·댓글(스펙 6.2·6.3·6.4) ---
 MAX_CALLS = 40            # 한 판의 Plane 호출 상한(한도 60/분의 여유분)
+DEFER_MAX = 600           # 방 카드가 없어 미룬 new-session 줄을 기다리는 상한(초) — 넘기면 버리고 오프셋을 옮긴다(한 방이 전역을 막지 않게)
 LINE_CALLS = 1            # room-events 한 줄이 쓰는 최대 호출(보낸 방 댓글 하나)
 BODY_MAX = 300            # room-send 댓글에 싣는 본문 길이
 TURN_END = "✅ 턴 끝"
@@ -285,6 +286,16 @@ def _state_of(rec: dict, now: Optional[float] = None):
     return None if rec.get("archived") else room_state(rec, now)
 
 
+def _target(link) -> dict:
+    """댓글·상태를 받는 일감 — 지시 카드가 있으면 current 카드, 없으면 방 카드(link 자신)."""
+    cur = (link.get("cards") or {}).get(link.get("current"))
+    return cur if cur else link
+
+
+def _pr_of(st, link):
+    return next((p for p in st["projects"].values() if p["id"] == link["projectId"]), None)
+
+
 def _turn_end(client, rec, link, res) -> None:
     """턴 끝 댓글 — 상태 전이와 따로, stopped-at 이 지난번(lastStop)보다 늦고 turn-at 이상일 때(턴이 끝난 상태) 한 번.
     옛 state 의 link 는 lastStop 이 없어 현재 값으로 채우고 댓글은 안 단다. 댓글이 실패하면 lastStop 을 안 옮겨 다음 판에 다시."""
@@ -292,45 +303,61 @@ def _turn_end(client, rec, link, res) -> None:
     if "lastStop" not in link:
         link["lastStop"] = stop
     elif stop > link["lastStop"] and stop >= _num(Path(str(rec.get("stateDir"))), "turn-at"):
-        _comment(client, link, "<p>%s</p>" % html.escape(TURN_END), res)
+        _comment(client, _target(link), "<p>%s</p>" % html.escape(TURN_END), res)
         link["lastStop"] = stop
 
 
 def _pass(client, cfg, recs, st, now, res) -> None:
+    """1단계 — 아직 없는 방 카드를 만든다(상태 밀기·턴 끝은 _follow). 지시 카드(room-events)가 current 를 옮긴 뒤에 _follow 가 돌아야 한다."""
     memo = {}
-    by_ext = {external_id(r): r for r in recs}
     for rec in recs:
         ext = external_id(rec)
-        link = st["links"].get(ext)
-        if link is None and not eligible(rec, cfg):
+        if ext in st["links"] or not eligible(rec, cfg):
             continue
         state = _state_of(rec, now)
         if state is None:
             continue
         try:
-            if link is None:
-                link = _create(client, st, cfg, rec, state, memo, res)
-                if link is None:
-                    continue
+            link = _create(client, st, cfg, rec, state, memo, res)
+            if link is not None:
                 st["links"][ext] = link
-            if state != link["pushed"]:
-                pr = next((p for p in st["projects"].values() if p["id"] == link["projectId"]), None)
-                if pr:
-                    _push(client, link, pr, state, res)
+        except mp.PlaneError as e:
+            res["skipped"] += 1
+            _log("%s 건너뜀: %s" % (ext, e))
+
+
+def _follow(client, recs, st, now, res) -> None:
+    """3단계 — current 카드까지 방 상태를 따라 밀고, 턴 끝 댓글, 사라진 방 취소."""
+    by_ext = {external_id(r): r for r in recs}
+    for rec in recs:
+        ext = external_id(rec)
+        link = st["links"].get(ext)
+        state = _state_of(rec, now)
+        if link is None or state is None:
+            continue
+        try:
+            pr = _pr_of(st, link)
+            if state != link["pushed"] and pr:
+                _push(client, link, pr, state, res)
+            card = _target(link)                           # 지시 카드가 있으면 current 카드도 방 상태를 따른다(옛 카드는 안 민다)
+            if card is not link and state != card.get("pushed") and pr:
+                _push(client, card, pr, state, res)
             _turn_end(client, rec, link, res)
         except mp.PlaneError as e:
             res["skipped"] += 1
             _log("%s 건너뜀: %s" % (ext, e))
-    for ext, link in st["links"].items():              # 방이 사라진 일감 → 취소
-        if ext in by_ext or link["pushed"] == "cancelled":
+    for ext, link in st["links"].items():              # 방이 사라진 일감 → 방 카드와 current 카드 취소
+        pr = _pr_of(st, link)
+        if ext in by_ext or not pr:
             continue
-        pr = next((p for p in st["projects"].values() if p["id"] == link["projectId"]), None)
-        try:
-            if pr:
-                _push(client, link, pr, "cancelled", res)
-        except mp.PlaneError as e:
-            res["skipped"] += 1
-            _log("%s 취소 건너뜀: %s" % (ext, e))
+        for target in (link, _target(link)):
+            if target.get("pushed") == "cancelled":
+                continue
+            try:
+                _push(client, target, pr, "cancelled", res)
+            except mp.PlaneError as e:
+                res["skipped"] += 1
+                _log("%s 취소 건너뜀: %s" % (ext, e))
 
 
 def _tmux_alive(rec: dict) -> bool:
@@ -349,18 +376,19 @@ def comment_html(prefix: str, body: str) -> str:
 
 
 def _link_by_ref(st) -> dict:
-    """방 ref(project/task) → link. 같은 ref 를 다시 만든 방이면 가장 늦게 만든 것."""
+    """방 ref(project/task) → (ext, link). 같은 ref 를 다시 만든 방이면 가장 늦게 만든 것."""
     out = {}
     for ext, link in st["links"].items():
         cur = out.get(link["ref"])
         if cur is None or ext.rpartition("@")[2] > cur[0].rpartition("@")[2]:
             out[link["ref"]] = (ext, link)
-    return {ref: v[1] for ref, v in out.items()}
+    return out
 
 
-def _consume_events(client, st, home, res) -> None:
-    """room-events.jsonl 을 eventsOffset 부터 한 줄씩 — room-send 마다 보낸 방 일감에 📤 댓글 하나(받는 방엔 안 씀).
-    한 줄을 다 처리한 뒤에 오프셋을 옮긴다(PlaneDown 이면 그 줄부터 다시). 파일이 오프셋보다 짧으면 0부터."""
+def _consume_events(client, st, home, res, cfg, recs, now) -> None:
+    """room-events.jsonl 을 eventsOffset 부터 한 줄씩 — room-send 마다 보낸 방 일감에 📤 댓글 하나(받는 방엔 안 씀),
+    new-session 마다 지시 카드 하나(_new_session). 한 줄을 다 처리한 뒤에 오프셋을 옮긴다(PlaneDown·미룸이면 그 줄부터 다시).
+    파일이 오프셋보다 짧으면 0부터."""
     path = Path(home) / "room-events.jsonl"
     try:
         size = path.stat().st_size
@@ -382,22 +410,80 @@ def _consume_events(client, st, home, res) -> None:
             ev = json.loads(raw.decode("utf-8"))
         except ValueError:
             ev = None
-        if isinstance(ev, dict) and ev.get("type") == "room-send":
+        kind = ev.get("type") if isinstance(ev, dict) else None
+        if kind in ("room-send", "new-session"):
             if client.budget is not None and client.budget < LINE_CALLS:
                 break                                   # 한도가 없으면 줄을 시작하지 않는다 — 다음 판에
-            _send_to_plane(client, links, ev, res)
+            if kind == "room-send":
+                _send_to_plane(client, links, ev, res)
+            elif not _new_session(client, st, cfg, recs, links, ev, res):
+                if now - float(ev.get("ts") or 0) <= DEFER_MAX:
+                    break                               # 방 카드가 아직 없다 — 이 줄부터 다음 판에
+                _log("지시 카드 포기 %s: 방 카드가 %d초 넘게 없음" % (ev.get("from"), DEFER_MAX))
         st["eventsOffset"] += len(raw) + 1
 
 
+def _card_body(ev: dict, guild: str) -> str:
+    parts = ["<p>%s</p>" % html.escape(x) for x in str(ev.get("text") or "").splitlines() if x.strip()]
+    if guild and ev.get("ch") and ev.get("mid"):
+        url = "https://discord.com/channels/%s/%s/%s" % (guild, ev["ch"], ev["mid"])
+        parts.append('<p><a href="%s">Discord 에서 보기</a></p>' % html.escape(url, quote=True))
+    return "".join(parts)
+
+
+def _card_title(ev: dict) -> str:
+    for line in str(ev.get("text") or "").splitlines():
+        if line.strip():
+            return line.strip()[:TITLE_MAX]
+    try:
+        return "지시 " + time.strftime("%m-%d %H:%M", time.gmtime(float(ev.get("ts") or 0)))
+    except (ValueError, OverflowError, OSError):
+        return "지시"
+
+
+def _new_session(client, st, cfg, recs, links, ev, res) -> bool:
+    """new-session 줄 하나 → 그 방의 지시 카드(방 카드의 하위 일감). 처리했거나 건너뛰면 True, 방 카드가 아직 없어 미루면 False.
+    이미 카드가 있는 sid(옛 진행 글로 돌아감)는 호출 없이 current 만 바꾼다."""
+    ref, sid = str(ev.get("from") or ""), str(ev.get("new") or "")
+    hit = links.get(ref)
+    if hit is None:                                     # 등록 전인 대상 방이면 미룬다, 매핑 밖·채팅·보관 방이면 건너뛴다
+        rec = next((r for r in recs if "%s/%s" % (r.get("project"), r.get("task")) == ref), None)
+        return not (rec and eligible(rec, cfg) and not rec.get("archived"))
+    ext, link = hit
+    cards = link.setdefault("cards", {})
+    pr = _pr_of(st, link)
+    if sid and sid not in cards:
+        if not pr or "working" not in pr["states"]:
+            res["skipped"] += 1
+            return True
+        try:
+            iss = client.create_issue(pr["id"], _card_title(ev), _card_body(ev, str(cfg.get("discordGuildId") or "")),
+                                      pr["states"]["working"], "%s#%s" % (ext, sid), parent=link["issueId"])
+        except mp.PlaneError as e:
+            res["skipped"] += 1
+            _log("지시 카드 건너뜀 %s: %s" % (ref, e))
+            return True
+        card = {"issueId": iss["id"], "projectId": pr["id"], "pushed": "working"}
+        if not iss.get("duplicate"):
+            res["created"] += 1
+        elif iss.get("state") != pr["states"]["working"]:     # state.json 을 잃고 다시 찾은 카드 — 다음 판에 방 상태로 맞춘다
+            card["pushed"] = ""
+        cards[sid] = card
+    if sid in cards:
+        link["current"] = sid
+    return True
+
+
 def _send_to_plane(client, links, ev, res) -> None:
-    link = links.get(str(ev.get("from") or ""))         # 보낸 쪽이 터미널이거나 일감이 없으면 건너뜀
-    if link is None:
+    hit = links.get(str(ev.get("from") or ""))          # 보낸 쪽이 터미널이거나 일감이 없으면 건너뜀
+    if hit is None:
         return
+    link = hit[1]
     body = str(ev.get("body") or "")
     if len(body) > BODY_MAX:
         body = body[:BODY_MAX] + "…"
     try:
-        _comment(client, link, comment_html("📤 → %s" % str(ev.get("to") or ""), body), res)
+        _comment(client, _target(link), comment_html("📤 → %s" % str(ev.get("to") or ""), body), res)
     except mp.PlaneError as e:
         res["skipped"] += 1
         _log("댓글 건너뜀 %s: %s" % (link["ref"], e))
@@ -415,7 +501,8 @@ def sync_once(home, client, now) -> dict:
     with _open_state(home, now) as st:
         try:
             _pass(client, cfg, recs, st, now, res)
-            _consume_events(client, st, home, res)
+            _consume_events(client, st, home, res, cfg, recs, now)
+            _follow(client, recs, st, now, res)
         except mp.BudgetExhausted:
             pass
         except mp.PlaneDown as e:

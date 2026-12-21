@@ -171,7 +171,7 @@ def make_handler(store):
                     seq = len(items) + 1
                     state = body.get("state") or next(s["id"] for s in store.states[pid] if s["group"] == "unstarted")
                     issue = {"id": iid, "project": pid, "name": body["name"], "description_html": body.get("description_html", ""),
-                             "state": state, "external_id": ext, "external_source": src, "sequence_id": seq,
+                             "state": state, "parent": body.get("parent"), "external_id": ext, "external_source": src, "sequence_id": seq,
                              "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
                     store.issues[iid] = issue
                     return self._send(201, issue)
