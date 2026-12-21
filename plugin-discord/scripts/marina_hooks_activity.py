@@ -231,7 +231,11 @@ def _hook_activity_locked(payload: dict[str, Any], s: dict[str, Any], sd: Path, 
         mht.clear_suggest(sd, ch, ms.Discord(mst.read_token(ms.load_config())))    # 새 지시 — 지난 추천 버튼은 바로 뗀다
         if (sd / "question.json").exists():                          # 취소돼 PostToolUse 가 안 온 질문도 정리(리뷰 C2)
             import marina_discord_ask
-            marina_discord_ask.done(sd, ch, "지나간 질문")
+            qst = marina_discord_ask._load(sd)
+            # 질문 훅이 아직 답을 기다리면 그대로 둔다 — 질문 대기 중 줄 선 다른 방 글도 이 훅을 부른다.
+            # 지우면 훅이 물러나 방은 선택창에서, 형은 '지나간 질문'만 보며 멈춘다(12-16 뽀찌·12-21 PM 방)
+            if not (qst and marina_discord_ask.hook_alive(qst)):
+                marina_discord_ask.done(sd, ch, "지나간 질문")
     chans = mth.room_chans(s)
     tr = Path(str(payload.get("transcript_path") or "/nonexistent"))
     pairs = mect.inbound_pairs(tr, chans)

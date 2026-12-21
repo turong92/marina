@@ -153,6 +153,14 @@ ask.post_question(str(sd), ch, {"questions": [Q1]}, started=time.time())
 tag = f'<channel source="plugin:discord:discord" chat_id="{ch}" message_id="8800" user="u">\nnext\n</channel>'
 ms.hook_activity({"hook_event_name": "UserPromptSubmit", "prompt": tag, "transcript_path": "/nonexistent"}, min_gap=0)
 check(not (sd / "question.json").exists(), "새 지시 오면 지난 질문 정리")
+# 질문 훅이 아직 답을 기다리는 중에 다른 방 글이 줄을 서 들어와도 카드를 지우지 않는다 — 지우면 훅이 물러나
+# 방은 선택창에서, 형은 '지나간 질문'만 보며 서로 기다린다(실사용 2026-12-16 뽀찌·12-21 PM 방)
+ask.post_question(str(sd), ch, {"questions": [Q1]}, started=time.time())
+st = json.loads((sd / "question.json").read_text()); st["hookPid"] = os.getpid()
+(sd / "question.json").write_text(json.dumps(st))
+ms.hook_activity({"hook_event_name": "UserPromptSubmit", "prompt": tag, "transcript_path": "/nonexistent"}, min_gap=0)
+check((sd / "question.json").exists(), "질문 훅이 살아 있으면 새 글이 와도 카드를 그대로 둔다")
+ask.done(sd, ch)
 
 # 글 검사(2026-12-07): 질문의 오타 의심 낱말·영어 글은 올리기 전에 한 번 돌려보낸다 — 같은 글을 다시 내면 통과
 import marina_outgoing_guard as og
