@@ -280,6 +280,8 @@ def wake(channel: str, user: str = "", message: str = "", thread: str = "", sinc
         return "ignored:not-allowed"
     if not (not marina_engine.engine_of(rec).MENTION_BOT_CHANNEL_GUARD and not thread) and _calls_mention_bot(cfg, str(thread or channel), str(message or "")):
         return "ignored:mention-bot"         # 멘션 봇이 스레드에 답한다 — 방을 깨우지 않는다(리뷰 I2)
+    import marina_route_codex
+    rec = marina_route_codex.end_if_new(rec, channel, str(message or ""), str(thread or ""))      # 한 지시만 코덱스로 돌던 방 — 새 지시면 클로드로 되돌리고 아래 깨우기 길로
     name = str(rec.get("tmux") or "")
     if ms.tmux_alive(name):
         return marina_engine.engine_of(rec).deliver_missed(rec, cfg, str(message or ""), str(thread or ""))     # 코덱스·제미나이는 입력창에 직접, 클로드는 "alive"(채널 플러그인이 받는다)

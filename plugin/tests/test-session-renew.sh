@@ -861,6 +861,37 @@ check(r15 == "failed" and not cur().get("engine") and any(mr.RENEW_LOST_NOTICE i
 # R1a 의 확인 뒤 잠금을 기다리는 사이 지시가 끝났다 — 잠금 안에서 다시 확인해 안 넘긴다
 card15(); (sd / "stopped-at").write_text(str(time.time() + 5)); r15 = rc.swap_to_codex(R14)
 check(r15 == "stale" and not starts15 and not cur().get("engine") and not (sd / "route-ask.claim").exists(), f"잠금 안 재확인: {r15} {starts15}")
+# 16) (R1c ⑦) 전환 중 방에 글이 오면 — 새 지시는 클로드로 복귀, 답장·일하는 중 글은 코덱스가 받는다
+oks15[:] = [True]; (sd / "turn-at").write_text(str(time.time() - 600)); card15(); (sd / "stopped-at").write_text(str(time.time() - 500))
+check(rc.swap_to_codex(R14) == "swapped" and cur().get("engine") == "codex", "⑦ 준비: 코덱스로 넘김")
+new16 = msg(time.time() - 1, "새 지시 16: 다음 일"); rep16 = msg(time.time() - 2, "그거 말고", ref=True, typ=19)
+seed(new16, rep16)
+def end16(m, thread=""): return rc.end_if_new(cur(), ch, m["id"], thread)
+check(end16(rep16).get("engine") == "codex" and (sd / "codex-task.json").exists(), "⑦ 답장 → 코덱스가 받는다")
+check(end16(new16, thread="T9").get("engine") == "codex", "⑦ 스레드 글 → 코덱스가 받는다")
+(sd / "turn-at").write_text(str(time.time() + 1))
+check(end16(new16).get("engine") == "codex" and (sd / "codex-task.json").exists(), "⑦ 코덱스가 일하는 중(턴 도는 중)이면 새 글도 코덱스가 받는다")
+(sd / "turn-at").write_text(str(time.time() - 600))
+real_decide = mr._decide; mr._decide = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("판정 깨짐"))
+check(end16(new16).get("engine") == "codex" and (sd / "codex-task.json").exists(), "⑦ 판정 예외면 되돌리지 않는다")
+mr._decide = real_decide
+stops15.clear(); ev0 = len(events()); back16 = end16(new16)
+check(not back16.get("engine") and back16.get("sessionId") == "S-14" and not (sd / "codex-task.json").exists() and stops15 == [back16["tmux"]]
+      and any(x.get("type") == "route-codex-end" for x in events()[ev0:]), f"⑦ 새 지시 → 클로드 복귀(back 값·표식 삭제·코덱스 tmux 내림): {back16.get('engine')} {back16.get('sessionId')} {stops15}")
+# 낡은 표식(24시간↑)은 일하는 중이어도 되돌린다 · 표식 없이 engine 만 codex 면 자가 치유
+oks15[:] = [True]; card15(); rc.swap_to_codex(R14); (sd / "turn-at").write_text(str(time.time() + 1))
+t16 = json.loads((sd / "codex-task.json").read_text()); t16["at"] -= 25 * 3600; (sd / "codex-task.json").write_text(json.dumps(t16))
+check(not end16(new16).get("engine"), "⑦ 24시간 넘은 표식은 낡은 것 — 되돌린다")
+(sd / "turn-at").write_text(str(time.time() - 600))
+items = ms.load_sessions(); [x.update(engine="codex") for x in items if x["stateDir"] == cur()["stateDir"]]; ms.save_sessions(items)
+check(not end16(new16).get("engine"), "⑦ 표식 없는 engine=codex(kind 아님)는 자가 치유")
+# wake() 연결 — 켜졌나 보기 전에 end_if_new 가 먼저 불린다
+calls16 = []; real_ein, real_wl, real_alive = rc.end_if_new, mw._wake_locked, ms.tmux_alive
+rc.end_if_new = lambda r, c, m, t="": calls16.append((c, m, t)) or r
+mw._wake_locked = lambda *a, **k: "locked-called"; ms.tmux_alive = lambda name: False
+w16 = mw.wake(ch, "U1", "123", "")
+rc.end_if_new, mw._wake_locked, ms.tmux_alive = real_ein, real_wl, real_alive
+check(calls16 == [(ch, "123", "")] and w16 == "locked-called", f"⑦ wake 가 end_if_new 를 부른다: {calls16} {w16}")
 mrl.cmd_start, ms.tmux_stop, marina_codex.live_rate_limits = real_start, real_stop, real_lim
 (accd / "state.json").unlink(missing_ok=True); (accd / "b.token").unlink()
 
