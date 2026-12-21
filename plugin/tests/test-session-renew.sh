@@ -829,7 +829,7 @@ starts15, stops15, oks15, lim15 = [], [], [True], [None]
 def fake_start(ref, all_=False, first="", adopt=True):
     r = cur(); starts15.append((marina_engine.engine_name(r), r.get("sessionId"), first)); ok = oks15.pop(0) if oks15 else True
     return ([ref], []) if ok else ([], [f"{ref}: 못 뜸"])
-mrl.cmd_start = fake_start; ms.tmux_stop = lambda name: stops15.append(name); marina_codex.live_rate_limits = lambda acct: lim15[0]
+mrl.cmd_start = ms.cmd_start = fake_start; ms.tmux_stop = lambda name: stops15.append(name); marina_codex.live_rate_limits = lambda acct: lim15[0]
 def card15(first="지시 원문 15"):
     for lst in (starts15, stops15): lst.clear()
     for n in ("codex-task.json",): (sd / n).unlink(missing_ok=True)
@@ -892,7 +892,17 @@ mw._wake_locked = lambda *a, **k: "locked-called"; ms.tmux_alive = lambda name: 
 w16 = mw.wake(ch, "U1", "123", "")
 rc.end_if_new, mw._wake_locked, ms.tmux_alive = real_ein, real_wl, real_alive
 check(calls16 == [(ch, "123", "")] and w16 == "locked-called", f"⑦ wake 가 end_if_new 를 부른다: {calls16} {w16}")
-mrl.cmd_start, ms.tmux_stop, marina_codex.live_rate_limits = real_start, real_stop, real_lim
+# 17) (리뷰 I1·I2) 복귀 때 코덱스 동안 받은 글은 기준을 올려 다시 안 시킨다 · 잠금 안에서 기록을 다시 읽어 판정한다
+oks15[:] = [True]; card15(); rc.swap_to_codex(R14); (sd / "turn-at").write_text(str(time.time() - 600))
+pre17 = {k: v for k, v in cur().items() if k not in ("engine", "codexAccount")}          # swap 직전 모습(낡은 기록)
+rep17 = msg(time.time() - 2, "그거 말고 17", ref=True, typ=19); seed(rep17)
+got17 = rc.end_if_new(pre17, ch, rep17["id"], "")
+check(got17.get("engine") == "codex" and (sd / "codex-task.json").exists(), f"I2 낡은 기록으로 불러도 잠금 안에서 다시 읽어 코덱스 방으로 판정: {got17.get('engine')}")
+m2_17 = msg(time.time() - 3, "코덱스 동안 덧붙인 글 17")["id"]; mw._save_woke(sd, delivered=[m2_17], baseId="1")
+new17 = msg(time.time() - 1, "새 지시 17"); seed(new17)
+back17 = rc.end_if_new(cur(), ch, new17["id"], "")
+check(not back17.get("engine") and mw._woke(back17).get("baseId") == m2_17, f"I1 복귀 때 코덱스 동안 받은 글까지 기준을 올림: {mw._woke(back17).get('baseId')} vs {m2_17}")
+mrl.cmd_start = ms.cmd_start = real_start; ms.tmux_stop, marina_codex.live_rate_limits = real_stop, real_lim
 (accd / "state.json").unlink(missing_ok=True); (accd / "b.token").unlink()
 
 ms.tmux_stop(tmux); kill_settles()

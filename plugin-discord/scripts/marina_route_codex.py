@@ -19,6 +19,7 @@ HEADER = "[마리나] 클로드 계정이 한도라 이 지시만 코덱스가 �
 RESUME_LINE = "코덱스를 못 띄워 이어서 해 줘 — 하던 지시를 계속"
 BUSY_NOTICE = "코덱스도 90% 넘어서 그대로 클로드로 계속할게"
 DONE_NOTICE = "코덱스로 넘겼어 — 이 지시만"
+LOCK_NOTICE = "방이 바빠서 코덱스로 못 넘겼어 — 그대로 클로드로 계속할게"
 FALLBACK_NOTICE = "코덱스를 못 띄워 클로드로 이어서 받았어"
 
 
@@ -60,10 +61,9 @@ def _cleanup(sd: Path) -> None:
         (sd / n).unlink(missing_ok=True)
 
 
-def _start(ref: str, first: str) -> bool:
-    import marina_room_life as mrl
-    try:
-        started, failed = mrl.cmd_start(ref, first=first)
+def _start(ref: str, sd: Path, first: str) -> bool:
+    try:                                                # renew·wake 와 같이 사람의 로그인 환경을 입혀 띄운다(봇 자식은 daemon_path 뿐)
+        started, failed = ms.start_with_launch_env(ref, sd, first)
     except Exception:
         return False
     return bool(started) and not failed
@@ -82,15 +82,26 @@ def swap_to_codex(ref: str) -> str:
     try:
         claim = json.loads((sd / mda.ROUTE_CLAIM).read_text())
     except (OSError, ValueError):
+        _cleanup(sd)
         return "stale"
-    dc = mb._dc(ms.load_config())
+    dc: Any = None
 
     def say(text: str) -> None:
-        mr._notice(dc, sd, ch, text, False, time.time())
+        try:
+            mr._notice(dc if dc is not None else mb._dc(ms.load_config()), sd, ch, text, False, time.time())
+        except Exception as exc:                        # 알림이 못 가도 되돌림·정리는 끝까지
+            mb._log(f"route-codex {ref}: 알림 실패 {type(exc).__name__}: {str(exc)[:200]}")
 
+    try:
+        dc = mb._dc(ms.load_config())
+    except Exception as exc:
+        mb._log(f"route-codex {ref}: Discord 설정 못 읽음 {type(exc).__name__}: {str(exc)[:200]}")
+        _cleanup(sd)
+        return "failed"
     with ms.room_lock(sd, wait=LOCK_WAIT_S) as got:
         if not got:
             _cleanup(sd)
+            say(LOCK_NOTICE)
             return "busy"
         rec = ms.find_session(ref)                      # 잠금을 기다린 사이 바뀌었을 수 있다 — 유효성은 잠금 안에서 한 번 더
         why = mda._route_stale(sd, rec, claim)
@@ -115,7 +126,7 @@ def swap_to_codex(ref: str) -> str:
                                          "back": {"sessionId": rec.get("sessionId"), "forkedFrom": rec.get("forkedFrom")}})
         mr._update_session(rec, engine="codex", codexAccount=account, sessionId=None, forkedFrom=None, rollout=None)
         ms.tmux_stop(str(rec.get("tmux") or ""))
-        if _start(ref, first):
+        if _start(ref, sd, first):
             _cleanup(sd)
             mrs.append_room_event(mst.marina_home(), {"ts": now, "type": "route-codex", "from": ref, "mid": str(claim.get("mid") or ""),
                                                       "old": old_sid, "account": account})
@@ -125,7 +136,7 @@ def swap_to_codex(ref: str) -> str:
         ms.tmux_stop(str(rec.get("tmux") or ""))
         restore_claude(sd)
         _cleanup(sd)
-        if _start(ref, RESUME_LINE):
+        if _start(ref, sd, RESUME_LINE):
             say(FALLBACK_NOTICE)
             return "fell-back"
         say(mr.RENEW_LOST_NOTICE)
@@ -140,7 +151,9 @@ def claude_view(rec: dict[str, Any]) -> dict[str, Any]:
 def _ended(rec: dict[str, Any], sd: Path, why: str, message: str) -> "dict[str, Any]":
     """코덱스 세션을 내리고 방을 클로드로 되돌린다(방 잠금 안에서). 새 기록을 돌려준다 — 이어서 기존 깨우기 길이 새 클로드 세션을 연다."""
     import marina_discord_roomsend as mrs
+    import marina_discord_wake as mw
     ms.tmux_stop(str(rec.get("tmux") or ""))
+    mw._raise_base(rec, list(mw._woke(rec).get("delivered") or []))     # 코덱스 동안 받은 글은 기준에 올린다 — 안 올리면 복귀한 클로드가 옛 대화 기준으로 다시 읽어 실행한다
     restore_claude(sd)
     mrs.append_room_event(mst.marina_home(), {"ts": time.time(), "type": "route-codex-end", "from": f"{rec.get('project')}/{rec.get('task')}",
                                               "mid": message, "why": why})
@@ -153,18 +166,24 @@ def end_if_new(rec: dict[str, Any], channel: str, message: str, thread: str = ""
     kind 가 코덱스가 아닌데 engine 만 codex 이고 표식이 없으면(자가 치유) engine 만 지운다."""
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     task = sd / TASK_FILE
-    healing = rec.get("engine") == "codex" and rec.get("kind") != "codex" and not task.exists()
-    if not (task.exists() or healing):
+    ref = f"{rec.get('project')}/{rec.get('task')}"
+
+    def _healing(r: dict[str, Any]) -> bool:
+        return r.get("engine") == "codex" and r.get("kind") != "codex" and not task.exists()
+
+    if not (task.exists() or _healing(rec)):
         return rec
     try:
         with ms.room_lock(sd, wait=LOCK_WAIT_S) as got:
             if not got:
                 return rec
+            rec = ms.find_session(ref)                  # 잠금을 기다린 사이 swap·되돌림·치유가 있었을 수 있다 — 판정은 지금 기록으로
+            healing = _healing(rec)
             if not task.exists():
                 if healing:
                     ms.tmux_stop(str(rec.get("tmux") or ""))
                     restore_claude(sd)
-                    return ms.find_session(f"{rec.get('project')}/{rec.get('task')}")
+                    return ms.find_session(ref)
                 return rec
             try:
                 at = float(json.loads(task.read_text()).get("at") or 0)
@@ -177,7 +196,7 @@ def end_if_new(rec: dict[str, Any], channel: str, message: str, thread: str = ""
             import marina_discord_bot as mb
             import marina_discord_renew as mr
             dc = mb._dc(ms.load_config())
-            if mr._decide(claude_view(rec), [{"chat_id": str(thread or channel), "id": str(message)}], True, dc):
+            if mr._decide(claude_view(rec), [{"chat_id": str(thread or channel), "id": str(message)}], ms.tmux_alive(str(rec.get("tmux") or "")), dc):
                 return rec                                      # 같은 세션이어야 하는 글 — 코덱스가 받는다
             return _ended(rec, sd, "새 지시", message)
     except Exception as exc:
