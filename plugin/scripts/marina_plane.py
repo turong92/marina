@@ -148,10 +148,12 @@ class Client:
     def update_state(self, pid, sid, name) -> dict:
         return self._request("PATCH", "projects/%s/states/%s/" % (pid, sid), {"name": name})
 
-    def create_issue(self, pid, name, html, state_id, ext_id) -> dict:
+    def create_issue(self, pid, name, html, state_id, ext_id, parent=None) -> dict:
         """만든 일감 dict. 같은 ext_id 로 이미 있으면(409) 기존 일감에 duplicate=True 를 달아 돌려준다."""
         body = {"name": name, "description_html": html, "state": state_id,
                 "external_source": EXTERNAL_SOURCE, "external_id": ext_id}
+        if parent:
+            body["parent"] = parent         # 상위 일감 id(Plane v1.5.2 work-items 가 받는다)
         try:
             return self._request("POST", "projects/%s/work-items/" % pid, body)
         except PlaneConflict as c:

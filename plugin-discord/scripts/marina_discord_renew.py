@@ -413,7 +413,8 @@ def _renew_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, dc: Any, m
         if old_sid and old_sid != new_sid:
             past.append({"sessionId": old_sid, "endedAt": now, "mid": mid})
         _update_session(rec, pastSessions=past[-PAST_SESSIONS_KEEP:])
-        ev = {"ts": now, "type": "new-session", "from": ref, "old": old_sid, "new": new_sid, "mid": mid,
+        ev = {"ts": now, "type": "new-session", "from": ref, "old": old_sid, "new": new_sid, "mid": mid, "ch": ch,
+              "text": (first or "\n".join(str(m.get("content") or "") for m in msgs))[:2000],      # Plane 지시 카드 제목·본문용
               "why": why or ("옛 지시의 포럼 글" if target_sid else "새 지시")}
         if picked:                  # 어느 계정으로 왜 — 실제로 뜬 계정(account-running)을 적는다. why 는 위에서 이미 쓰는 이름이라 routeWhy
             ev.update(engine="claude", account=mac.account_label(mac._read_name(sd / "account-running") or picked[2]), routeWhy=picked[0])
