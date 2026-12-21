@@ -10,7 +10,7 @@ start_fake_discord
 msess new proj feat/a --no-start >/dev/null 2>&1 || { echo "FAIL: new"; exit 1; }
 
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - "$FD" <<'PY'
-import json, os, sys, time
+import datetime, json, os, sys, time
 from pathlib import Path
 import marina_session as ms
 import marina_discord_bot as mb
@@ -143,15 +143,47 @@ bj = {"sessions": [
 marina_board.write_board(bj)
 bf = json.loads((ms.marina_home() / "board.json").read_text())
 by = {s["id"]: s for s in bf["sessions"]}
-check(bf["staleMinutes"] == 2 and set(by) == {"room:p/work", "room:p/ask", "room:p/team", "room:p/team/agent:a1", "room:p/idle", "room:p/idle/agent:i1"},
+check(bf["staleMinutes"] == 2 and set(by) == {"room:p-work", "room:p-ask", "room:p-team", "room:p-team-agent:a1", "room:p-idle", "room:p-idle-agent:i1"},
       f"board.json 줄(잠든 방·셸은 줄이 아니다): {sorted(by)}")
-check(by["room:p/work"]["state"] == "working" and by["room:p/work"]["title"] == "작업 지시"
-      and by["room:p/work"]["progress"] == "🔧 테스트 중" and by["room:p/work"]["assignee"] == "p/work", f"일하는 방: {by.get('room:p/work')}")
-check(by["room:p/ask"]["state"] == "needs_input" and by["room:p/team"]["state"] == "waiting", "질문 대기=needs_input · 하위 에이전트=waiting")
-check(by["room:p/team/agent:a1"]["parent"] == "room:p/team" and by["room:p/team/agent:a1"]["assignee"] == "researcher"
-      and by["room:p/team/agent:a1"]["state"] == "working", f"하위 에이전트 줄: {by.get('room:p/team/agent:a1')}")
-check(by["room:p/idle"]["state"] == "done", f"쉬는 하위 에이전트만 있는 방은 done(#상태 그림과 같다): {by['room:p/idle']['state']}")
+check(by["room:p-work"]["state"] == "working" and by["room:p-work"]["title"] == "작업 지시"
+      and by["room:p-work"]["progress"] == "🔧 테스트 중" and by["room:p-work"]["assignee"] == "p/work", f"일하는 방: {by.get('room:p-work')}")
+check(by["room:p-ask"]["state"] == "needs_input" and by["room:p-team"]["state"] == "waiting", "질문 대기=needs_input · 하위 에이전트=waiting")
+check(by["room:p-team-agent:a1"]["parent"] == "room:p-team" and by["room:p-team-agent:a1"]["assignee"] == "researcher"
+      and by["room:p-team-agent:a1"]["state"] == "working", f"하위 에이전트 줄: {by.get('room:p-team-agent:a1')}")
+check(by["room:p-idle"]["state"] == "done", f"쉬는 하위 에이전트만 있는 방은 done(#상태 그림과 같다): {by['room:p-idle']['state']}")
 check(not (ms.marina_home() / "board.json.tmp").exists(), "임시 파일은 rename 으로 사라진다")
+# 모도리 허브 규칙: id 는 [A-Za-z0-9_:-]{1,80}(하나라도 어기면 목록 전체를 버림), 시각은 RFC3339 글자, tasks 배열
+import re as _re
+check(all(_re.fullmatch(r"[A-Za-z0-9_:-]{1,80}", s["id"]) for s in bf["sessions"]) and bf["tasks"] == [], f"모도리 id 규칙: {sorted(by)}")
+check(by["room:p-team-agent:a1"]["parent"] == "room:p-team" and by["room:p-work"]["ref"] == "p/work", "부모·원래 이름")
+_iso = by["room:p-work"]["updatedAt"]
+check(isinstance(_iso, str) and _iso.endswith("Z") and datetime.datetime.fromisoformat(_iso.replace("Z", "+00:00")).timestamp() > bj_now - 5
+      and isinstance(by["room:p-work"]["startedAt"], str) and isinstance(by["room:p-work"]["progressAt"], str), f"시각은 ISO 글자: {by['room:p-work']}")
+_long = "room:" + "x" * 90
+check(len(marina_board._board_id("room:" + "가" * 100, set())) == 80 and marina_board._board_id(_long + "a", set()) != marina_board._board_id(_long + "b", set()),
+      "긴 id 는 80자·끝만 달라도 해시로 안 겹침")
+_u: set = set()
+_ids = [marina_board._board_id(x, _u) for x in ("a-2", "a", "a", "a", "a/b", "a-b")]
+check(len(set(_ids)) == len(_ids), f"번호를 붙인 id 도 기존 id 와 안 겹친다: {_ids}")
+dup = marina_board.board_json({"sessions": [
+    {"ref": "p/two", "alive": True, "busy": True, "ask": "  ", "tasks": [
+        {"kind": "agent", "id": "lead", "desc": "가"}, {"kind": "agent", "id": "lead", "desc": "나"}, {"kind": "agent", "id": "lead-2", "desc": " "}]},
+    {"ref": "p-two", "alive": True, "busy": True, "tasks": [{"kind": "agent", "id": "x", "desc": "자식"}]}]})["sessions"]
+dby = {s["id"]: s for s in dup}
+check(len(dby) == 6 and all(s["title"].strip() for s in dup), f"같은 이름 하위 에이전트·비슷한 방 이름도 id 가 안 겹치고 빈 제목 없음: {[(s['id'], s['title']) for s in dup]}")
+_child = [s for s in dup if s["title"] == "자식"][0]
+check(dby[_child["parent"]]["ref"] == "p-two", f"겹쳐 번호가 붙은 방의 자식은 그 방을 부모로: {_child}")
+check(marina_board._iso(float("nan")) is None and marina_board._iso(float("inf")) is None, "nan·inf 시각은 비운다")
+mws = Path(os.environ["MODORI_WORKSPACE"])
+check(not mws.exists(), "모도리 작업 폴더가 없으면 만들지 않는다")
+(mws / "data").mkdir(parents=True)
+(mws / "data/tasks.json").write_text(json.dumps({"tasks": [{"id": "t1", "title": "비서 할 일"}], "archivedIds": ["z"], "sessions": []}))
+marina_board.write_board(bj)
+md = json.loads((mws / "data/tasks.json").read_text())
+check(md["sessions"] == bf["sessions"][:0] + json.loads((ms.marina_home() / "board.json").read_text())["sessions"] and md["staleMinutes"] == 2
+      and md["tasks"] == [{"id": "t1", "title": "비서 할 일"}] and md["archivedIds"] == ["z"]
+      and json.loads((mws / "extensions/tasks.json").read_text())["surfaces"][0]["kind"] == "tasks",
+      f"모도리 작업 폴더가 있으면 sessions 만 바꾸고 다른 작성자 칸은 두며 확장 등록: {list(md)}")
 # (리뷰 I1) 렌더가 안 돌아도(모든 방이 쉼) Loop 가 30초마다 board.json 을 새로 쓴다 — 안 쓰면 화면이 2분 뒤 전부 낡았다고 본다
 bpath = ms.marina_home() / "board.json"
 bpath.unlink()

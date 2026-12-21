@@ -41,6 +41,10 @@ export MARINA_REMOTE_PROBE=0
 # 업무일지(marina_worklog)는 데몬 틱에서 실 ~/.claude·~/.codex 를 읽는다 — 테스트가 데몬 Loop 를 돌려도 안 읽게 끈다. 시험하는 test-worklog 가 스스로 켠다.
 export MARINA_WORKLOG=0
 
+# board.json 은 모도리 허브 작업 폴더(기본 ~/.local/share/modori/workspace)가 있으면 그쪽에도 쓴다 — 테스트가 형의 실제 모도리 화면을 덮지 않게 없는 폴더로.
+# 시험하는 test-discord-status-board 가 스스로 만든다.
+export MODORI_WORKSPACE="${MARINA_HOME}/modori-workspace"
+
 # 마리나 세션 안에서 돌려도 그 세션의 상태 폴더를 물려받지 않는다 — marina_session.launched_by() 가 "session" 으로 읽는다.
 # (세션 상태를 쓰는 테스트는 스스로 세운다.)
 unset DISCORD_STATE_DIR

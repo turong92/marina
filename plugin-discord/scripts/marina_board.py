@@ -345,15 +345,42 @@ def role_usage(since: float) -> list[dict[str, Any]]:
 _AGENT_STATE = {"work": "working", "stall": "waiting", "rest": "done"}
 
 
+def _iso(ts: Any) -> "str | None":
+    """모도리 허브는 시각을 RFC3339 글자로만 읽는다(숫자면 파일 시각으로 대신함)."""
+    if not isinstance(ts, (int, float)) or ts <= 0:
+        return None
+    try:            # turn-at 에 nan·inf 가 들어 있어도 한 장 전체가 멈추지 않게
+        return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _board_id(raw: str, used: "set[str]") -> str:
+    """모도리 id 는 영문·숫자·-·_·: 로 80자까지, 겹치면 안 된다 — 하나라도 어기면 허브가 목록 전체를 버린다.
+    길면 끝을 해시로, 이미 쓴 id 면 빈 번호가 나올 때까지 -2, -3 … 을 붙인다."""
+    import hashlib
+    base = re.sub(r"[^A-Za-z0-9_:-]", "-", raw)
+    if len(base) > 80:
+        base = base[:71] + "-" + hashlib.sha1(raw.encode()).hexdigest()[:8]
+    out, k = base, 1
+    while out in used:
+        k += 1
+        tail = f"-{k}"
+        out = base[:80 - len(tail)] + tail
+    used.add(out)
+    return out
+
+
 def board_json(snap: dict[str, Any], guild: str = "", now: float | None = None) -> dict[str, Any]:
     """snapshot(full) → board.json 내용. 잠든 방(alive=False)은 넣지 않는다. 'stopped'(뜻밖에 죽음)·한도 대기는 snapshot 에 신호가 없어 아직 안 낸다."""
     now = time.time() if now is None else now
     out: list[dict[str, Any]] = []
+    used: set[str] = set()
     for r in snap.get("sessions") or []:
         if not r.get("alive"):
             continue
         ref = str(r.get("ref") or "")
-        rid = f"room:{ref}"
+        rid = _board_id(f"room:{ref}", used)
         tasks = list(r.get("tasks") or [])
         if r.get("asking") or r.get("permission"):
             state = "needs_input"
@@ -366,17 +393,31 @@ def board_json(snap: dict[str, Any], guild: str = "", now: float | None = None) 
         since = r.get("since") or None
         quiet = r.get("quiet")
         doing = str(r.get("doing") or "")
-        out.append({"id": rid, "title": str(r.get("ask") or "") or ref, "source": "마리나", "assignee": ref, "state": state,
-                    "progress": doing, "progressAt": (now - quiet) if isinstance(quiet, (int, float)) else None,
-                    "steps": [doing] if doing else [], "startedAt": since, "updatedAt": now, "turnStartedAt": since,
-                    "link": f"https://discord.com/channels/{guild}/{r.get('channelId')}" if guild and r.get("channelId") else ""})
+        out.append({"id": rid, "ref": ref, "title": str(r.get("ask") or "").strip() or ref or "방", "source": "마리나", "assignee": ref, "state": state,
+                    "progress": doing, "progressAt": _iso(now - quiet) if isinstance(quiet, (int, float)) else _iso(now),
+                    "steps": [doing] if doing else [], "startedAt": _iso(since), "updatedAt": _iso(now), "turnStartedAt": _iso(since),
+                    "link": f"https://discord.com/channels/{guild}/{r.get('channelId')}" if guild and r.get("channelId") else None})
         for t in tasks:
             if t.get("kind") != "agent":
                 continue
-            out.append({"id": f"{rid}/agent:{t.get('id')}", "title": str(t.get("desc") or ""), "source": ref,
-                        "assignee": str(t.get("role") or t.get("name") or ""),
-                        "state": _AGENT_STATE.get(str(t.get("state") or "work"), "working"), "updatedAt": now, "parent": rid})
-    return {"staleMinutes": 2, "sessions": out}
+            out.append({"id": _board_id(f"{rid}/agent:{t.get('id')}", used),    # 같은 이름 하위 에이전트 둘(리드 둘 등)은 번호가 붙는다
+                        "title": str(t.get("desc") or "").strip() or str(t.get("name") or "").strip() or "하위 에이전트",
+                        "source": ref, "assignee": str(t.get("role") or t.get("name") or ""),
+                        "state": _AGENT_STATE.get(str(t.get("state") or "work"), "working"), "updatedAt": _iso(now), "progressAt": _iso(now), "parent": rid})
+    return {"staleMinutes": 2, "tasks": [], "sessions": out}
+
+
+def _modori_workspace() -> "Path | None":
+    """모도리 허브 작업 폴더(있을 때만). 허브를 새로 깔거나 폴더를 만들지는 않는다."""
+    ws = Path(os.environ.get("MODORI_WORKSPACE") or Path.home() / ".local/share/modori/workspace")
+    return ws if ws.is_dir() else None
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def write_board(snap: dict[str, Any]) -> None:
@@ -386,11 +427,34 @@ def write_board(snap: dict[str, Any]) -> None:
             guild = str(ms.load_config().get("guildId") or "")
         except mst.SessionError:
             guild = ""
-        path = mst.marina_home() / "board.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(board_json(snap, guild), ensure_ascii=False))
-        os.replace(tmp, path)
+        board = board_json(snap, guild)
+        _write_atomic(mst.marina_home() / "board.json", json.dumps(board, ensure_ascii=False))
     except Exception as exc:
         import marina_discord_bot as mb
         mb._log(f"board.json 쓰기 실패: {type(exc).__name__}: {exc}")
+        return
+    try:
+        write_modori(board)
+    except Exception as exc:
+        import marina_discord_bot as mb
+        mb._log(f"모도리 tasks.json 쓰기 실패: {type(exc).__name__}: {exc}")
+
+
+def write_modori(board: dict[str, Any]) -> None:
+    """같은 한 장을 모도리 '작업' 화면에도 — 허브 작업 폴더가 있을 때만. data/tasks.json 의 마리나 몫은 sessions·staleMinutes 뿐이라
+    tasks·archivedIds 등 다른 작성자(비서·프로그램)의 칸은 읽어서 그대로 둔다. 허브는 extensions/tasks.json 이 있어야 목록을 보인다."""
+    ws = _modori_workspace()
+    if ws is None:
+        return
+    path = ws / "data" / "tasks.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = None
+    doc = doc if isinstance(doc, dict) else {}
+    doc.setdefault("tasks", [])
+    doc.update(staleMinutes=board["staleMinutes"], sessions=board["sessions"])
+    _write_atomic(path, json.dumps(doc, ensure_ascii=False))
+    ext = ws / "extensions" / "tasks.json"
+    if not ext.exists():        # 형이 앱에서 끈 설정(enabled·deleted 칸)을 덮지 않게 없을 때만
+        _write_atomic(ext, json.dumps({"name": "작업", "surfaces": [{"kind": "tasks", "id": "tasks"}]}, ensure_ascii=False))
