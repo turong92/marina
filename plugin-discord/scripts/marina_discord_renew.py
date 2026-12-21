@@ -226,12 +226,12 @@ def _open_slices_line(sd: Path) -> str:
     """열린 조각이 있으면 인계 머리에 한 줄 — 새 세션이 거기서 잇게(장부: marina_slices, <상태 폴더>/slices.json)."""
     try:
         items = json.loads((sd / "slices.json").read_text(encoding="utf-8")).get("slices") or {}
-        rows = sorted(((k, s) for k, s in items.items() if s.get("state") in _SLICE_OPEN), key=lambda kv: int(kv[0][1:]))
+        rows = sorted(((k, s) for k, s in items.items() if s.get("state") in _SLICE_OPEN), key=lambda kv: (int(kv[0][1:]) if kv[0][1:].isdigit() else 0, kv[0]))
     except (OSError, ValueError, AttributeError, TypeError):
         return ""
     if not rows:
         return ""
-    return "\n열린 조각(marina slice list --open, 메모 slices/<키>.md): " + " · ".join(
+    return f"\n열린 조각(marina slice list --open, 메모 {sd}/slices/<키>.md): " + " · ".join(
         f"{k} {_SLICE_OPEN[s['state']]} {s.get('title', '')}" for k, s in rows)
 
 
