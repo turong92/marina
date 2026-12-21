@@ -62,6 +62,10 @@ big = root / "big.md"; big.write_text("가" * 5000)
 cli("set", "S2", "working", "--note", str(big))
 check(len(events()[-1]["note"]) == 3000 and len((sd / "slices" / "S2.md").read_text()) == 5000, "이벤트 note 만 3,000자에서 자름(파일은 원문)")
 
+# 2b) add 가 찍어 준 메모 경로를 그대로 --note 로 줘도 된다(같은 파일 복사 건너뜀)
+r = cli("set", "S1", "review", "--note", str(sd / "slices" / "S1.md"))
+check(r.returncode == 0 and (sd / "slices" / "S1.md").read_text() == note.read_text(), f"같은 경로 --note: {r.returncode} {r.stderr}")
+
 # 3) set 오류 — 모르는 키·모르는 상태는 exit 1 이고 이벤트를 안 남긴다
 n = len(events())
 r1, r2 = cli("set", "S9", "done"), cli("set", "S1", "wat")

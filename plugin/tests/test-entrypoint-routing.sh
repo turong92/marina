@@ -31,6 +31,9 @@ echo "$out" | grep -q "usage: marina term-request" || { echo "FAIL: term-request
 out=$(cd "$(mktemp -d)" && MARINA_HOME="$(mktemp -d)" bash "$EP" plane 2>&1 || true)
 echo "$out" | grep -q "unknown command" && { echo "FAIL: plane 이 unknown command"; exit 1; }
 echo "$out" | grep -q "usage: marina plane" || { echo "FAIL: plane 미라우팅 — $out"; exit 1; }
+# slice: 조각 장부 — 방 밖이면 exit 2 + '방이 아님'(unknown command 가 아니어야 한다)
+out=$(cd "$(mktemp -d)" && env -u DISCORD_STATE_DIR MARINA_HOME="$(mktemp -d)" bash "$EP" slice list 2>&1 || true)
+echo "$out" | grep -q "방이 아님" || { echo "FAIL: slice 미라우팅 — $out"; exit 1; }
 # runtime: 런타임 타깃(옛 marina remote use) — 입구에 안 걸면 unknown command. status 는 전역 기본(로컬)이 나와야 한다
 out=$(cd "$(mktemp -d)" && MARINA_HOME="$(mktemp -d)" bash "$EP" runtime status --global 2>&1 || true)
 echo "$out" | grep -q "unknown command" && { echo "FAIL: runtime 이 unknown command"; exit 1; }

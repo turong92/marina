@@ -111,7 +111,8 @@ def set_state(key: str, state: str, note_file=None, home=None) -> None:
         if note_file:
             dst = note_path(rec, key)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(str(note_file), str(dst))
+            if not (dst.exists() and os.path.samefile(str(note_file), str(dst))):    # add 가 찍어 준 경로를 그대로 줘도 된다
+                shutil.copyfile(str(note_file), str(dst))
             s["note"] = str(dst)
         s["state"], s["updatedAt"] = state, time.time()
         _save(sd, data)
@@ -119,11 +120,11 @@ def set_state(key: str, state: str, note_file=None, home=None) -> None:
 
 
 def list_open(only_open: bool = True, home=None) -> list:
-    """(키, 조각 dict) 목록 — 키 번호순. only_open 이면 done·cancelled 는 뺀다."""
+    """(키, 조각 dict, 메모 경로) 목록 — 키 번호순. only_open 이면 done·cancelled 는 뺀다."""
     rec = room_from_env(home)
     items = _load(Path(rec["stateDir"]))["slices"].items()
-    items = sorted(items, key=lambda kv: int(kv[0][1:]))
-    return [(k, s) for k, s in items if not only_open or s["state"] in OPEN_STATES]
+    items = sorted(items, key=lambda kv: (int(kv[0][1:]) if kv[0][1:].isdigit() else 0, kv[0]))
+    return [(k, s, note_path(rec, k)) for k, s in items if not only_open or s["state"] in OPEN_STATES]
 
 
 def main(argv) -> int:
@@ -136,8 +137,8 @@ def main(argv) -> int:
         elif cmd == "set" and len(args) in (2, 4) and (len(args) == 2 or args[2] == "--note"):
             set_state(args[0], args[1], args[3] if len(args) == 4 else None)
         elif cmd == "list" and args in ([], ["--open"]):
-            for k, s in list_open("--open" in args):
-                print("%s %s %s (메모: %s)" % (k, SLICE_STATES[s["state"]], s["title"], note_path(room_from_env(), k)))
+            for k, s, path in list_open("--open" in args):
+                print("%s %s %s (메모: %s)" % (k, SLICE_STATES.get(s["state"], s["state"]), s["title"], path))
         else:
             print(usage, file=sys.stderr)
             return 2
