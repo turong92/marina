@@ -253,7 +253,7 @@ def ensure_forum(dc: Discord, cfg: dict[str, Any], rec: dict[str, Any]) -> tuple
     import marina_session as ms
     if rec.get("kind") in mru.CHAT_KINDS:      # 채팅방·비서방(제한 세션)은 옛 진행 스레드 — 남의 글이 들어갈 길을 만들지 않는다
         raise mst.SessionError("채팅방은 포럼을 쓰지 않아")
-    eng = marina_engine.engine_of(rec)
+    eng = marina_engine.hub_engine(rec)
     holder = eng.config_holder(cfg, rec)
     category = str(holder.get("categoryId") or "")
     if not category:

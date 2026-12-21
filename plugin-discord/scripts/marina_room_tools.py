@@ -602,7 +602,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
                     notes.append(why)
     title = str(args.get("title") or path.stem).replace("@", "").replace("\n", " ")[:80]
     try:
-        arch = str(marina_engine.engine_of(rec).config_holder(cfg, rec).get("archiveChannelId") or "")
+        arch = str(marina_engine.hub_engine(rec).config_holder(cfg, rec).get("archiveChannelId") or "")
     except mst.SessionError:      # 프로젝트 설정이 없는 방 — 자료실 없이 간다
         arch = ""
     if arch:

@@ -61,3 +61,8 @@ def engine_of(rec: Optional[dict[str, Any]]) -> Any:
     """방의 엔진 모듈 — None 을 돌려주지 않는다(클로드도 모듈이다)."""
     return engine_by_name(engine_name(rec))
 
+
+
+def hub_engine(rec: Optional[dict[str, Any]]) -> Any:
+    """허브(포럼·자료실 카테고리)를 고르는 엔진 — `engine` 필드를 뺀 기록의 엔진. 한 지시만 코덱스로 도는 클로드 방(route-codex)도 원래 허브에 둔다."""
+    return engine_of({k: v for k, v in (rec or {}).items() if k != "engine"})

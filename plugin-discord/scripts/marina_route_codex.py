@@ -1,0 +1,137 @@
+"""'코덱스로 할까?' 예 = 그 지시 하나만 코덱스 세션 — 바꾸기·되돌리기 순서(판단 한 벌). 설계: docs/handoff/2026-12-21-route-codex-task-spec.md.
+방은 클로드 방 그대로(kind 불변), 방 기록 `engine:"codex"` 하나로 어댑터를 갈아 끼운다(marina_engine.engine_name 이 engine 을 kind 보다 먼저 읽는다).
+엔진 모듈(codex·claude)은 안 고친다 — 띄우기는 marina_room_life.cmd_start 한 길. 파이썬 3.9 문법."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import marina_room_store as mst
+import marina_session as ms
+
+ROUTE_BUSY_PCT = 90.0                 # 코덱스 창 하나라도 이만큼 차면 안 넘긴다
+TASK_FILE = "codex-task.json"         # {at, mid, back:{sessionId, forkedFrom}} — 되돌릴 클로드 값(R1c 가 읽는다)
+LOCK_WAIT_S = 20.0
+HEADER = "[마리나] 클로드 계정이 한도라 이 지시만 코덱스가 맡는다. 앞 클로드 세션이 일부 했을 수 있다 — git status·diff 로 확인하고 이어서 해"
+RESUME_LINE = "코덱스를 못 띄워 이어서 해 줘 — 하던 지시를 계속"
+BUSY_NOTICE = "코덱스도 90% 넘어서 그대로 클로드로 계속할게"
+DONE_NOTICE = "코덱스로 넘겼어 — 이 지시만"
+FALLBACK_NOTICE = "코덱스를 못 띄워 클로드로 이어서 받았어"
+
+
+def codex_full(account: str) -> bool:
+    """코덱스 primary·secondary 중 하나라도 ROUTE_BUSY_PCT 이상이면 True. 조회 실패(None)는 막힌 게 아니다(일단 시도)."""
+    import marina_codex
+    lim = marina_codex.live_rate_limits(account)
+    for k in ("primary", "secondary"):
+        w = (lim or {}).get(k)
+        try:
+            if isinstance(w, dict) and w.get("used_percent") is not None and float(w["used_percent"]) >= ROUTE_BUSY_PCT:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def restore_claude(sd: Path) -> None:
+    """방 기록을 클로드로 되돌린다 — engine·codexAccount 를 지우고 codex-task.json 의 back 값을 sessionId·forkedFrom 으로, 표식 파일 삭제.
+    표식이 없으면 engine 만 지운다. 실패 되돌림과 R1c(다음 새 지시에서 복귀)가 함께 쓴다."""
+    import marina_discord_renew as mr
+    back: dict[str, Any] = {}
+    try:
+        back = (json.loads((sd / TASK_FILE).read_text()).get("back")) or {}
+    except (OSError, ValueError, AttributeError):
+        pass
+    fields: dict[str, Any] = {"engine": None, "codexAccount": None, "rollout": None}
+    if back:
+        fields.update(sessionId=back.get("sessionId") or None, forkedFrom=back.get("forkedFrom") or None)
+    rec = next((x for x in ms.load_sessions() if x.get("stateDir") == str(sd)), None)
+    if rec is not None:
+        mr._update_session(rec, **fields)
+    (sd / TASK_FILE).unlink(missing_ok=True)
+
+
+def _cleanup(sd: Path) -> None:
+    import marina_discord_ask as mda
+    for n in (mda.ROUTE_CLAIM, mda.ROUTE_FIRST):
+        (sd / n).unlink(missing_ok=True)
+
+
+def _start(ref: str, first: str) -> bool:
+    import marina_room_life as mrl
+    try:
+        started, failed = mrl.cmd_start(ref, first=first)
+    except Exception:
+        return False
+    return bool(started) and not failed
+
+
+def swap_to_codex(ref: str) -> str:
+    """'예' 를 이긴 쪽이 부른다(`marina session route-codex`). swapped | stale | busy | codex-full | fell-back | failed. 방 잠금 안에서."""
+    import marina_codex
+    import marina_discord_ask as mda
+    import marina_discord_bot as mb
+    import marina_discord_renew as mr
+    import marina_discord_roomsend as mrs
+    rec = ms.find_session(ref)
+    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
+    ch = str(rec.get("channelId") or "")
+    try:
+        claim = json.loads((sd / mda.ROUTE_CLAIM).read_text())
+    except (OSError, ValueError):
+        return "stale"
+    dc = mb._dc(ms.load_config())
+
+    def say(text: str) -> None:
+        mr._notice(dc, sd, ch, text, False, time.time())
+
+    with ms.room_lock(sd, wait=LOCK_WAIT_S) as got:
+        if not got:
+            _cleanup(sd)
+            return "busy"
+        rec = ms.find_session(ref)                      # 잠금을 기다린 사이 바뀌었을 수 있다 — 유효성은 잠금 안에서 한 번 더
+        why = mda._route_stale(sd, rec, claim)
+        if why:
+            _cleanup(sd)
+            say(why)
+            return "stale"
+        account = str(rec.get("codexAccount") or marina_codex.DEFAULT_ACCOUNT)
+        if codex_full(account):
+            _cleanup(sd)
+            say(BUSY_NOTICE)
+            return "codex-full"
+        try:
+            first = HEADER + "\n\n" + (sd / mda.ROUTE_FIRST).read_text()
+        except OSError:
+            _cleanup(sd)
+            return "stale"
+        import marina_room_threads as mth
+        old_sid = mth._live_sid(rec)
+        now = time.time()
+        mst._write_json(sd / TASK_FILE, {"at": now, "mid": str(claim.get("mid") or ""),
+                                         "back": {"sessionId": rec.get("sessionId"), "forkedFrom": rec.get("forkedFrom")}})
+        mr._update_session(rec, engine="codex", codexAccount=account, sessionId=None, forkedFrom=None, rollout=None)
+        ms.tmux_stop(str(rec.get("tmux") or ""))
+        if _start(ref, first):
+            _cleanup(sd)
+            mrs.append_room_event(mst.marina_home(), {"ts": now, "type": "route-codex", "from": ref, "mid": str(claim.get("mid") or ""),
+                                                      "old": old_sid, "account": account})
+            say(DONE_NOTICE)
+            return "swapped"
+        mb._log(f"route-codex {ref}: 코덱스 기동 실패 — 옛 클로드 대화로 되돌림")
+        ms.tmux_stop(str(rec.get("tmux") or ""))
+        restore_claude(sd)
+        _cleanup(sd)
+        if _start(ref, RESUME_LINE):
+            say(FALLBACK_NOTICE)
+            return "fell-back"
+        say(mr.RENEW_LOST_NOTICE)
+        return "failed"
+
+
+def cli_route_codex(a: Any) -> None:
+    import marina_discord_wake as mw
+    mw._cli_path()
+    print(swap_to_codex(a.ref))

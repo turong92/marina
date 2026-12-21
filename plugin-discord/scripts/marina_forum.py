@@ -530,7 +530,7 @@ def set_post_state(dc: "Discord", tid: str, tag: str = "", archived: "bool | Non
         try:
             cfg = ms.load_config()
             rec = next((x for x in ms.load_sessions() if str(x.get("channelId")) == str(entry.get("channelId"))), None)
-            holder = marina_engine.engine_of(rec).config_holder(cfg, rec or {})
+            holder = marina_engine.hub_engine(rec).config_holder(cfg, rec or {})
             tag_id = (holder.get("forumTags") or {}).get(tag)
         except (mst.SessionError, KeyError, AttributeError):
             tag_id = None

@@ -822,6 +822,46 @@ real_spawn_rc(R14)
 ask.subprocess.Popen = real_popen
 check(len(calls14) == 1 and calls14[0][0][1:] == [str(Path(ms.__file__).resolve()), "route-codex", R14]
       and calls14[0][1].get("start_new_session") is True, f"스폰 인자: {calls14}")
+# 15) (R1b) swap_to_codex — 바꾸기·사용량 막힘·기동 실패 되돌림·낡은 카드(잠금 안 재확인)·허브
+import marina_route_codex as rc, marina_room_life as mrl, marina_codex, marina_engine
+real_start, real_stop, real_lim = mrl.cmd_start, ms.tmux_stop, marina_codex.live_rate_limits
+starts15, stops15, oks15, lim15 = [], [], [True], [None]
+def fake_start(ref, all_=False, first="", adopt=True):
+    r = cur(); starts15.append((marina_engine.engine_name(r), r.get("sessionId"), first)); ok = oks15.pop(0) if oks15 else True
+    return ([ref], []) if ok else ([], [f"{ref}: 못 뜸"])
+mrl.cmd_start = fake_start; ms.tmux_stop = lambda name: stops15.append(name); marina_codex.live_rate_limits = lambda acct: lim15[0]
+def card15(first="지시 원문 15"):
+    for lst in (starts15, stops15): lst.clear()
+    for n in ("codex-task.json",): (sd / n).unlink(missing_ok=True)
+    items = ms.load_sessions(); [x.pop("engine", None) or x.pop("codexAccount", None) for x in items if x["stateDir"] == cur()["stateDir"]]; ms.save_sessions(items)
+    st = card14(first=first); yes14(st)
+    return json.loads((sd / "route-ask.claim").read_text())
+# ② 성공 — engine 만 코덱스로, 표식에 되돌릴 값, 머리말+원문으로 한 번 띄움, 클로드 tmux 먼저 내림
+oks15[:] = [True]; card15(); r15 = rc.swap_to_codex(R14); c15 = cur(); task15 = json.loads((sd / "codex-task.json").read_text())
+check(r15 == "swapped" and len(starts15) == 1 and starts15[0][0] == "codex" and starts15[0][2].startswith(rc.HEADER) and starts15[0][2].endswith("지시 원문 15")
+      and stops15 and stops15[0] == c15["tmux"] and c15.get("engine") == "codex" and c15.get("codexAccount") == marina_codex.DEFAULT_ACCOUNT and not c15.get("kind"),
+      f"넘김: {r15} {starts15} {stops15} {c15.get('engine')}")
+check(task15["back"]["sessionId"] == "S-14" and task15["mid"] == "777" and not (sd / "route-ask.claim").exists() and not (sd / "route-ask-first.txt").exists()
+      and any(x.get("type") == "route-codex" and x.get("old") == "S-14" for x in events()) and any(rc.DONE_NOTICE in x for x in posted()), f"표식·정리·기록: {task15}")
+# ⑧ 전환 중에도 허브(포럼·자료실)는 클로드 방 것
+check(marina_engine.engine_of(c15) is marina_codex and marina_engine.hub_engine(c15) is marina_engine.engine_by_name("claude"), "hub_engine 은 engine 필드를 뺀 기록의 엔진")
+# ③ 코덱스 사용량이 90% 이상이면 안 넘긴다 — 클로드 그대로 · 못 읽음(None)은 위 ② 에서 시도했다
+lim15[0] = {"primary": {"used_percent": 12.0}, "secondary": {"used_percent": 91.0}}
+card15(); r15 = rc.swap_to_codex(R14); lim15[0] = None
+check(r15 == "codex-full" and not starts15 and not stops15 and not cur().get("engine") and not (sd / "codex-task.json").exists()
+      and not (sd / "route-ask.claim").exists() and any(rc.BUSY_NOTICE in x for x in posted()), f"사용량 막힘: {r15} {starts15}")
+# ④ 코덱스 기동 실패 → engine·표식을 지우고 옛 클로드 대화로 한 줄 resume
+oks15[:] = [False, True]; card15(); r15 = rc.swap_to_codex(R14); c15 = cur()
+check(r15 == "fell-back" and [x[0] for x in starts15] == ["codex", "claude"] and starts15[1][1] == "S-14" and starts15[1][2] == rc.RESUME_LINE
+      and not c15.get("engine") and c15.get("sessionId") == "S-14" and not (sd / "codex-task.json").exists() and any(rc.FALLBACK_NOTICE in x for x in posted()),
+      f"기동 실패 되돌림: {r15} {starts15} {c15.get('engine')} {c15.get('sessionId')}")
+# 클로드도 못 뜨면 사실대로 알린다
+oks15[:] = [False, False]; card15(); r15 = rc.swap_to_codex(R14)
+check(r15 == "failed" and not cur().get("engine") and any(mr.RENEW_LOST_NOTICE in x for x in posted()), f"둘 다 실패: {r15}")
+# R1a 의 확인 뒤 잠금을 기다리는 사이 지시가 끝났다 — 잠금 안에서 다시 확인해 안 넘긴다
+card15(); (sd / "stopped-at").write_text(str(time.time() + 5)); r15 = rc.swap_to_codex(R14)
+check(r15 == "stale" and not starts15 and not cur().get("engine") and not (sd / "route-ask.claim").exists(), f"잠금 안 재확인: {r15} {starts15}")
+mrl.cmd_start, ms.tmux_stop, marina_codex.live_rate_limits = real_start, real_stop, real_lim
 (accd / "state.json").unlink(missing_ok=True); (accd / "b.token").unlink()
 
 ms.tmux_stop(tmux); kill_settles()

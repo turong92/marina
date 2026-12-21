@@ -420,6 +420,7 @@ _CMDS = {
     "daemon-install": ("marina_daemon", "cli_daemon_install"),
     "say": ("marina_discord_wake", "cli_say"),
     "renew": ("marina_discord_wake", "cli_renew"),
+    "route-codex": ("marina_route_codex", "cli_route_codex"),
     "route": ("marina_accounts", "cli_route"),
     "room-send": ("marina_discord_wake", "cli_room_send"),
     "remind-run": ("marina_discord_brief", "cli_remind_run"),
@@ -491,6 +492,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("ref")
     p.add_argument("mid")
     p.add_argument("--target-sid", default="", help="새로 열지 않고 이 대화로 돌아간다(옛 지시의 포럼 글)")
+    p = sub.add_parser("route-codex", help="('코덱스로 할까?' 예가 부른다) 그 지시 하나만 코덱스 세션으로 넘긴다 — 못 띄우면 옛 클로드 대화로 되돌린다")
+    p.add_argument("ref")
     p = sub.add_parser("route", help="이 방이 지금 새로 뜨면 어느 계정인지(계정·라벨·이유) 한 줄 — 읽기만, 아무것도 안 쓴다")
     p.add_argument("ref")
     sub.add_parser("brief-install", help="~/.marina/brief.json 의 시각에 방에 글을 넣는 LaunchAgent(marina.brief) 설치 — 시각을 바꾸면 다시 실행")
