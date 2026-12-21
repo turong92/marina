@@ -219,6 +219,11 @@ import shutil
 shutil.rmtree(sd / "handoff", ignore_errors=True)
 for i in range(25): (sd / "handoff").mkdir(exist_ok=True); (sd / "handoff" / f"2020010{i % 10}-0000{i:02d}.jsonl").write_text("x")
 text = mr.handover_text(rec, dc, trig["id"], "/old.jsonl")
+check("열린 조각" not in text, "장부가 없으면 열린 조각 줄도 없다")
+(sd / "slices.json").write_text(json.dumps({"next": 4, "slices": {"S2": {"title": "끝난 것", "state": "done"}, "S3": {"title": "결제 이식", "state": "working"}}}))
+stext = mr.handover_text(rec, dc, trig["id"], "/old.jsonl")
+check("열린 조각" in stext.splitlines()[1] and "S3 진행 중 결제 이식" in stext and "끝난 것" not in stext, "열린 조각만 인계 머리 둘째 줄에")
+(sd / "slices.json").unlink()
 lines = text.splitlines()[1:]
 body = [json.loads(l) for l in lines]
 check(sum(len(l) + 1 for l in lines) <= mw.HANDOVER_CHARS, f"본문 12,000자 안: {sum(len(l) + 1 for l in lines)}")

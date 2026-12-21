@@ -216,7 +216,23 @@ def handover_text(rec: dict[str, Any], dc: Any, before_mid: str, old_path: str =
         pass
     head = ("[마리나] 새 지시라 새 세션이야. 아래는 이 방의 이전 대화 기록이야(JSON 줄, 오래된 것부터) — 다시 답하거나 끝난 일을 되풀이하지 마. "
             f"더 오래된 글·잘린 글은 {hand}, 옛 대화 기록은 {old_path or '(없음)'} — 필요할 때만 grep 해.")
-    return head + "\n" + "\n".join(keep)
+    return head + _open_slices_line(sd) + "\n" + "\n".join(keep)
+
+
+_SLICE_OPEN = {"todo": "할 일", "working": "진행 중", "review": "리뷰"}      # marina_slices.OPEN_STATES 와 같게
+
+
+def _open_slices_line(sd: Path) -> str:
+    """열린 조각이 있으면 인계 머리에 한 줄 — 새 세션이 거기서 잇게(장부: marina_slices, <상태 폴더>/slices.json)."""
+    try:
+        items = json.loads((sd / "slices.json").read_text(encoding="utf-8")).get("slices") or {}
+        rows = sorted(((k, s) for k, s in items.items() if s.get("state") in _SLICE_OPEN), key=lambda kv: int(kv[0][1:]))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+    if not rows:
+        return ""
+    return "\n열린 조각(marina slice list --open, 메모 slices/<키>.md): " + " · ".join(
+        f"{k} {_SLICE_OPEN[s['state']]} {s.get('title', '')}" for k, s in rows)
 
 
 def _update_session(rec: dict[str, Any], **fields: Any) -> None:
