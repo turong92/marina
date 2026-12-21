@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Plane 연동 시험 한 파일 — 섹션: client · state(상태 판정) · sync(등록·밀기·턴 끝 댓글) · comments(room-send) · cards(지시 카드) · tick(주기·CLI).
-# 사용: bash plugin/tests/test-plane.sh [client|state|sync|comments|cards|tick ...]   (인자 없으면 전부)
+# Plane 연동 시험 한 파일 — 섹션: client · state(상태 판정) · sync(등록·밀기·턴 끝 댓글) · comments(room-send) · cards(지시 카드) · slices(조각 장부·CLI) · tick(주기·CLI).
+# 사용: bash plugin/tests/test-plane.sh [client|state|sync|comments|cards|slices|tick ...]   (인자 없으면 전부)
 # 시험 파일 수 상한(scripts/test-budget/budget.json) 때문에 Plane 시험은 이 파일 하나에 둔다.
 set -euo pipefail
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/harness.sh"   # 실 ~/.marina 격리
@@ -746,10 +746,14 @@ sys.exit(1 if fails else 0)
 PY
 }
 
-secs=("$@"); [ "${#secs[@]}" -gt 0 ] || secs=(client state sync comments cards tick)
+section_slices() {
+PYTHONPATH="$SCRIPTS:$HERE/lib" python3 "$HERE/lib/plane_slices.py"
+}
+
+secs=("$@"); [ "${#secs[@]}" -gt 0 ] || secs=(client state sync comments cards slices tick)
 for s in "${secs[@]}"; do
   case "$s" in
-    client|state|sync|comments|cards|tick) echo "== plane: $s"; "section_$s" ;;
-    *) echo "알 수 없는 섹션: $s (client|state|sync|comments|cards|tick)" >&2; exit 2 ;;
+    client|state|sync|comments|cards|slices|tick) echo "== plane: $s"; "section_$s" ;;
+    *) echo "알 수 없는 섹션: $s (client|state|sync|comments|cards|slices|tick)" >&2; exit 2 ;;
   esac
 done
