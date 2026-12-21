@@ -175,15 +175,34 @@ sl(e, "S3", "done")
 e.sync(T0 + 140)
 kcheck(pe.issue_state_name(e, [i for i in slice_issues(e) if i["external_id"].endswith("S3")][0]["id"]) == "끝", "done 없는 캐시도 채워서 끝 칸")
 
-# 방 카드가 아직 없으면(등록 대상인데 카드 없음) 줄을 미루고 오프셋을 안 옮긴다
+# 방 카드가 아직 없으면(등록 대상인데 카드 없음) 줄을 미루고 오프셋을 안 옮긴다 — 400 으로 _pass 가 건너뛰게(PlaneDown 이 아님)
 e.room("zz")
-e.fp.mode("503")                                          # 방 카드를 못 만들게
-sl(e, "S1", "todo", frm="marina/zz")
-e.sync(T0 + 150)
+e.fp.mode("400")
+sl(e, "S1", "todo", frm="marina/zz", ts=T0 + 150)
 off = e.state()["eventsOffset"]
+e.sync(T0 + 150)
+kcheck(e.state()["eventsOffset"] == off and len(slice_issues(e)) == 3, "방 카드 없음 → 줄 미룸, 오프셋 그대로")
 e.fp.mode("off")
 e.sync(T0 + 160)
 kcheck(len(slice_issues(e)) == 4 and e.state()["eventsOffset"] > off, f"방 카드가 생긴 뒤 미룬 줄 처리: {len(slice_issues(e))}")
+
+# 상태 다시 읽기가 4xx 로 실패해도 그 줄만 건너뛰고 다음 줄은 진행한다(동기화가 멈추지 않음)
+e.room("o", project="ovation")
+e.sync(T0 + 170)
+st = e.state()
+st["projects"]["MAR"]["states"].pop("done", None)         # marina 캐시만 옛 모양 — ovation 은 멀쩡
+(e.home / "plane" / "state.json").write_text(json.dumps(st))
+real_states = e.client.states
+def boom(pid):
+    raise mp.PlaneError("HTTP 400", 400)
+e.client.states = boom
+sl(e, "S10", "done")
+sl(e, "S1", "todo", frm="ovation/o")
+r = e.sync(T0 + 180)
+e.client.states = real_states
+kcheck(not r.get("error") and not [i for i in slice_issues(e) if i["external_id"].endswith("S10")], f"4xx 인 줄은 건너뜀: {r}")
+kcheck(e.state()["eventsOffset"] == (e.home / "room-events.jsonl").stat().st_size, "오프셋이 끝까지 감")
+kcheck(any(i["external_id"].endswith("#slice:S1") and i["external_id"].startswith("ovation/o") for i in slice_issues(e)), "다음 줄(ovation)은 만들어짐")
 fails.extend(pe.fails)
 e.stop()
 

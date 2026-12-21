@@ -99,7 +99,7 @@ def external_id(rec: dict) -> str:
 MAX_CALLS = 40            # 한 판의 Plane 호출 상한(한도 60/분의 여유분)
 DEFER_MAX = 600           # 방 카드가 없어 미룬 new-session 줄을 기다리는 상한(초) — 넘기면 버리고 오프셋을 옮긴다(한 방이 전역을 막지 않게)
 LINE_CALLS = 1            # room-events 한 줄이 쓰는 최대 호출(보낸 방 댓글 하나)
-SLICE_LINE_CALLS = 3      # slice 줄은 만들기·상태 PATCH·인계 댓글까지 최대 3번
+SLICE_LINE_CALLS = 5      # slice 줄 최악: 상태 다시 읽기·만들기·409 뒤 조회·상태 PATCH·인계 댓글
 BODY_MAX = 300            # room-send 댓글에 싣는 본문 길이
 TURN_END = "✅ 턴 끝"
 STATE_NAMES = {"todo": "할 일", "working": "진행 중", "review": "리뷰", "done": "끝", "cancelled": "취소"}
@@ -496,13 +496,15 @@ def _slice_line(client, st, cfg, recs, links, ev, res) -> bool:
         rec = next((r for r in recs if "%s/%s" % (r.get("project"), r.get("task")) == ref), None)
         return not (rec and eligible(rec, cfg) and not rec.get("archived"))
     ext, link = hit
-    pr = _ensure_project(client, st, cfg["projects"][ref.split("/")[0]], {})
-    if not key or not pr or state not in pr["states"]:
-        res["skipped"] += 1
-        return True
+    pr = _pr_of(st, link)
     ents = link.setdefault("slices", {})
     ent = ents.get(key)
     try:
+        if pr and len(pr["states"]) < len(STATE_NAMES):         # 옛 캐시(done 이 없던 때) — 상태만 다시 읽어 채운다
+            pr["states"].update(_project_entry(pr["id"], client.states(pr["id"]))["states"])
+        if not key or not pr or state not in pr["states"]:
+            res["skipped"] += 1
+            return True
         if ent is None:
             parent = (link.get("cards") or {}).get(str(ev.get("sid") or "")) or link
             title = ("%s %s" % (key, ev.get("title") or ""))[:TITLE_MAX]
