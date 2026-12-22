@@ -323,11 +323,18 @@ def find(discord_id: str = "", modori_id: str = "", key: str = "") -> dict[str, 
 OUT_HOLD_S = 90.0          # 직접 보내는 동안 통이 손대지 않는 시간(첨부 업로드 제한 60초보다 길게). 프로세스가 죽으면 지난 뒤 통이 보낸다
 
 
+def _no_channel(c: Any, line: int) -> bool:
+    """채널 없이 만든 방의 줄 — 디코 통에 안 넣는다(끝없이 다시 보내지 않게)."""
+    import marina_room_store as mst
+    row = c.execute("SELECT room FROM lines WHERE id=?", (line,)).fetchone()
+    return bool(row) and mst.no_channel(row[0])
+
+
 @_safe(None)
 def queue(line: int, wait: float = 0.0) -> None:
     """S14 의 답도 이것: record(...) 한 뒤 queue(줄). 이미 나간 줄은 그대로."""
     with _Tx() as c:
-        if c is None or line is None:
+        if c is None or line is None or _no_channel(c, line):
             return
         c.execute("INSERT OR IGNORE INTO outbox(outlet,line) VALUES('discord',?)", (line,))
         c.execute("UPDATE outbox SET next_at=? WHERE outlet='discord' AND line=? AND done_rev=0",
@@ -350,6 +357,8 @@ def claim(line: int | None) -> bool:
     with _Tx() as c:
         if c is None:
             return True
+        if _no_channel(c, line):
+            return False
         behind = c.execute(
             "SELECT 1 FROM outbox o JOIN lines l ON l.id=o.line WHERE o.outlet='discord' AND o.done_rev=0 AND l.id<? "
             "AND l.room=(SELECT room FROM lines WHERE id=?) LIMIT 1", (line, line)).fetchone()

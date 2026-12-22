@@ -456,6 +456,7 @@ class Loop:
         self.codex_meters: dict[str, dict[str, Any]] = {}
         self.gemini_meters: dict[str, dict[str, Any]] = {}
         self.ty: dict[str, float] = {}
+        self.discord = True          # 설정에 guildId 가 없으면 False(step)
         self.words: dict[str, tuple[str, float]] = {}
         self.crashed: dict[str, dict[str, Any]] = {}      # 방 → 마지막으로 떠 있던 시각·그때 일하던 중이었나(crash_tick)
         self.last_words = 0.0
@@ -600,7 +601,10 @@ class Loop:
             return False
         if not self.own():
             return False
-        for name, fn in (("bot", lambda: self.supervise(cfg, now)), ("viewsrv", lambda: self.view_server(cfg, now)), ("viewsweep", lambda: self.sweep_view(now)), ("termsweep", lambda: self.sweep_term(now)), ("termwatch", lambda: self.watch_term(now)),
+        self.discord = bool(cfg.get("guildId"))       # 디코 없는 설정이면 디코 부분만 쉰다
+        if not self.discord:
+            self.stop_bot()
+        for name, fn in (("bot", lambda: self.discord and self.supervise(cfg, now)), ("viewsrv", lambda: self.view_server(cfg, now)), ("viewsweep", lambda: self.sweep_view(now)), ("termsweep", lambda: self.sweep_term(now)), ("termwatch", lambda: self.watch_term(now)),
                          ("view", lambda: self.view(now))):
             try:
                 fn()
@@ -631,8 +635,9 @@ class Loop:
             self.idler.tick(now, bot_up=self.proc is not None and self.proc.poll() is None)
         except Exception as exc:          # 내리기가 실패해도 데몬은 계속(모르면 안 내린다)
             _log(f"idle 실패: {exc!r}")
-        self.last_panel = marina_discord_panel.panel_tick(self.last_panel, now)
-        self.last_forum_archive = marina_discord_panel.forum_archive_tick(self.last_forum_archive, now)
+        if self.discord:
+            self.last_panel = marina_discord_panel.panel_tick(self.last_panel, now)
+            self.last_forum_archive = marina_discord_panel.forum_archive_tick(self.last_forum_archive, now)
         light = marina_board.snapshot(full=False)
         marina_discord_meters.typing_tick(light, self.ty, now, self.live)
         try:
@@ -712,14 +717,14 @@ class Loop:
                 marina_board.write_board(snap or marina_board.snapshot(board_only=True))
             except Exception as exc:
                 _log(f"board failed: {type(exc).__name__}: {exc}")
-        if render:
+        if render and self.discord:
             self.last_render = now
             marina_discord_meters.dashboard_tick(self.dash, snap)
             try:
                 marina_discord_meters.dashboard_tick(self.codex_dash, snap, codex=True)      # 코덱스 판 — 실패해도 클로드 판은 이미 그렸다
             except Exception as exc:
                 _log(f"codex dashboard failed: {type(exc).__name__}: {exc}")
-        if now - self.last_weekly >= WEEKLY_EVERY:
+        if self.discord and now - self.last_weekly >= WEEKLY_EVERY:
             self.last_weekly = now
             marina_discord_meters.meter_tick(self.meters)
             try:

@@ -1,9 +1,11 @@
 """방 기록 저장소 — 설정·토큰·세션 장부·별명·find_session·상태 폴더"""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterator
 from pathlib import Path
 import marina_room_rules as mru
+import contextlib
+import fcntl
 import json
 import marina_engine
 import os
@@ -81,18 +83,69 @@ def load_config() -> dict[str, Any]:
         cfg = json.loads(p.read_text(encoding="utf-8"))
     except ValueError as exc:
         raise SessionError(f"{p} 를 읽지 못했어: {exc}")
-    if not isinstance(cfg, dict) or not cfg.get("guildId") or not cfg.get("tokenFile"):
+    if isinstance(cfg, dict) and "guildId" not in cfg and "tokenFile" not in cfg and isinstance(cfg.get("modoriRooms"), list):
+        cfg.update(guildId="", tokenFile=os.devnull)          # 디코 없이 모도리만 — 디코 부분만 쉰다
+    elif not isinstance(cfg, dict) or not cfg.get("guildId") or not cfg.get("tokenFile"):
         raise SessionError(f"{p} 에 guildId · tokenFile 이 필요해")
     if not isinstance(cfg.get("projects"), dict):
         cfg["projects"] = {}
     return cfg
 
 
-def save_config(cfg: dict[str, Any]) -> None:
+def offline_config() -> dict[str, Any]:
+    """디코 설정이 없거나 반쯤이어도 방을 만들 수 있게 — 있는 프로젝트 설정만 가져온다."""
+    try:
+        cfg = json.loads(config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if not isinstance(cfg.get("projects"), dict):
+        cfg["projects"] = {}
+    return dict(cfg, guildId="", tokenFile=os.devnull)
+
+
+@contextlib.contextmanager
+def _config_lock() -> Iterator[None]:
+    p = config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p.with_name(p.name + ".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def _write_config(cfg: dict[str, Any]) -> None:
     p = config_path()
     tmp = p.with_name(f".{p.name}.{os.getpid()}")      # 여럿이 한 tmp 를 쓰면 반쯤 쓴 파일이 rename 된다
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, p)
+
+
+def save_config(cfg: dict[str, Any]) -> None:
+    with _config_lock():
+        try:                        # modoriRooms 는 그새 새 방이 켜졌을 수 있다 — 디스크 값을 지킨다
+            rooms = json.loads(config_path().read_text(encoding="utf-8")).get("modoriRooms")
+        except (OSError, ValueError, AttributeError):
+            rooms = None
+        if rooms is not None:
+            cfg = dict(cfg, modoriRooms=rooms)
+        _write_config(cfg)
+
+
+def set_modori_room(ref: str, on: bool) -> None:
+    """방 하나의 모도리를 켜고 끈다. 설정을 못 읽으면 덮어쓰지 않고 SessionError."""
+    with _config_lock():
+        try:
+            cfg = json.loads(config_path().read_text(encoding="utf-8")) if config_path().is_file() else {}
+            rooms = [r for r in cfg.get("modoriRooms") or [] if r != ref]
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            raise SessionError(f"{config_path()} 를 못 읽어서 모도리를 못 켰어: {exc}")
+        cfg["modoriRooms"] = rooms + ([ref] if on else [])
+        _write_config(cfg)
+
+
+def no_channel(channel_id: str) -> bool:
+    """디코 채널 없이 만든 방인가 — 그 id 로는 디코를 부르지 않는다."""
+    return any(s.get("noChannel") and str(s.get("channelId")) == str(channel_id) for s in load_sessions())
 
 
 def project_config(cfg: dict[str, Any], project: str) -> dict[str, Any]:
@@ -113,6 +166,8 @@ def token_file(cfg: dict[str, Any], project: str = "") -> Path:
 
 
 def read_token_file(p: Path) -> str:
+    if str(p.resolve()) == os.devnull:         # 디코 없는 설정
+        return ""
     try:
         text = p.read_text(encoding="utf-8")
     except OSError:

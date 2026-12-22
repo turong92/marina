@@ -143,7 +143,7 @@ mj.meta_set(mc.KEY + "c5", json.dumps({"state": "running", "message": "", "room"
 got = send(event("c5", "compact"))
 check(got.get("state") == "unknown" and not [c for c in calls if c[0] == "slash"], f"돌다 죽은 명령: {got} {calls}")
 got = send(event("c6", "task.new", kind="task.new", channel="rooms"))
-check(got.get("state") == "failed" and "아직" in got.get("message", ""), f"task.new: {got}")
+check(got.get("state") == "failed" and "프로젝트" in got.get("message", ""), f"task.new: {got}")
 got = send(event("c7", "model", "opus", channel="room-999999"))
 check(got.get("state") == "failed", f"꺼진 방: {got}")
 got = send(event("c8", "account", "zz"))
