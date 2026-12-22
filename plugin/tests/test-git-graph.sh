@@ -121,7 +121,7 @@ done
   export MARINA_HOME="$TMP/code-view" SCRIPTS="$HERE/../scripts" DSCRIPTS PYTHONDONTWRITEBYTECODE=1
   export MARINA_BIN="$HERE/../bin/marina" MARINA_RUNTIME_BIN="$HERE/../bin/marina"   # 설치본이 아니라 이 워크트리의 marina
   mkdir -p "$MARINA_HOME"
-  python3 "$HERE/lib/code_checks.py"
+  python3 "$HERE/lib/code_checks.py" &&         # `( … ) ||` 안은 set -e 가 꺼져 있다
   python3 "$HERE/lib/code_server_checks.py"
 ) || { echo 'FAIL: code-view'; exit 1; }
 

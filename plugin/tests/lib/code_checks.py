@@ -5,10 +5,15 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.environ["SCRIPTS"])
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -281,7 +286,9 @@ class Secrets(unittest.TestCase):
             self.assertNotIn("ignored.txt", by_path(b))
             for f in b["files"]:
                 status, d = call("diff", self.c, repo=".", scope=scope, path=f["path"])
-                self.assertEqual(status, 200, (scope, f, d))
+                # 폴더 밖을 가리키는 새 심링크는 글자도 안 준다
+                self.assertEqual(status, 400 if f["path"] in ("out-link", "out-dir", "to-git") and f["status"] == "U" else 200,
+                                 (scope, f, d))
                 self.assertClean(d, (scope, f["path"]))
         wip = by_path(call("changes", self.c, repo=".", scope="wip")[1])
         self.assertEqual((wip["a.key"]["hidden"], wip["a.key"]["add"], wip["new/.env.prod"]["hidden"]), (True, None, True))
@@ -457,6 +464,176 @@ class Chat(unittest.TestCase):
         c = ctx(main, room)
         self.assertEqual(call("info", c)[1]["repos"], [])
         self.assertEqual(call("tree", c, repo=".")[0], 404)
+
+
+@contextmanager
+def fake_git(body: str):
+    """PATH 앞에 끼우는 git — body(sh)를 거친 뒤 진짜 git. 부른 인자는 log 에 남는다."""
+    box = Path(tempfile.mkdtemp(dir=str(HOME)))
+    log = box / "log"
+    log.write_text("")
+    script = box / "git"
+    script.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n{body}\nexec "{shutil.which("git")}" "$@"\n')
+    script.chmod(0o755)
+    old = os.environ["PATH"]
+    os.environ["PATH"] = f"{box}{os.pathsep}{old}"
+    try:
+        yield log
+    finally:
+        os.environ["PATH"] = old
+
+
+def refreshes(log: Path) -> int:
+    return sum("update-index" in ln for ln in log.read_text().splitlines())
+
+
+class IndexCache(unittest.TestCase):
+    """index 사본을 레포별로 남긴다 — 낡은 stat 을 요청마다 다시 읽지 않게. 원본은 그대로."""
+
+    def test_copy_is_kept_until_the_original_changes(self):
+        main, wt = project("cached")
+        c = ctx(main, wt)
+        index = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+        before = index.read_bytes()
+        with fake_git("") as log:
+            for _ in range(3):
+                self.assertEqual(call("changes", c, repo=".", scope="wip")[0], 200)
+            self.assertEqual(refreshes(log), 1)
+            self.assertEqual(index.read_bytes(), before)
+            put(wt, "added.txt", "n\n")
+            git(wt, "add", "added.txt")
+            self.assertIn("added.txt", by_path(call("changes", c, repo=".", scope="wip")[1]))
+            self.assertEqual(refreshes(log), 2)
+        root = HOME / "cache" / "code-index"
+        self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o700)
+        for d in root.iterdir():
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
+
+    def test_slow_refresh_finishes_behind_one_per_repo(self):
+        main, wt = project("slow")
+        c = ctx(main, wt)
+        with fake_git('case "$*" in *update-index*) sleep 2;; esac') as log, patch.object(mc, "TOTAL_TIMEOUT", 0.8):
+            for _ in range(2):
+                self.assertEqual(call("changes", c, repo=".", scope="wip")[0], 504)
+            time.sleep(2.5)
+            self.assertEqual(call("changes", c, repo=".", scope="wip")[0], 200)
+            self.assertEqual(refreshes(log), 1)
+
+    def test_info_answers_other_repos_when_one_is_late(self):
+        main, wt = project("late")
+        put(wt, "a.txt", "x\n")
+        with fake_git('case "$*" in */api*" diff "*) sleep 5;; esac'), patch.object(mc, "TOTAL_TIMEOUT", 3.0):
+            status, b = call("info", ctx(main, wt))
+        self.assertEqual(status, 200, b)
+        self.assertEqual({r["name"]: r["dirty"] for r in b["repos"]}, {".": 1, "api": None})
+
+
+class OddNames(unittest.TestCase):
+    """check-ignore 가 경로를 pathspec 으로 읽는 것."""
+
+    def test_folder_replaced_by_symlink(self):
+        main, wt = project("linked")
+        put(wt, "other/keep.txt")
+        commit(wt, "넣음")
+        shutil.rmtree(wt / "src")
+        (wt / "src").symlink_to("other")
+        c = ctx(main, wt)
+        for op, q in (("info", {}), ("changes", {"repo": ".", "scope": "wip"}), ("tree", {"repo": "."})):
+            status, b = call(op, c, **q)
+            self.assertEqual(status, 200, (op, b))
+        self.assertEqual(by_path(call("changes", c, repo=".", scope="wip")[1])["src/app.py"]["status"], "D")
+
+    def test_magic_looking_file_names(self):
+        main, wt = project("magic")
+        for n in (":(x", ":!y"):
+            put(wt, n, "hi\n")
+        c = ctx(main, wt)
+        for op, q in (("info", {}), ("changes", {"repo": ".", "scope": "wip"}), ("tree", {"repo": "."})):
+            self.assertEqual(call(op, c, **q)[0], 200, op)
+        for n in (":(x", ":!y"):
+            self.assertEqual(call("file", c, repo=".", path=n)[1].get("lines"), ["hi"], n)
+
+    def test_ignore_rule_starting_with_colon(self):
+        main, wt = project("colon")
+        put(wt, ".gitignore", "/:private.txt\n")
+        put(wt, ":private.txt", SECRET)
+        c = ctx(main, wt)
+        status, b = call("file", c, repo=".", path=":private.txt")
+        self.assertEqual(status, 404, b)
+        self.assertNotIn(":private.txt", by_path(call("changes", c, repo=".", scope="wip")[1]))
+
+
+class ReviewMinor(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.main, cls.wt = project("minor")
+        cls.c = ctx(cls.main, cls.wt)
+
+    def test_file_on_folder_and_odd_from_are_400(self):
+        self.assertEqual(call("file", self.c, repo=".", path="src")[0], 400)
+        self.assertEqual(call("file", self.c, repo=".", path="a.txt", **{"from": "²"})[0], 400)
+
+    def test_new_file_diff_keeps_the_secret_mark(self):
+        put(self.wt, "n.txt", SECRET)
+        real = mc._resolve
+        with patch.object(mc, "_resolve", lambda repo, path: (real(repo, path)[0], True)):
+            b = call("diff", self.c, repo=".", scope="wip", path="n.txt")[1]
+        self.assertEqual((b.get("hidden"), b["lines"]), (True, []))
+
+    def test_swapped_middle_folder_is_not_followed(self):
+        top = Path(os.path.realpath(str(self.wt)))
+        outside = HOME / "swap-outside"
+        put(outside, "f", SECRET)
+        (top / "mid").symlink_to(outside)
+        with self.assertRaises(mc.Refused):
+            mc._read(top, top / "mid" / "f")
+        (top / "mid").unlink()
+
+    def test_symlinks_to_ignored_or_outside(self):
+        put(self.wt, "ignored.txt", "x\n")
+        put(self.wt, "build/out.txt")
+        (self.wt / "to-ign").symlink_to("ignored.txt")
+        (self.wt / "to-build").symlink_to("build")
+        (self.wt / "to-out").symlink_to("/etc/hosts")
+        names = [e["name"] for e in call("tree", self.c, repo=".")[1]["entries"]]
+        self.assertNotIn("to-ign", names)
+        self.assertNotIn("to-build", names)
+        status, b = call("diff", self.c, repo=".", scope="wip", path="to-out")
+        self.assertEqual(status, 400, b)
+        self.assertNotIn("/etc", json.dumps(b))
+
+    def test_no_default_branch_no_base_mark(self):
+        main, wt = project("nobase")
+        git(main, "branch", "-m", "trunk")
+        rows = call("log", ctx(main, wt), repo=".")[1]["commits"]
+        self.assertEqual([r for r in rows if r.get("base")], [])
+
+    def test_more_on_commit_and_tree_and_known_files_first(self):
+        main, wt = project("more")
+        for i in range(501):
+            put(wt, f"f/{i:04}.txt")
+        h = commit(wt, "많음")
+        c = ctx(main, wt)
+        b = call("commit", c, repo=".", commit=h)[1]
+        self.assertEqual((len(b["files"]), b["more"]), (500, True))
+        self.assertFalse(call("tree", c, repo=".")[1]["more"])
+        with patch.object(mc, "MAX_ENTRIES", 10):
+            t = call("tree", c, repo=".", path="f")[1]
+        self.assertEqual((len(t["entries"]), t["more"]), (10, True))
+        for i in range(501):
+            put(wt, f"0new/{i:04}.txt")
+        put(wt, "src/app.py", "print(3)\n")
+        files = call("changes", c, repo=".", scope="wip")[1]["files"]
+        self.assertEqual((files[0]["path"], files[1]["status"]), ("src/app.py", "U"))
+
+    def test_blank_context_line_survives_suppress_setting(self):
+        main, wt = project("blank")
+        put(wt, "b.txt", "a\n\nb\n")
+        commit(wt, "b")
+        put(wt, "b.txt", "a\n\nc\n")
+        git(wt, "config", "diff.suppressBlankEmpty", "true")
+        lines = call("diff", ctx(main, wt), repo=".", scope="wip", path="b.txt")[1]["lines"]
+        self.assertIn({"t": " ", "a": 2, "b": 2, "s": ""}, lines)
 
 
 if __name__ == "__main__":

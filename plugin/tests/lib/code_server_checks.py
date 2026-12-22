@@ -15,6 +15,7 @@ import time
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.environ["DSCRIPTS"])
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -149,8 +150,36 @@ class Serving(unittest.TestCase):
             cs.run_code = old
         self.assertEqual(request(url("info", session="srv/feature/x"))[0], 200)
 
+    def test_extra_requests_wait_for_a_seat(self):
+        release, old = threading.Event(), cs.run_code
+        cs.run_code = lambda *a: (release.wait(10), (200, {}))[1]
+        results: list = []
+        ts = [threading.Thread(target=lambda: results.append(request(url("info", session="srv/feature/x"))[0]))
+              for _ in range(cs.MAX_ACTIVE + 3)]
+        try:
+            for t in ts:
+                t.start()
+            time.sleep(0.5)
+            self.assertEqual(results, [])
+        finally:
+            release.set()
+            for t in ts:
+                t.join(15)
+            cs.run_code = old
+        self.assertEqual(results, [200] * (cs.MAX_ACTIVE + 3))
+
+    def test_waiting_shortens_the_read_budget(self):
+        seen, old = [], cs.run_code
+        cs.run_code = lambda op, q, ctx: (seen.append(ctx["budget"]), (200, {}))[1]
+        try:
+            request(url("info", session="srv/feature/x"))
+        finally:
+            cs.run_code = old
+        self.assertTrue(10 < seen[0] <= cs.RUN_TIMEOUT - 2, seen)
+
     def test_concurrency_is_bounded(self):
         release, old = threading.Event(), cs.run_code
+        wait, cs.QUEUE_WAIT = cs.QUEUE_WAIT, 0.2
         cs.run_code = lambda *a: (release.wait(10), (200, {}))[1]
         results: list = []
         ts = [threading.Thread(target=lambda: results.append(request(url("info", session="srv/feature/x"))[0]))
@@ -166,7 +195,7 @@ class Serving(unittest.TestCase):
             release.set()
             for t in ts:
                 t.join(15)
-            cs.run_code = old
+            cs.run_code, cs.QUEUE_WAIT = old, wait
         self.assertEqual(results.count(200), cs.MAX_ACTIVE)
 
     def test_live_socket_is_not_taken(self):
@@ -196,6 +225,31 @@ class SocketFile(unittest.TestCase):
         self.assertIsNot(second, first)
         self.assertTrue(SOCK.exists())
         second.stop()
+
+    def test_socket_swapped_during_probe_is_not_removed(self):
+        SOCK.write_text("")
+        real_lstat = os.lstat
+
+        class Probe:
+            def settimeout(self, t):
+                pass
+
+            def connect(self, path):
+                os.unlink(path)                      # 그 사이 다른 서버가 새로 열었다
+                Path(HUB / "keep").write_text("")    # inode 재사용을 막는다
+                Path(path).write_text("new")
+                raise ConnectionRefusedError
+
+            def close(self):
+                pass
+
+        class Sock:
+            st_mode = stat.S_IFSOCK
+            def __init__(self, st): self.st_ino, self.st_dev = st.st_ino, st.st_dev
+
+        with patch.object(cs.os, "lstat", lambda p: Sock(real_lstat(p))), patch.object(cs.socket, "socket", lambda *a: Probe()):
+            self.assertFalse(cs._clear_stale(SOCK))
+        self.assertEqual(SOCK.read_text(), "new")
 
     def test_ordinary_file_is_left_alone(self):
         SOCK.write_text("mine")

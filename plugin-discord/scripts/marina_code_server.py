@@ -14,6 +14,7 @@ import socketserver
 import stat
 import subprocess
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -27,6 +28,7 @@ from marina_room_launch import runtime_bin
 
 OPS = ("info", "changes", "diff", "tree", "file", "log", "commit")
 MAX_ACTIVE = 4              # 동시에 깃을 읽는 요청
+QUEUE_WAIT = 8.0            # 자리가 없으면 이만큼 기다렸다 503
 MAX_CONNECTIONS = 32        # 붙어만 있는 연결(허브의 생존 확인 등)까지
 MAX_BODY = 1 << 20
 IDLE_TIMEOUT = 2.0
@@ -104,7 +106,7 @@ def run_code(op: str, query: "dict[str, str]", ctx: "dict[str, Any]") -> "tuple[
         return _error(502, "no_runtime", "marina 를 못 찾았어")
     try:
         done = subprocess.run([binary, "code"], input=json.dumps({"op": op, "query": query, **ctx}),
-                              capture_output=True, text=True, timeout=RUN_TIMEOUT,
+                              capture_output=True, text=True, timeout=ctx.get("budget", RUN_TIMEOUT - 2) + 2,
                               env={**os.environ, "MARINA_HOME": str(mst.marina_home())})
     except subprocess.TimeoutExpired:
         return _error(504, "timeout", "시간이 너무 오래 걸려")
@@ -116,7 +118,7 @@ def run_code(op: str, query: "dict[str, str]", ctx: "dict[str, Any]") -> "tuple[
         return _error(502, "runtime_failed", "marina 가 답을 못 했어")
 
 
-def answer(target: str) -> "tuple[int, dict[str, Any]]":
+def answer(target: str, started: "float | None" = None) -> "tuple[int, dict[str, Any]]":
     url = urllib.parse.urlsplit(target)
     op = url.path[len("/code/"):] if url.path.startswith("/code/") else ""
     if op not in OPS:
@@ -128,6 +130,8 @@ def answer(target: str) -> "tuple[int, dict[str, Any]]":
     ctx = context_of(ref)
     if ctx is None:
         return _error(404, "not_found", "모르는 방이야")
+    waited = time.monotonic() - started if started is not None else 0.0
+    ctx["budget"] = max(1.0, RUN_TIMEOUT - 2 - waited)          # 기다린 것까지 합쳐 허브의 15초 안
     return run_code(op, {k: v for k, v in query.items() if k in ("repo", "path", "scope", "commit", "before", "from")}, ctx)
 
 
@@ -140,12 +144,13 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
-        if not self.server.active.acquire(blocking=False):          # type: ignore[attr-defined]
+        started = time.monotonic()
+        if not self.server.active.acquire(timeout=QUEUE_WAIT):      # type: ignore[attr-defined]
             self._send(*_error(503, "busy", "지금 바빠 — 잠시 뒤에"))
             return
         try:
             try:
-                result = answer(self.path)
+                result = answer(self.path, started)
             except Exception as exc:
                 _log(f"{self.path.split('?')[0]} 실패: {exc!r}")
                 result = _error(500, "internal", "읽다가 실패했어")
@@ -227,10 +232,10 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 def _clear_stale(path: Path) -> bool:
     """그 자리에 새로 열어도 되는가 — 죽은 소켓만 치운다. 살아 있는 서버·소켓 아닌 파일은 그대로."""
     try:
-        mode = os.lstat(str(path)).st_mode
+        seen = os.lstat(str(path))
     except FileNotFoundError:
         return True
-    if not stat.S_ISSOCK(mode):
+    if not stat.S_ISSOCK(seen.st_mode):
         return False
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     probe.settimeout(0.5)
@@ -238,7 +243,13 @@ def _clear_stale(path: Path) -> bool:
         probe.connect(str(path))
         return False
     except ConnectionRefusedError:
-        os.unlink(str(path))
+        try:
+            now = os.lstat(str(path))
+            if (now.st_ino, now.st_dev) != (seen.st_ino, seen.st_dev):
+                return False                     # 그 사이 다른 서버가 새로 열었다
+            os.unlink(str(path))
+        except FileNotFoundError:
+            pass
         return True
     except OSError:
         return False

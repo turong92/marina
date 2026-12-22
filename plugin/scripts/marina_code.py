@@ -7,11 +7,14 @@
 - 경로: 상대 경로만, '..'·.git·중첩 레포·폴더 밖 심링크는 거절. 디스크 이름과 글자 그대로 맞아야 한다(맥은 대소문자 무시).
 - 깃 무시 파일은 목록에서 빼고 열면 404. 비밀값 이름은 이름만 — 이름 바꿈은 옛 이름까지 본다.
 - 깃은 읽기 명령만, index 는 사본으로(`git diff` 는 GIT_OPTIONAL_LOCKS=0 이어도 index 를 다시 쓴다).
+  사본은 마리나 홈의 cache/code-index 에 레포별로 남는다 — 낡은 stat 을 요청마다 파일째 다시 읽지 않게.
 """
 from __future__ import annotations
 
 import datetime
+import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -22,6 +25,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +41,8 @@ LINE_CHARS = 2000
 MAX_FILES = 500
 MAX_ENTRIES = 3000
 LOG_PAGE = 50
+WARM_TIMEOUT = 600.0             # 뒤에서 도는 index 갱신
+CACHE_DAYS = 7
 
 _SECRET_GLOBS = (".env*", "*.pem", "*.key", "*.p12", "*.jks", "id_rsa*", "id_ed25519*", "credentials*",
                  "*secret*.json", "*secret*.yml", "*secret*.yaml", "*secret*.toml", ".npmrc", ".netrc")
@@ -84,6 +90,62 @@ def _run(args: "list[str]", env: "dict[str, str]", stdin: bytes = b"", ok: "tupl
         return proc.returncode, out.read(MAX_GIT_OUT)
 
 
+# ── index 사본 ──
+def _cache_root() -> Path:
+    return Path(os.environ.get("MARINA_HOME") or "~/.marina").expanduser() / "cache" / "code-index"
+
+
+def _private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(str(path), 0o700)
+
+
+def _stamp(src: Path) -> str:
+    st = src.stat()
+    return f"{st.st_mtime_ns} {st.st_size} {st.st_ino}"
+
+
+def _cached(cache: Path, stamp: str) -> bool:
+    try:
+        return (cache / "source").read_text() == stamp and (cache / "index").is_file()
+    except OSError:
+        return False
+
+
+def _lock(cache: Path) -> "int | None":
+    fd = os.open(str(cache / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _warm(co: str, src: Path, cache: Path) -> None:
+    """분리된 프로세스 — 물려받은 잠금을 쥔 채(레포당 하나) 새 사본의 stat 을 맞춰 바꿔 끼운다. 요청이 끊겨도 끝까지."""
+    stamp = _stamp(src)
+    tmp = cache / "warming"
+    try:
+        os.unlink(str(tmp) + ".lock")        # 잠금을 쥔 건 우리뿐 — 남아 있으면 죽은 것
+    except FileNotFoundError:
+        pass
+    shutil.copy2(str(src), str(tmp))         # mtime 을 지켜야 racy-git 판정이 같다
+    subprocess.run(["git", "-C", co, "-c", "core.fsmonitor=false", "update-index", "-q", "--unmerged",
+                    "--ignore-submodules", "--refresh"], env={**os.environ, "GIT_INDEX_FILE": str(tmp)},
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=WARM_TIMEOUT)
+    os.replace(str(tmp), str(cache / "index"))
+    (cache / "source.new").write_text(stamp)
+    os.replace(str(cache / "source.new"), str(cache / "source"))
+    now = time.time()
+    for old, age in [(d, CACHE_DAYS * 86400) for d in cache.parent.iterdir()] + [(d, 3600) for d in cache.glob("req-*")]:
+        try:
+            if now - old.stat().st_mtime > age:
+                shutil.rmtree(str(old), ignore_errors=True)
+        except OSError:
+            pass
+
+
 class Repo:
     """레포 하나를 읽는 동안 — 폴더가 살아 있으면 방의 체크아웃, 지워졌으면 main 체크아웃의 남은 브랜치."""
 
@@ -92,6 +154,8 @@ class Repo:
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.update(GIT_OPTIONAL_LOCKS="0", LC_ALL="C", GIT_PAGER="cat")
         self._tmp: "tempfile.TemporaryDirectory | None" = None
+        self._cache: "Path | None" = None
+        self._fresh, self._stamp, self._copied = False, "", 0
 
     def git(self, *args: str, ok: "tuple[int, ...]" = (0,), stdin: bytes = b"") -> str:
         return self.run(*args, ok=ok, stdin=stdin)[1].decode("utf-8", "replace")
@@ -99,41 +163,95 @@ class Repo:
     def run(self, *args: str, ok: "tuple[int, ...]" = (0,), stdin: bytes = b"",
             literal: bool = True) -> "tuple[int, bytes]":
         return _run(["git", "-C", str(self.co), *(["--literal-pathspecs"] if literal else []), "-c", "core.quotepath=off",
-                     "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", *args], self.env, stdin, ok)
+                     "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
+                     "-c", "diff.suppressBlankEmpty=false", *args], self.env, stdin, ok)
 
     def verify(self, ref: str) -> str:
         code, out = self.run("rev-parse", "--verify", "-q", "--end-of-options", ref + "^{commit}", ok=(0, 1, 128))
         return out.decode().strip() if code == 0 else ""
 
-    def private_index(self) -> None:
-        if self._tmp is not None:
+    def private_index(self, fresh: bool = False) -> None:
+        """이 요청 몫의 index 사본. fresh(폴더와 비교할 때)면 stat 까지 맞춘 레포별 사본에서 뜬다."""
+        if self._tmp is not None and (self._fresh or not fresh):
             return
-        self._tmp = tempfile.TemporaryDirectory(prefix="marina-code-")
+        self.close()
         path = Path(self.git("rev-parse", "--git-path", "index").strip())
         src = path if path.is_absolute() else self.co / path
+        if not src.is_file():
+            self._tmp = tempfile.TemporaryDirectory(prefix="marina-code-")
+            self.env["GIT_INDEX_FILE"] = str(Path(self._tmp.name) / "index")
+            return
+        cache = _cache_root() / hashlib.sha1(os.fsencode(os.path.realpath(str(self.co)))).hexdigest()[:16]
+        _private_dir(cache.parent)
+        _private_dir(cache)
+        os.utime(str(cache))
+        stamp = _stamp(src)
+        if fresh and not _cached(cache, stamp):
+            self._wait_warm(src, cache, stamp)
+        self._tmp = tempfile.TemporaryDirectory(prefix="req-", dir=str(cache))
         dst = Path(self._tmp.name) / "index"
-        if src.is_file():
-            shutil.copy2(str(src), str(dst))      # mtime 을 지켜야 racy-git 판정이 같다
+        shutil.copy2(str(cache / "index" if _cached(cache, stamp) else src), str(dst))
         self.env["GIT_INDEX_FILE"] = str(dst)
+        self._cache, self._fresh, self._stamp, self._copied = cache, fresh, stamp, dst.stat().st_mtime_ns
+
+    def _wait_warm(self, src: Path, cache: Path, stamp: str) -> None:
+        spawned = False
+        while not _cached(cache, stamp):
+            fd = _lock(cache)
+            if fd is not None:
+                try:
+                    if spawned or _cached(cache, stamp):
+                        return
+                    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--warm", str(self.co), str(src),
+                                      str(cache)], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, pass_fds=(fd,), start_new_session=True)
+                    spawned = True
+                finally:
+                    os.close(fd)                  # 자식이 물려받은 쪽이 잠금을 계속 쥔다
+            if time.monotonic() >= _deadline:
+                raise Refused(504, "timeout", "시간이 너무 오래 걸려")
+            time.sleep(0.02)
 
     def close(self) -> None:
-        if self._tmp is not None:
-            self._tmp.cleanup()
-            self._tmp = None
+        if self._tmp is None:
+            return
+        if self._cache is not None:
+            self._keep(self._cache, Path(self.env["GIT_INDEX_FILE"]))
+        self._tmp.cleanup()
+        self._tmp = self._cache = None
+        self.env.pop("GIT_INDEX_FILE", None)
+
+    def _keep(self, cache: Path, mine: Path) -> None:
+        """깃이 사본의 stat 을 고쳐 썼으면 다음 요청도 쓰게 남긴다."""
+        try:
+            if mine.stat().st_mtime_ns == self._copied:
+                return
+            fd = _lock(cache)
+            if fd is None:
+                return
+            try:
+                if _cached(cache, self._stamp):
+                    os.replace(str(mine), str(cache / "index"))
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
 
     def empty_tree(self) -> str:
         return self.git("hash-object", "-t", "tree", "--stdin").strip()
 
     def ignored(self, paths: "list[str]") -> "set[str]":
+        # 심링크 아래가 된 (지워진) 경로를 물으면 깃이 128 로 죽는다 — 추적하던 것이라 무시 파일도 아니다
+        paths = [p for p in paths if not _beyond_link(self.co, p)]
         if not paths:
             return set()
         self.private_index()
-        raw = b"".join(p.encode("utf-8", "replace") + b"\0" for p in paths)
-        # check-ignore 는 --literal-pathspecs 를 모른다(경로를 pathspec 이 아니라 이름으로 받는다)
+        # check-ignore 는 경로를 pathspec 으로 읽고 --literal-pathspecs 도 모른다 — './' 를 붙여야 ':' 가 글자다
+        raw = b"".join(b"./" + p.encode("utf-8", "replace") + b"\0" for p in paths)
         args = ["git", "-C", str(self.co), "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
                 "check-ignore", "-z", "--stdin"]
         out = _run(args, self.env, raw, (0, 1))[1]
-        return {p for p in out.decode("utf-8", "replace").split("\0") if p}
+        return {p[2:] for p in out.decode("utf-8", "replace").split("\0") if p}
 
     def base(self) -> "tuple[str, str]":
         """(갈라져 나온 브랜치 이름, 갈라진 커밋). 못 찾으면 ("", tip)."""
@@ -156,6 +274,15 @@ class Repo:
 
 
 # ── 경로 ──
+def _beyond_link(top: Path, path: str) -> bool:
+    cur = str(top)
+    for part in path.rstrip("/").split("/")[:-1]:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return True
+    return False
+
+
 def _parts(path: str) -> "list[str]":
     parts = path.split("/")
     if (not path or "\0" in path or path.startswith("/")
@@ -202,16 +329,27 @@ def _resolve(repo: Repo, path: str) -> "tuple[Path, bool]":
     return cur, secret
 
 
-def _read(path: Path) -> "tuple[int, bytes]":
-    """보통 파일만 — FIFO 에서 멈추거나, 확인 뒤 바뀐 심링크를 따라가지 않게."""
+def _read(top: Path, path: Path) -> "tuple[int, bytes]":
+    """top 아래 보통 파일만 — 한 겹씩 O_NOFOLLOW 로 열어, 확인 뒤 바뀐 심링크(중간 폴더 포함)를 따라가지 않게.
+    O_NONBLOCK 은 FIFO 에서 멈추지 않게."""
+    *dirs, name = path.relative_to(top).parts
     try:
-        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        at = os.open(str(top), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for part in dirs:
+                below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+                os.close(at)
+                at = below
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at)
+        finally:
+            os.close(at)
     except OSError:
         raise _missing()
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise _missing()
     with os.fdopen(fd, "rb") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise _missing()
         return st.st_size, f.read(MAX_FILE + 1)
 
 
@@ -240,7 +378,7 @@ _DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submo
 
 def _changes(repo: Repo, start: str, end: str) -> "list[dict[str, Any]]":
     """start → end 의 파일들. end 가 "" 면 지금 폴더(커밋 전·새 파일 포함)."""
-    repo.private_index()
+    repo.private_index(fresh=not end)
     ends = [start, end] if end else [start]
     tokens = repo.git(*_DIFF, "-z", "--raw", "--numstat", "--end-of-options", *ends, "--").split("\0")
     rows: "dict[str, dict[str, Any]]" = {}
@@ -284,14 +422,15 @@ def _changes(repo: Repo, start: str, end: str) -> "list[dict[str, Any]]":
         if is_secret(path) or is_secret(row.get("oldPath") or ""):
             row.update(hidden=True, add=None)
             row["del"] = None
-    return [rows[p] for p in sorted(rows)]
+    return [rows[p] for p in sorted(rows, key=lambda p: (rows[p]["status"] == "U", p))]   # 새 파일은 뒤에
 
 
 def _count_new(repo: Repo, row: "dict[str, Any]") -> None:
     """새 파일은 깃이 세 주지 않는다 — 1MB 아래 글 파일만 센다."""
     if row["status"] != "U" or row.get("hidden"):
         return
-    full = repo.co / row["path"]
+    top = Path(os.path.realpath(str(repo.co)))
+    full = top / row["path"]
     try:
         if full.is_symlink():
             row.update(add=1)
@@ -299,7 +438,7 @@ def _count_new(repo: Repo, row: "dict[str, Any]") -> None:
             return
         if not full.is_file() or full.stat().st_size > 1024 * 1024:
             return
-        data = _read(full)[1]       # 이름은 ls-files 가 준 것(무시·비밀값은 이미 걸렀다) — 파일마다 git 을 안 띄운다
+        data = _read(top, full)[1]  # 이름은 ls-files 가 준 것(무시·비밀값은 이미 걸렀다) — 파일마다 git 을 안 띄운다
     except (OSError, Refused):
         return
     if b"\0" in data[:8000]:
@@ -393,11 +532,18 @@ def _file_diff(repo: Repo, start: str, end: str, path: str, offset: int) -> "dic
     if row.get("hidden"):
         return {**empty, "hidden": True}
     if row["status"] == "U":
-        full = repo.co / row["path"]
+        top = Path(os.path.realpath(str(repo.co)))
+        full = top / row["path"]
         if full.is_symlink():
+            real = Path(os.path.realpath(str(full)))
+            if top not in real.parents and real != top:
+                raise _bad("폴더 밖을 가리켜")
             data = os.readlink(str(full)).encode("utf-8", "replace")
         else:
-            size, data = _read(_resolve(repo, row["path"])[0])
+            real, secret = _resolve(repo, row["path"])
+            if secret:
+                return {**empty, "hidden": True}
+            size, data = _read(top, real)
             if size > MAX_FILE:
                 raise Refused(413, "too_large", "파일이 너무 커")
         if b"\0" in data[:8000]:
@@ -441,7 +587,7 @@ def _log_op(repo: Repo, before: str) -> "dict[str, Any]":
             raise _missing("그 커밋은 이 브랜치에 없어")
         start = revs.index(before) + 1
     page = revs[start:start + LOG_PAGE]
-    fork = repo.base()[1]
+    base, fork = repo.base()
     mine = set(repo.git("rev-list", "--end-of-options", f"{fork}..{repo.tip}", "--").split()) \
         if repo.verify(fork) else set(revs)
     commits = []
@@ -452,7 +598,7 @@ def _log_op(repo: Repo, before: str) -> "dict[str, Any]":
             h, subject, author, at, deco = fields[i:i + 5]
             refs = [r.replace("HEAD -> ", "").replace("tag: ", "") for r in deco.split(", ") if r and r != "HEAD"]
             commits.append({"hash": h, "subject": subject[:LINE_CHARS], "author": author, "at": at, "refs": refs,
-                            "mine": h in mine, **({"base": True} if h == fork else {})})
+                            "mine": h in mine, **({"base": True} if base and h == fork else {})})
     return {"commits": commits, "next": page[-1] if start + LOG_PAGE < len(revs) else None}
 
 
@@ -462,7 +608,7 @@ def _commit_op(repo: Repo, commit: str) -> "dict[str, Any]":
     h, subject, author, at, body = meta
     files = _file_list(repo, _changes(repo, _parent(repo, full), full))
     return {"hash": h, "subject": subject[:LINE_CHARS], "body": body.strip()[:20000], "author": author, "at": at,
-            "files": files["files"]}
+            "files": files["files"], "more": files["more"]}
 
 
 # ── 폴더 ──
@@ -485,7 +631,7 @@ def _tree_op(repo: Repo, path: str) -> "dict[str, Any]":
     if folder is not None and not folder.is_dir():
         raise _bad("폴더가 아니야")
     found: "dict[str, dict[str, Any]]" = {}
-    links: "set[str]" = set()
+    links: "dict[str, str]" = {}                    # 이름 → 가리키는 곳(폴더 안)
     if folder is not None:
         with os.scandir(str(folder)) as it:
             for e in it:
@@ -495,12 +641,15 @@ def _tree_op(repo: Repo, path: str) -> "dict[str, Any]":
                 hidden = is_secret(e.name)
                 try:
                     if e.is_symlink():
-                        links.add(e.name)
+                        links[e.name] = ""
                         real = Path(os.path.realpath(e.path))
                         inside = real == top or top in real.parents
                         if not inside or ".git" in [p.lower() for p in real.parts[len(top.parts):]]:
                             hidden = True
-                        else:
+                        elif real != top:
+                            if any((a / ".git").exists() for a in [real, *real.parents] if top in a.parents):
+                                continue
+                            links[e.name] = real.relative_to(top).as_posix() + ("/" if real.is_dir() else "")
                             entry["dir"] = real.is_dir()
                             hidden = not entry["dir"] and (hidden or is_secret(real.name))
                     elif e.is_dir():
@@ -518,9 +667,14 @@ def _tree_op(repo: Repo, path: str) -> "dict[str, Any]":
         rel = folder.relative_to(top).as_posix()
         rel = "" if rel == "." else rel + "/"
         # 진짜 폴더는 '/' 를 붙여야 `build/` 꼴 규칙에 걸린다. 심링크는 깃이 파일로 본다.
-        asked = {rel + e["name"] + ("/" if e["dir"] and e["name"] not in links else ""): k for k, e in found.items()}
-        for p in repo.ignored(list(asked)):
-            found.pop(asked.get(p, ""), None)
+        asked: "dict[str, list[str]]" = {}
+        for key, e in found.items():
+            own = rel + e["name"] + ("/" if e["dir"] and e["name"] not in links else "")
+            for p in filter(None, (own, links.get(e["name"]))):
+                asked.setdefault(p, []).append(key)
+        for p in repo.ignored(list(asked)):          # 무시 대상을 가리키는 심링크도 뺀다
+            for key in asked.get(p, []):
+                found.pop(key, None)
     for r in under:
         name, _, rest = r.partition("/")
         key = unicodedata.normalize("NFC", name)
@@ -539,12 +693,14 @@ def _tree_op(repo: Repo, path: str) -> "dict[str, Any]":
         if size > BODY_BUDGET:
             break
         keep.append(e)
-    return {"path": path, "entries": keep}
+    return {"path": path, "entries": keep, "more": len(keep) < len(entries)}
 
 
 def _file_op(repo: Repo, path: str, offset: int) -> "dict[str, Any]":
     real, secret = _resolve(repo, path)
-    size, data = _read(real)
+    if real.is_dir():
+        raise _bad("폴더야")
+    size, data = _read(Path(os.path.realpath(str(repo.co))), real)
     out: "dict[str, Any]" = {"path": path, "lines": [], "next": None, "size": size}
     if secret:
         return {**out, "hidden": True}
@@ -593,15 +749,24 @@ def _since(ctx: "dict[str, Any]") -> "float | None":
 
 
 def _info(root: Path, repos: "dict[str, Repo]", ctx: "dict[str, Any]") -> "dict[str, Any]":
-    rows = []
-    for name, repo in repos.items():
+    def row(name: str, repo: Repo) -> "dict[str, Any]":
         base, fork = repo.base()
         branch = repo.branch
         if repo.live:
             branch = repo.git("branch", "--show-current").strip() or repo.verify("HEAD")[:7]
         ahead = int(repo.git("rev-list", "--count", f"{fork}..{repo.tip}", "--").strip()) if repo.verify(fork) else 0
-        dirty = len(_changes(repo, repo.verify("HEAD") or repo.empty_tree(), "")) if repo.live else 0
-        rows.append({"name": name, "branch": branch, "base": base, "exists": repo.live, "dirty": dirty, "ahead": ahead})
+        dirty: "int | None" = 0
+        if repo.live:
+            try:
+                dirty = len(_changes(repo, repo.verify("HEAD") or repo.empty_tree(), ""))
+            except Refused as exc:
+                if exc.status != 504:
+                    raise
+                dirty = None                       # 늦은 레포만 — 사본 갱신은 뒤에서 마저 돈다
+        return {"name": name, "branch": branch, "base": base, "exists": repo.live, "dirty": dirty, "ahead": ahead}
+
+    with ThreadPoolExecutor(max_workers=max(1, len(repos))) as pool:     # 레포별로 나란히
+        rows = list(pool.map(row, repos.keys(), repos.values()))
     return {"repos": rows, "exists": root.is_dir(), "since": ctx.get("since") or None}
 
 
@@ -620,7 +785,7 @@ def _answer(op: str, query: "dict[str, str]", ctx: "dict[str, Any]", repos_out: 
     if repo is None:
         raise _missing("이 방에서 볼 레포가 없어") if root.is_dir() else _gone()
     start = query.get("from") or "0"
-    if not start.isdigit() or len(start) > 9:
+    if not re.fullmatch(r"[0-9]{1,9}", start):
         raise _bad()
     path = query.get("path") or ""
     if op == "changes":
@@ -643,7 +808,8 @@ def _answer(op: str, query: "dict[str, str]", ctx: "dict[str, Any]", repos_out: 
 
 def handle(op: str, query: "dict[str, str]", ctx: "dict[str, Any]") -> "tuple[int, dict[str, Any]]":
     global _deadline
-    _deadline = time.monotonic() + TOTAL_TIMEOUT
+    budget = ctx.get("budget")                      # 자리를 기다린 만큼 부르는 쪽이 줄여 준다
+    _deadline = time.monotonic() + min(TOTAL_TIMEOUT, float(budget) if budget else TOTAL_TIMEOUT)
     opened: "list[Repo]" = []
     try:
         return 200, _answer(op, query, ctx, opened)
@@ -658,6 +824,9 @@ def handle(op: str, query: "dict[str, str]", ctx: "dict[str, Any]") -> "tuple[in
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--warm"]:
+        _warm(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
+        return 0
     req = json.load(sys.stdin)
     status, body = handle(str(req.get("op") or ""), dict(req.get("query") or {}), req)
     # 깃의 이름이 UTF-8 이 아니면 대체 글자가 된다 — 출력에서 죽지 않게 ascii 로
