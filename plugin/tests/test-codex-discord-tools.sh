@@ -133,7 +133,7 @@ text, err = m.call("reply", {"chat_id": ch, "text": "사진", "files": [str(sd /
 mp = posts(n0)
 check(not err and mp and mp[0]["b"].get("files") == [{"field": "files[0]", "filename": "a.png", "size": 3}], f"inbox 파일은 multipart 로: {text!r} {mp}")
 check(mp and mp[0]["b"]["payload"].get("message_reference", {}).get("message_id") == "5001"
-      and mp[0]["b"]["payload"]["allowed_mentions"] == {"parse": []}, "첨부 첫 조각에도 reply_to·멘션 없음")
+      and mp[0]["b"]["payload"]["allowed_mentions"] == {"parse": [], "users": []}, "첨부 첫 조각에도 reply_to·멘션 없음")
 big = tmp / "big.bin"
 with big.open("wb") as f:
     f.truncate(26 * 1024 * 1024)
