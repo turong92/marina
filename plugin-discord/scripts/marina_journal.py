@@ -111,17 +111,14 @@ def _blocked(rec: dict[str, Any]) -> str:
 
 
 def owner_ids(projects: "dict[str, Any] | None" = None) -> set[str]:
-    """형 = 개발 프로젝트의 allow(봇의 owner_ids 와 같은 규칙). projects.json 을 못 읽으면 빈 값(닫는 쪽)."""
-    import marina_room_threads as mth
+    """형 = 개발 프로젝트의 allow — 규칙은 봇의 owner_ids 하나(projects.json 을 못 읽으면 아무도 형이 아니다)."""
+    import marina_discord_bot as mb
     if projects is None:
         try:
             projects = dict(json.loads(mst.config_path().read_text(encoding="utf-8")).get("projects") or {})
         except (OSError, ValueError, AttributeError, TypeError):
             return set()
-    if mth.chat_project_items() is None and (mst.marina_home() / "projects.json").exists():
-        return set()
-    return {str(u) for name, pc in projects.items() if not mth.is_chat_project(name) and isinstance(pc, dict)
-            for u in pc.get("allow") or []}
+    return set(mb.owner_ids({"projects": projects}))
 
 
 def _resolve(spec: list[str], sessions: list[dict[str, Any]]) -> list[str]:
