@@ -779,6 +779,8 @@ class Story(unittest.TestCase):
         commit(wt, "하나")
         self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)
         self.assertIsNotNone(self.story("branch", c=c))
+        put(wt, "memo.txt", "상관없는 새 파일\n")               # 있어도 설명은 커밋한 일의 것이다
+        self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)
         git(main, "merge", "-q", "--no-ff", "-m", "합침", "feat")
         put(wt, "a.txt", "2\n")
         self.assertIsNone(self.story("branch", c=c))
@@ -823,6 +825,7 @@ class Story(unittest.TestCase):
         def group(**over):
             return {"title": "t", "text": "x", "must": False, "files": [], **over}
         cases = {
+            "하나는": story_input(groups=[]),
             "JSON": "{", "객체": [1], "summary": story_input(summary=3), "400": story_input(summary="가" * 401),
             "제어": story_input(summary="a\u001b[31m"), "8개": story_input(groups=[group()] * 9),
             "must": story_input(groups=[group(must="yes")]), "files": story_input(groups=[group(files=["/etc/passwd"])]),

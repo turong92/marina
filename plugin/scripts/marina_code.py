@@ -869,6 +869,9 @@ def _save_story(raw: bytes) -> "list[str]":
     except (ValueError, RecursionError):
         raise _bad("JSON(UTF-8)이 아니야")
     story = _story_check(data)
+    named = {unicodedata.normalize("NFC", p) for g in story["groups"] for p in g["files"]}
+    if not named:
+        raise _bad("groups 에 바뀐 파일을 하나는 적어 줘 — 없으면 화면에 안 떠")
     room = room_from_env()
     main = next((p.get("root") for p in load_projects() if str(p.get("id")) == str(room.get("project"))), None)
     if not main or not room.get("root"):
@@ -881,7 +884,8 @@ def _save_story(raw: bytes) -> "list[str]":
         if not head:
             raise _bad("아직 커밋이 없는 레포야")
         try:
-            dirty = bool(_changes(repo, head, "", counts=False))     # 커밋 안 하고 남긴 설명은 '저장 전'에도 보인다
+            # 커밋 안 하고 남긴 설명은 '저장 전'에도 보인다 — 설명에 적힌 파일만 본다(상관없는 파일은 늘 굴러다닌다)
+            dirty = not named.isdisjoint(_names(_changes(repo, head, "", counts=False)))
         except Refused:
             dirty = True                          # 못 셌으면 보이는 쪽 — 파일이 안 맞으면 어차피 안 실린다
         try:
