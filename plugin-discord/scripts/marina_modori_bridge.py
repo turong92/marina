@@ -28,10 +28,12 @@ import marina_discord_ask as ask
 import marina_discord_input as mdi
 import marina_discord_slash as mds
 import marina_hooks_activity as mha
+import marina_modori_control as mc
 
 CURSOR = "modori:cursor"
 STATE = "modori:ev:"            # 받은 일마다 doing | done
 OUT_EVERY_S = 1.0
+APPLY_EVERY_S = 3.0
 IN_EVERY_S = 0.2                # 받는 쪽은 허브가 wait=1 로 붙잡아 준다
 BACKOFF_MAX_S = 60.0
 STATUS_EVERY_S = 3.0
@@ -324,6 +326,15 @@ class Bridge:
             if ch in _rooms():
                 self._note(ch, ident + ":e", "앱에서 고친 글은 방에 안 가 — 고친 내용은 새 글로 보내 줘")
             return
+        if kind in mc.KINDS and ident:                  # 방 조작 — 처리 상태는 marina_modori_control 이 따로 적는다
+            todo = mc.accept(e, ident)
+            if todo is None:
+                raise Unavailable("기록 DB 를 못 읽어")
+            if todo:
+                with self.lock:
+                    self.inflight.add(seq)
+                self._queue("ctl:" + str(e.get("channelId") or "")).put((e, ident))
+            return
         if kind not in ("message", "button", "select", "modal", "stop") or not ident:
             return
         state = mj.meta_get(STATE + ident, None)
@@ -337,12 +348,14 @@ class Bridge:
             self._handle(e, ident)
             return
         self._mark(seq, "received")
-        ch = str(e.get("channelId") or "")
-        q = self.queues.get(ch)
+        self._queue(str(e.get("channelId") or "")).put((e, ident))
+
+    def _queue(self, name: str) -> queue.Queue:
+        q = self.queues.get(name)
         if q is None:
-            q = self.queues[ch] = queue.Queue()
+            q = self.queues[name] = queue.Queue()
             self._spawn(self._work, q)
-        q.put((e, ident))
+        return q
 
     def _work(self, q: queue.Queue) -> None:
         while not self.stopping.is_set():
@@ -352,7 +365,10 @@ class Bridge:
                 continue
             try:
                 if not self.stopping.is_set():      # 멈추는 중이면 안 넣는다 — cursor 가 이 글 앞에 남아 다음에 받는다
-                    self._handle(e, ident)
+                    if e.get("kind") in mc.KINDS:
+                        mc.run(self, e, ident)
+                    else:
+                        self._handle(e, ident)
                     self._save()
             finally:
                 q.task_done()
@@ -513,6 +529,7 @@ class Bridge:
     def start(self) -> None:
         self._spawn(self._loop, self.out_step, OUT_EVERY_S)
         self._spawn(self._loop, self.in_step, IN_EVERY_S)
+        self._spawn(self._loop, lambda: mc.apply_pending(self), APPLY_EVERY_S)
 
     def drain(self) -> None:
         for q in list(self.queues.values()):

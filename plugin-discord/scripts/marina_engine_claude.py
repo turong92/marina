@@ -322,6 +322,16 @@ def _remote_control(project: str, task: str) -> list[str]:
     return ["--remote-control", ms.rc_name(project, task)]
 
 
+def _room_flags(project: str, task: str) -> list[str]:
+    """방 기록에 고른 model·effort 가 있을 때만 그 방에만 붙인다(워크트리 settings.local.json 보다 이긴다, 실측 2.1.355)."""
+    import marina_session as ms
+    import marina_engine
+    rec = next((x for x in ms.load_sessions() if x.get("project") == project and x.get("task") == task), None)
+    if not rec or marina_engine.hub_engine(rec).NAME != "claude":
+        return []
+    return [a for key in ("model", "effort") if rec.get(key) for a in (f"--{key}", str(rec[key]))]
+
+
 def claude_argv(project: str, task: str, resume: bool = False, session_id: str = "", from_id: str = "",
                 first: str = "") -> list[str]:
     """first = 첫 지시(argv 초기 프롬프트 — 부팅 중 TUI 는 타이핑을 삼킨다, 2026-09-10). 마지막 원소 하나로만 넘긴다.
@@ -343,6 +353,7 @@ def claude_argv(project: str, task: str, resume: bool = False, session_id: str =
              "--mcp-config", str(ms.state_dir(project, task) / "mcp.json"),   # share_file(결과물 → #자료실)
              # AskUserQuestion 은 켠다 — 질문이 채널에 버튼으로 뜬다(봇 3단계, marina_discord_ask)
              "--settings", str(ms.state_dir(project, task) / "settings.json")]
+    argv += _room_flags(project, task)
     if first:
         argv.append(first)
     return argv
@@ -383,7 +394,8 @@ def chat_argv(project: str, task: str, session_id: str, resume: bool = False, fr
              "--append-system-prompt", ms.CHAT_RULES + room_rules(room_dir) + mru.modori_rule(project, task),
              "--mcp-config", str(sdir / "mcp.json"),     # 마리나 도구(채팅: share_file, 로비: open_chat)
              "--settings", str(sdir / "settings.json"),
-             "--disallowedTools", "AskUserQuestion"]
+             "--disallowedTools", "AskUserQuestion",
+             *_room_flags(project, task)]
     # 방에 둔 도구(메일·캘린더 등): --restricted 는 폴더의 .mcp.json 을 스스로 읽지 않는다(실측 2026-10-15 —
     # 넘기지 않으면 조용히 빈 채로 뜬다). 가드가 이미 방 안에서 이 파일을 못 고치게 막으므로 형이 두는 설정이다
     if "marina" in _room_mcp_names(room_dir):

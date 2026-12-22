@@ -319,6 +319,8 @@ echo "$out" | grep -q "개발 방이 아니야" || fail "채팅방 안내: $out"
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/journal_checks.py" "$FD" || fail "journal"
 # ── 모도리 다리(가짜 허브)
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/bridge_checks.py" "$FD" || fail "bridge"
+# ── 모도리 방 조작(model·effort·account·compact·wake·sleep, code.sock 의 control·options)
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/control_checks.py" || fail "control"
 # ── 디코가 죽었을 때(기록 먼저)
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/offline_checks.py" || fail "offline"
 # ── 디코 내보내기 통, 형의 글·새 세션 기록 먼저
