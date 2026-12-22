@@ -397,6 +397,9 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
             a = picks
         st["answers"][qi] = a
         complete = all(x is not None for x in st["answers"])
+        # 적기 전에 본다 — 훅은 다 모인 답을 보는 즉시 읽고 끝난다. 카드를 고친 뒤에 보면 '죽은 훅'으로 보여
+        # 이미 들어간 답을 키로 또 치려다 카드가 '입력 못 했어' 로 바뀐다(형 2026-12-23)
+        hooked = hook_alive(st)
         mst._write_json(sd / STATE, st)
         mj.update(f"q:{st['msg']}:{qi + 1}", data={"answer": _answer_label(q, a), "closed": True})
         try:
@@ -408,7 +411,7 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
         if lockf:
             lockf.close()
     if complete:
-        if hook_alive(st):                     # 훅이 기다리고 있다 — 훅이 답을 넣는다(선택창이 안 떠 있다)
+        if hooked:                             # 훅이 기다리고 있다 — 훅이 답을 넣는다(선택창이 안 떠 있다)
             return "다 골랐어 — 세션에 입력할게"      # bot.ts 가 이 문구만 조용히 넘긴다(다르면 채널에 공개로 뜬다)
         _spawn_drive(str(rec.get("tmux") or ""), str(channel))
         return "다 골랐어 — 세션에 입력할게"

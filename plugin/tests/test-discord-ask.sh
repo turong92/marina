@@ -272,6 +272,26 @@ ask.answer(ch, "U1", 0, picks=[0], message=st["msg"])
 check(driven == [(rec["tmux"], ch)], f"죽은 훅 표시면 키로: {driven}")
 ask.done(sd, ch); driven.clear()
 
+# ── 3b. 답을 적자마자 훅이 가져가고 끝나도(카드 고치는 동안) 키로 구동하지 않는다 — 답은 들어갔는데 '입력 못 했어' 로 바뀌던 것(12-23) ──
+ask.post_question(str(sd), ch, {"questions": [Q1, Q3]}, started=time.time())
+hook = subprocess.Popen(["sleep", "60"])
+st = json.loads((sd / "question.json").read_text()); st["hookPid"] = hook.pid
+(sd / "question.json").write_text(json.dumps(st))
+ask.answer(ch, "U1", 0, picks=[0], message=st["msg"])
+orig_dc = ask._dc
+class HookGone:                                       # 카드 PATCH 가 도는 사이 훅이 답을 읽고 끝난다
+    def __init__(self): self.d = orig_dc()
+    def _req(self, m, *a, **k):
+        if m == "PATCH":
+            hook.kill(); hook.wait()
+        return self.d._req(m, *a, **k)
+    def __getattr__(self, n): return getattr(self.d, n)
+ask._dc = HookGone
+ask.answer(ch, "U1", 1, picks=[1], message=st["msg"])
+ask._dc = orig_dc
+check(not driven, f"훅이 답을 가져간 뒤 끝났으면 키를 치지 않는다: {driven}")
+ask.done(sd, ch); driven.clear()
+
 # ── 4. 기다리는 중에 질문이 정리되면(멈춤·새 지시) 바로 물러난다 ──
 def stop_later():
     time.sleep(0.6); ask.done(sd, ch, "멈춤")
