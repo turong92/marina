@@ -118,9 +118,10 @@ def _pane_perm_close(f: Path, d: dict[str, Any], channel: str, note: str) -> Non
         except OSError:
             pass
     mj.perm_close(str(d.get("token") or ""), "허용" if note.startswith("✅") else "거부" if note.startswith("⛔") else "")
-    if d.get("msg") and not mj.is_local(d["msg"]):
+    msg = mj.post_id(d.get("msg") or "L", f"perm:{d.get('token')}")      # 통이 늦게 올린 카드
+    if msg:
         try:
-            mj.quick(mb._dc(ms.load_config()), channel)._req("PATCH", f"/channels/{channel}/messages/{d['msg']}",
+            mj.quick(mb._dc(ms.load_config()), channel)._req("PATCH", f"/channels/{channel}/messages/{msg}",
                                        {"content": str(d.get("title") or "🔐 권한 요청") + f"\n-# {note}", "components": []})
         except ms.SessionError:
             pass

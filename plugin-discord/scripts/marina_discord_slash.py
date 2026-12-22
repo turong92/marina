@@ -200,6 +200,7 @@ def clear_perms(sd: Path, channel: str) -> None:
             msg = str(json.loads(f.read_text(encoding="utf-8")).get("msg") or "")
         except (OSError, ValueError):
             msg = ""
+        msg = mj.post_id(msg or "L", f"perm:{f.stem[5:]}")
         for x in (f, f.with_suffix(".answer")):
             try:
                 x.unlink()

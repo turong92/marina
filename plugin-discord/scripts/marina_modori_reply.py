@@ -200,6 +200,7 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
     """형 글을 개발 방에 넣는다. Discord 채널에 '📱 형(모도리)' 한 줄을 올리고(방 봇 토큰 — 봇 글은 방 플러그인이 안 받아 두 번 안 간다)
     그 글 id 를 <channel> 태그에 붙여 넣는다. journal_id(모도리에서 온 기록 줄)에는 그 글 id 를 잇는다.
     long(모도리 다리): 길이·줄바꿈 제한 없이 — compose 가 파일로 돌리고 Discord 줄은 2000자에서 자른다. tail 은 첨부 안내. 못 넣으면 그 줄을 '⚠️ 전달 못 함'으로 고친다. started | delivered | queued | typed."""
+    import marina_discord_renew as mrn
     import marina_discord_roomsend as mrs
     _guard()
     rec = _find(ref)
@@ -242,7 +243,8 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
     if row is not None:
         mj.annotate(row, mid=mid, tag=tag, post=line)
         mj.bind_mid(mid, row)
-        mj.queue(row)
+        mj.queue(row, TELL_WAIT_S + 60)       # 넣기가 끝날 때까지 통은 기다린다 — 실패 표시로 올릴 수 있게
+        mrn.keep_raw(Path(str(rec["stateDir"])), mid, tag)
     try:
         how = _put(rec, name, tag)
     except Exception as exc:
@@ -256,9 +258,16 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
                 mj.quick(dc, ch)._req("PATCH", f"/channels/{ch}/messages/{posted}", {"content": failed})
             except mst.SessionError:
                 pass
+        if row is not None:
+            mj.queue(row)
+            mrn.drop_raw(Path(str(rec["stateDir"])), [mid])
         raise mst.SessionError(f"{name}: 방에 못 넣었어 — {exc}") if not isinstance(exc, mst.SessionError) else exc
     import marina_discord_wake as mw
     import marina_engine
+    if row is not None:
+        mj.queue(row)
+        if marina_engine.engine_name(rec) != "claude":      # 클로드 방은 새 세션 훅(hook_gate)이 지운다
+            mrn.drop_raw(Path(str(rec["stateDir"])), [mid])
     if how == "started" or marina_engine.engine_name(rec) != "claude":   # 확실히 넣은 글 — 깨우기 뒤 살피기·코덱스 전달이 또 넣지 않게
         try:
             done = list(mw._woke(rec).get("delivered") or [])

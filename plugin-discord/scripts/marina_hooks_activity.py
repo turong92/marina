@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 from pathlib import Path
 import marina_engine_claude_transcript as mect
+import marina_journal as mj
 import json
 import os
 import re
@@ -102,8 +103,11 @@ def _mark(dc: "Discord", ch: str, st: dict[str, Any], mid: str, emoji: str) -> N
     marked = st.setdefault("marked", {})
     if emoji in marked.get(mid, []):
         return
+    target = mj.dc_id(mid)
+    if not target:                # 앱에서 온 지시의 디코 글이 아직 없다 — 다음 진행 때 다시
+        return
     try:
-        dc.add_reaction(ch, mid, emoji)
+        dc.add_reaction(ch, target, emoji)
     except mst.SessionError:
         return
     marked.setdefault(mid, []).append(emoji)
@@ -120,7 +124,7 @@ def _unmark(dc: "Discord", ch: str, st: dict[str, Any], mid: str, emoji: str, ev
     if emoji not in marked.get(mid, []) and not ever:
         return
     try:
-        dc.remove_reaction(ch, mid, emoji)
+        dc.remove_reaction(ch, mj.dc_id(mid) or mid, emoji)
     except mst.SessionError:
         pass
     if emoji in marked.get(mid, []):

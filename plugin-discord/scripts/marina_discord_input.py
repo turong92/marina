@@ -118,9 +118,9 @@ def interrupt(channel: str, user: str, message: str) -> str:
         if (sd / "question.json").exists():          # 질문 중에 멈췄으면 그 질문 메시지도 정리
             import marina_discord_ask
             marina_discord_ask.done(sd, str(channel), "멈춤")
-        if mid:
+        if mid and mj.dc_id(mid):
             try:
-                dc.add_reaction(och, mid, "⏹️")
+                dc.add_reaction(och, mj.dc_id(mid), "⏹️")
             except mst.SessionError:
                 pass
     finally:
