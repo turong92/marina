@@ -92,6 +92,17 @@ cfg["codex"]["categoryId"] = saved_cat; cfgp.write_text(json.dumps(cfg))
 import time as _t
 cs = marina_discord_meters.board_snap({"sessions": [], "usage": [], "accountUsage": {}, "loginExpiry": {"a": _t.time() + 60}}, codex=True)
 check(not cs.get("loginExpiry") and "🔑" not in json.dumps(mb.render(cs), ensure_ascii=False), "코덱스 판엔 🔑 없음")
+
+# 5) board.json — 코덱스 방의 회사·모델·에포트는 rollout 의 마지막 turn_context 에서
+items = ms.load_sessions()
+for x in items:
+    if x["stateDir"] == cx["stateDir"]: x["sessionId"], x["rollout"] = sid, str(ro)
+ms.save_sessions(items)
+with ro.open("a") as fh:
+    for m, e in (("gpt-old", "low"), ("gpt-6.3-astra", "ultra")):
+        fh.write(json.dumps({"type": "turn_context", "payload": {"model": m, "effort": e}}) + "\n")
+row = next(s for s in marina_board.board_json(marina_board.snapshot(board_only=True))["sessions"] if s["ref"] == "proj/feat/cxroom")
+check((row.get("company"), row.get("model"), row.get("effort"), row.get("role")) == ("codex", "gpt-6.3-astra", "ultra", "lead"), f"코덱스 방 칸: {row}")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY

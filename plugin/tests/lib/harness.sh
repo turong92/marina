@@ -45,6 +45,9 @@ export MARINA_WORKLOG=0
 # 시험하는 test-discord-status-board 가 스스로 만든다.
 export MODORI_WORKSPACE="${MARINA_HOME}/modori-workspace"
 
+# board.json 의 에이전트·상자는 역할 훅 기록(기본 ~/.local/state/roles/events.jsonl)에서도 읽는다 — 형의 실제 기록이 섞이지 않게
+export ROLE_EVENTS="${MARINA_HOME}/role-events.jsonl"
+
 # 마리나 세션 안에서 돌려도 그 세션의 상태 폴더를 물려받지 않는다 — marina_session.launched_by() 가 "session" 으로 읽는다.
 # (세션 상태를 쓰는 테스트는 스스로 세운다.)
 unset DISCORD_STATE_DIR

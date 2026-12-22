@@ -35,6 +35,7 @@ TYPING_EVERY = 8.0       # Discord '입력 중…' 은 10초면 꺼진다
 BUSY_EVERY = 30.0        # 작업 중일 때만 대시보드를 이 간격으로 다시 그린다
 RECONCILE_EVERY = 60.0
 WEEKLY_EVERY = 600.0     # 채널 이름 변경은 10분 2회 제한
+BOARD_SOON = 10.0        # 지문이 바뀌어 미리 쓰는 간격의 하한 — 한 번 쓰는 데 1초 넘게 걸려 입력 처리가 밀린다. 질문은 안 기다린다
 BOARD_EVERY = 30.0       # board.json 갱신 주기(렌더 여부와 무관 — 화면이 staleMinutes 2 로 낡음을 판단한다)
 USAGE_TTL = 120.0
 DASHBOARD_NAME = "상태"
@@ -441,7 +442,8 @@ class Loop:
         self.live: set[str] = set()
         self.last_render = -1.0          # 데몬이 막 떴으면 한 번은 그린다
         self.last_weekly = -WEEKLY_EVERY
-        self.last_board = -BOARD_EVERY   # board.json 은 렌더와 따로 30초마다 쓴다(쉬는 방뿐이어도 updatedAt 이 낡지 않게)
+        self.last_board = -BOARD_EVERY   # board.json 은 렌더와 따로 30초마다 쓴다(progressAt 이 낡지 않게)
+        self.board_sig: Any = None       # 바뀌면(marina_board.board_sig) 30초 전에도 쓴다
         self.last_panel = -marina_discord_panel.PANEL_EVERY
         self.last_forum_archive = -marina_discord_panel.FORUM_ARCHIVE_EVERY
         self.last_reconcile = -RECONCILE_EVERY
@@ -675,10 +677,17 @@ class Loop:
                 _log(f"stuck_input failed: {type(exc).__name__}: {exc}")
         render = should_render(now, self.last_render, dirty_mtime(), light["anyBusy"])
         snap = None
+        try:
+            sig = marina_board.board_sig(light)                 # 수집보다 먼저 — 수집 중에 생긴 변화를 본 것으로 치지 않게
+        except Exception as exc:
+            _log(f"board_sig failed: {type(exc).__name__}: {exc}")
+            sig = self.board_sig
         if render:
             snap = marina_board.snapshot()                      # 한 번만 구해 board.json 과 #상태(클로드·코덱스)가 같이 쓴다
-        if render or now - self.last_board >= BOARD_EVERY:
-            self.last_board = now
+        asked = not self.board_sig or not sig or sig[0] != self.board_sig[0]
+        changed = sig != self.board_sig and (asked or now - self.last_board >= BOARD_SOON)
+        if render or changed or now - self.last_board >= BOARD_EVERY:
+            self.last_board, self.board_sig = now, sig
             try:
                 marina_board.write_board(snap or marina_board.snapshot(board_only=True))
             except Exception as exc:

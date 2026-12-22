@@ -113,6 +113,62 @@ def _usage() -> list[dict[str, Any]]:
     return _usage_cache["val"]
 
 
+def _last_work(rec: dict[str, Any], sdir: Path) -> "float | None":
+    """마지막으로 일한 때 — 훅이 적는 시각(turn-at·stopped-at·activity-at). 없으면 대화 기록 mtime, 그것도 없으면 None."""
+    import marina_discord_bot as mb
+    seen: list[float] = []
+    for name in ("turn-at", "stopped-at", "activity-at"):
+        try:
+            seen.append((sdir / name).stat().st_mtime)
+        except OSError:
+            pass
+    if not seen:
+        try:
+            tr = mb._session_transcript(rec)
+            seen = [Path(tr).stat().st_mtime] if tr else []
+        except OSError:
+            pass
+    return max(seen) if seen else None
+
+
+def _who(rec: dict[str, Any], sdir: Path, tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    """board.json 전용 칸 — 회사·모델·에포트·마지막 작업 시각·하위 에이전트. 한 방이 깨져도 나머지는 나간다."""
+    import marina_discord_bot as mb
+    try:
+        engine = marina_engine.engine_of(rec)
+        return {"company": engine.NAME, **engine.answered_by(rec), "lastWork": _last_work(rec, sdir),
+                "crew": marina_board_agents.crew(rec, tasks) if engine.HAS_SUBAGENTS else []}
+    except Exception as exc:
+        mb._log(f"board 방 칸 실패: {type(exc).__name__}: {exc}")
+        return {}
+
+
+def board_sig(light: dict[str, Any]) -> tuple:
+    """4초 판마다 보는 싼 지문 — 바뀌면 30초를 안 기다리고 board.json 을 쓴다. 파일 내용은 읽지 않는다(stat 만):
+    맨 앞 칸은 질문(바뀌면 간격 하한 없이 쓴다), 그다음 방의 바쁨, 역할 훅 기록(에이전트 시작·끝), 방끼리 보낸 말, 하위 에이전트 기록 파일 생김."""
+    import marina_discord_bot as mb
+    import marina_discord_roles
+
+    def stamp(path: Path) -> "tuple[int, int]":
+        try:
+            st = path.stat()
+        except OSError:
+            return 0, 0
+        return st.st_size, st.st_mtime_ns
+
+    rows = tuple((r.get("ref"), r.get("alive"), r.get("busy"), r.get("bg")) for r in light.get("sessions") or [])
+    alive = {r[0] for r in rows if r[1]}
+    rooms, asking = [], []
+    for rec in ms.load_sessions():
+        if f"{rec.get('project')}/{rec.get('task')}" not in alive:
+            continue
+        sdir = Path(str(rec.get("stateDir") or "/nonexistent"))
+        tr = mb._session_transcript(rec) if marina_engine.engine_of(rec).HAS_SUBAGENTS else None
+        asking.append((rec.get("sessionId"), (sdir / "question.json").exists()))
+        rooms.append(stamp(Path(tr).parent / Path(tr).stem / "subagents") if tr else None)
+    return tuple(asking), rows, tuple(rooms), stamp(marina_discord_roles._role_events_path()), stamp(mst.marina_home() / "room-events.jsonl")
+
+
 def snapshot(full: bool = True, board_only: bool = False) -> dict[str, Any]:
     """full=False: 4초마다 도는 가벼운 판정(작업 중 여부만). ctx·사용량·서버는 그릴 때만.
     board_only: board.json 에 필요한 방 줄까지만(full 행, 사용량·원격 박스 ssh·디스크는 건너뜀) — 쉬는 동안 30초마다 쓰는 용."""
@@ -138,10 +194,13 @@ def snapshot(full: bool = True, board_only: bool = False) -> dict[str, Any]:
                      "wakeable": (not alive) and wake_on and (Path(str(rec.get("root") or "/nonexistent")).is_dir() or bool(rec.get("archived"))),   # 글을 쓰면 깨어나는 방
                      "ctx": mb._ctx_percent(rec) if alive and full else None,
                      "tasks": marina_board_agents.live_tasks(rec) if alive and full else [],
+                     "lastAsk": str(act.get("ask") or "") if full else "",
                      "asking": alive and full and (Path(str(rec.get("stateDir") or "/nonexistent")) / "question.json").exists(),
                      "permission": alive and full and marina_engine_claude._pane_permission(str(rec.get("tmux") or "")),
                      "account": _row_account(rec, alive), "codex": marina_engine.engine_of(rec).HAS_OWN_HUB,
                      **(_turn_info(act, sdir) if busy and full else {})})
+        if alive and full:
+            rows[-1].update(_who(rec, sdir, rows[-1]["tasks"]))
         # (실사용 11-30) 답을 다 한 뒤 자동 압축이 돌면 지난 지시가 붙은 '작업 중'으로 보여 '아직 답변 중?'으로 읽혔다
         if busy and full and marina_engine.engine_of(rec).WATCHES_PANE and "Compacting conversation" in marina_engine_claude._status_line(str(rec.get("tmux") or "")):
             rows[-1].update(emoji="🗜", ask="", doing="대화 압축 중")
@@ -371,16 +430,54 @@ def _board_id(raw: str, used: "set[str]") -> str:
     return out
 
 
+MOVES_MAX = 20
+MOVES_FRESH = 600.0      # 이보다 오래된 상자·편지는 뺀다 — 에이전트가 끝나 상자가 빠지면 잘려 있던 옛 편지가 새 소식처럼 들어온다
+
+
+def _letters(rids: dict[str, str]) -> list[tuple[float, dict[str, Any]]]:
+    """room-events.jsonl 끝부분의 room-send → 편지. 내용은 싣지 않는다. 깨진 줄은 그 줄만 버린다."""
+    import hashlib
+    try:
+        text = marina_board_agents._tail_text(mst.marina_home() / "room-events.jsonl", 200_000)
+    except OSError:
+        return []
+    out = []
+    for raw in text.splitlines():
+        if "room-send" not in raw:
+            continue
+        try:
+            ev = json.loads(raw)
+            if ev.get("type") != "room-send":
+                continue
+            ts, src, dst = float(ev.get("ts")), str(ev.get("from") or ""), str(ev.get("to") or "")
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if not ("/" in src and "/" in dst and _iso(ts)):        # '/' 가 없으면 방이 아니다(터미널에서 보낸 말)
+            continue
+        ids = [rids.get(x) or _board_id(f"room:{x}", set()) for x in (src, dst)]
+        mid = hashlib.sha1(f"{ev.get('ts')}|{src}|{dst}".encode()).hexdigest()[:16]
+        out.append((ts, {"id": f"letter:{mid}", "at": _iso(ts), "kind": "letter", "from": ids[0], "to": ids[1]}))
+    return out
+
+
+def _known(row: dict[str, Any]) -> dict[str, Any]:
+    """모르는 칸은 뺀다(계약 — 짐작 금지)."""
+    return {k: v for k, v in row.items() if v not in (None, "")}
+
+
 def board_json(snap: dict[str, Any], guild: str = "", now: float | None = None) -> dict[str, Any]:
     """snapshot(full) → board.json 내용. 잠든 방(alive=False)은 넣지 않는다. 'stopped'(뜻밖에 죽음)·한도 대기는 snapshot 에 신호가 없어 아직 안 낸다."""
     now = time.time() if now is None else now
     out: list[dict[str, Any]] = []
     used: set[str] = set()
+    rids: dict[str, str] = {}
+    boxes: list[tuple[float, dict[str, Any]]] = []
     for r in snap.get("sessions") or []:
         if not r.get("alive"):
             continue
         ref = str(r.get("ref") or "")
-        rid = _board_id(f"room:{ref}", used)
+        rid = rids[ref] = _board_id(f"room:{ref}", used)
+        project, _, room = ref.partition("/")
         tasks = list(r.get("tasks") or [])
         if r.get("asking") or r.get("permission"):
             state = "needs_input"
@@ -393,18 +490,36 @@ def board_json(snap: dict[str, Any], guild: str = "", now: float | None = None) 
         since = r.get("since") or None
         quiet = r.get("quiet")
         doing = str(r.get("doing") or "")
-        out.append({"id": rid, "ref": ref, "title": str(r.get("ask") or "").strip() or ref or "방", "source": "마리나", "assignee": ref, "state": state,
+        out.append({"id": rid, "ref": ref, "title": str(r.get("ask") or "").strip() or str(r.get("lastAsk") or "").strip() or ref or "방", "source": "마리나", "assignee": ref, "state": state,
                     "progress": doing, "progressAt": _iso(now - quiet) if isinstance(quiet, (int, float)) else _iso(now),
-                    "steps": [doing] if doing else [], "startedAt": _iso(since), "updatedAt": _iso(now), "turnStartedAt": _iso(since),
+                    "steps": [doing] if doing else [], "startedAt": _iso(since),
+                    # 쉬는 방은 '마지막으로 일한 때' — 앱이 이걸로 오래 쉼을 가른다. 낡음 판정은 progressAt
+                    "updatedAt": _iso(r["lastWork"]) if state == "done" and "lastWork" in r else _iso(now), "turnStartedAt": _iso(since),
                     "link": f"https://discord.com/channels/{guild}/{r.get('channelId')}" if guild and r.get("channelId") else None})
-        for t in tasks:
-            if t.get("kind") != "agent":
-                continue
-            out.append({"id": _board_id(f"{rid}/agent:{t.get('id')}", used),    # 같은 이름 하위 에이전트 둘(리드 둘 등)은 번호가 붙는다
-                        "title": str(t.get("desc") or "").strip() or str(t.get("name") or "").strip() or "하위 에이전트",
-                        "source": ref, "assignee": str(t.get("role") or t.get("name") or ""),
-                        "state": _AGENT_STATE.get(str(t.get("state") or "work"), "working"), "updatedAt": _iso(now), "progressAt": _iso(now), "parent": rid})
-    return {"staleMinutes": 2, "tasks": [], "sessions": out}
+        if "company" in r:
+            out[-1].update(_known({"company": r["company"], "model": r.get("model"), "effort": r.get("effort"),
+                                   "role": "lead", "project": project, "room": room}))
+        out_at = out[-1]["updatedAt"]        # 방이 쉬면 쉬는 하위 에이전트도 그때까지 일한 것 — 늘 '방금'이면 끝난 카드가 안 빠진다
+        agents = r["crew"] if "crew" in r else [t for t in tasks if t.get("kind") == "agent"]
+        # id 를 먼저 다 정해야 손자가 부모 줄을 가리킬 수 있다. 같은 이름 하위 에이전트 둘(리드 둘 등)은 번호가 붙는다
+        ids = [_board_id(f"{rid}/agent:{t.get('id')}", used) for t in agents]
+        by_agent = {str(t.get("id")): i for t, i in zip(agents, ids) if not t.get("pane")}
+        for t, aid in zip(agents, ids):
+            idle = _AGENT_STATE.get(str(t.get("state") or "work"), "working") == state == "done"
+            row = {"id": aid, "title": str(t.get("desc") or "").strip() or str(t.get("name") or "").strip() or "하위 에이전트",
+                   "source": ref, "assignee": str(t.get("role") or t.get("name") or ""),
+                   "state": _AGENT_STATE.get(str(t.get("state") or "work"), "working"), "updatedAt": out_at if idle else _iso(now), "progressAt": _iso(now),
+                   "parent": by_agent.get(str(t.get("parentAgent") or ""), rid)}
+            if "company" in r:
+                started = t.get("startedAt")
+                row.update(_known({"company": r["company"], "model": t.get("model"), "effort": t.get("effort"), "role": t.get("role"),
+                                   "project": project, "room": room, "progress": t.get("progress"), "startedAt": _iso(started)}))
+                if "startedAt" in row:
+                    boxes.append((started, {"id": _board_id(f"box:{t.get('id')}", set()), "at": row["startedAt"], "kind": "box",
+                                            "from": row["parent"], "to": aid}))
+            out.append(row)
+    moves = [m for at, m in sorted(boxes + _letters(rids), key=lambda x: x[0]) if now - at < MOVES_FRESH][-MOVES_MAX:]
+    return {"staleMinutes": 2, "tasks": [], "sessions": out, "moves": moves}
 
 
 def _modori_workspace() -> "Path | None":
@@ -441,7 +556,7 @@ def write_board(snap: dict[str, Any]) -> None:
 
 
 def write_modori(board: dict[str, Any]) -> None:
-    """같은 한 장을 모도리 '작업' 화면에도 — 허브 작업 폴더가 있을 때만. data/tasks.json 의 마리나 몫은 sessions·staleMinutes 뿐이라
+    """같은 한 장을 모도리 '작업' 화면에도 — 허브 작업 폴더가 있을 때만. data/tasks.json 의 마리나 몫은 sessions·staleMinutes·moves 뿐이라
     tasks·archivedIds 등 다른 작성자(비서·프로그램)의 칸은 읽어서 그대로 둔다. 허브는 extensions/tasks.json 이 있어야 목록을 보인다."""
     ws = _modori_workspace()
     if ws is None:
@@ -453,7 +568,7 @@ def write_modori(board: dict[str, Any]) -> None:
         doc = None
     doc = doc if isinstance(doc, dict) else {}
     doc.setdefault("tasks", [])
-    doc.update(staleMinutes=board["staleMinutes"], sessions=board["sessions"])
+    doc.update(staleMinutes=board["staleMinutes"], sessions=board["sessions"], moves=board["moves"])
     _write_atomic(path, json.dumps(doc, ensure_ascii=False))
     ext = ws / "extensions" / "tasks.json"
     if not ext.exists():        # 형이 앱에서 끈 설정(enabled·deleted 칸)을 덮지 않게 없을 때만

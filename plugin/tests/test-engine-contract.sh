@@ -124,6 +124,13 @@ check(cenv == {"DISCORD_STATE_DIR": str(sd), "MARINA_HOME": str(ms.marina_home()
 
 # ── 제미나이 ──
 grec = {"project": "p", "task": "feat/x", "sessionId": "abc", "stateDir": str(sd), "root": str(root), "kind": "gemini"}
+_told, _where = root / "gemini-told.jsonl", mg.transcript_of
+mg.transcript_of = lambda rec: _told
+_told.write_text('{"type":"gemini","model":"gemini-3.8-flash"}\n{"type":"user"}\n')
+check(mg.answered_by(grec) == {"model": "gemini-3.8-flash", "effort": ""}, "제미나이 답한 모델")
+_told.write_text('{"type":"gemini","model":"gemini-3.8-flash"}\n{"type":"gemini","model":"gemini-4-neon"}\n')
+check(mg.answered_by(grec) == {"model": "gemini-4-neon", "effort": ""}, "제미나이 바뀐 모델")
+mg.transcript_of = _where
 GM = ["agy", "--dangerously-skip-permissions"]
 same("제미나이 새로", mg.gemini_argv(grec), GM)
 same("제미나이 모델", mg.gemini_argv(dict(grec, model="m1")), GM + ["--model", "m1"])
@@ -143,7 +150,7 @@ import marina_engine as me
 
 check(me.REQUIRED == ("NAME", "PROGRAM", "PROC_NAMES", "argv", "launch", "env", "install", "boot_check",
                       "CAPTURE_ARGS", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after",
-                      "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "HAS_SUBAGENTS", "orphan_waits", "turn_busy",
+                      "PUT_IN_LOCK", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "answered_by", "unanswered_mid", "HAS_SUBAGENTS", "orphan_waits", "turn_busy",
                       "HAS_ACCOUNTS", "account_label", "usage_windows", "DISCORD_TOOLS", "discord_tool", "owns_hook", "hook_target",
                       "HAS_CHANNEL_PLUGIN", "HAS_ACCOUNT_FAILOVER", "WATCHES_PANE", "MENTION_BOT_CHANNEL_GUARD", "HAS_OWN_HUB", "is_dev_room", "config_holder",
                       "room_token_file", "tmux_account", "after_start", "adopt_live_session", "has_unanswered", "unanswered_on_resume", "promote_headless"), f"REQUIRED: {me.REQUIRED}")
@@ -184,7 +191,7 @@ for ename, modname in me.ENGINES.items():
         check(hasattr(m, req), f"{modname} 에 {req} 없음")
     check(getattr(m, "NAME", None) == ename, f"{modname}.NAME {getattr(m, 'NAME', None)!r} != {ename!r}")
     check(isinstance(getattr(m, "PROC_NAMES", None), tuple) and m.PROC_NAMES, f"{modname}.PROC_NAMES 가 비어 있음")
-    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "unanswered_mid", "orphan_waits", "account_label", "usage_windows", "discord_tool", "owns_hook", "hook_target"):
+    for fn in ("argv", "launch", "env", "install", "boot_check", "busy", "input_empty", "selecting", "input_holds_text", "shells", "born_after", "put_text", "deliver_missed", "transcript_of", "ctx_percent", "answered_by", "unanswered_mid", "orphan_waits", "account_label", "usage_windows", "discord_tool", "owns_hook", "hook_target"):
         check(callable(getattr(m, fn, None)), f"{modname}.{fn} 호출 불가")
 
 # engine_name: rec.engine → kind(codex·gemini) → "claude". engine_of 는 None 을 돌려주지 않는다

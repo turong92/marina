@@ -660,6 +660,28 @@ def ctx_percent(rec: dict[str, Any]) -> "float | None":
     return marina_discord_usage.context_percent(ro, "codex")
 
 
+_answers: "dict[str, tuple[tuple[int, int], tuple[str, str]]]" = {}      # rollout → ((크기, mtime), (model, effort))
+
+
+def answered_by(rec: dict[str, Any]) -> dict[str, str]:
+    """rollout 끝의 마지막 turn_context 의 model·effort. 긴 턴이라 끝 2MB 에 없으면 지난 값. 안 바뀐 파일은 다시 읽지 않는다."""
+    ro = transcript_of(rec)
+    try:
+        st = ro.stat() if ro else None
+    except OSError:
+        st = None
+    stamp = (st.st_size, st.st_mtime_ns) if st else (0, 0)
+    old, found = _answers.get(str(ro), ((0, 0), ("", "")))
+    if ro and st and old != stamp:
+        for o in reversed(_objs([ln for ln in _tail_lines(ro, 2_000_000) if '"turn_context"' in ln])):
+            p = o.get("payload")
+            if o.get("type") == "turn_context" and isinstance(p, dict) and p.get("model"):
+                found = (str(p["model"]), str(p.get("effort") or ""))
+                break
+        _answers[str(ro)] = (stamp, found)
+    return {"model": found[0] or str(rec.get("model") or ""), "effort": found[1]}
+
+
 # ── 하위 에이전트 묶음(marina_engine.REQUIRED) — 코덱스는 서브에이전트 기록이 없다 ──
 HAS_SUBAGENTS = False
 

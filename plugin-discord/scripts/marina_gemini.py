@@ -510,6 +510,24 @@ def ctx_percent(rec: "Dict[str, Any]") -> "Optional[float]":
     return context_percent(ro) if ro else None
 
 
+_answers: "Dict[str, Tuple[Tuple[int, int], str]]" = {}      # 기록 → ((크기, mtime), model)
+
+
+def answered_by(rec: "Dict[str, Any]") -> "Dict[str, str]":
+    """기록의 마지막 답 model. 제미나이 기록엔 effort 칸이 없어 비운다. 안 바뀐 파일은 다시 읽지 않는다."""
+    tr = transcript_of(rec)
+    try:
+        st = tr.stat() if tr else None
+    except OSError:
+        st = None
+    stamp = (st.st_size, st.st_mtime_ns) if st else (0, 0)
+    old, used = _answers.get(str(tr), ((0, 0), ""))
+    if tr and st and old != stamp:
+        used = next((str(o["model"]) for o in reversed(_objs(tr)) if o.get("model")), "") or used
+        _answers[str(tr)] = (stamp, used)
+    return {"model": used or str(rec.get("model") or ""), "effort": ""}
+
+
 # ── 하위 에이전트 묶음(marina_engine.REQUIRED) — 제미나이는 서브에이전트 기록이 없다 ──
 HAS_SUBAGENTS = False
 

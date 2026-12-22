@@ -29,46 +29,6 @@ def _words_line(text: str) -> str:
     return ""
 
 
-_PANE_TAIL = re.compile(r"\s+(?:(\d+)m\s*)?\d+s\s*·.*$")
-
-
-def _pane_now(text: str) -> str:
-    """화면 상태 문구 끝의 '11m 30s · ↓ 194.7k tokens' 는 '· 11분' 으로 줄인다(초 단위만이면 뗀다)."""
-    m = _PANE_TAIL.search(text)
-    return text if not m else text[:m.start()] + (f" · {m.group(1)}분" if m.group(1) else "")
-
-
-def _view_agents(tr: Path, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """[보기] 표시용 — 같은 에이전트는 한 번만. 화면 아래 팀 목록 줄('pane')은 기록의 에이전트와 같은 이름·같은 역할·같은 설명이면
-    그 항목에 합친다(항목의 "now" = 화면 상태 문구) — 같은 역할이 여럿이면 순서대로 짝짓는다. 짝이 없는 줄만 남는다.
-    개수 판정(live_tasks 를 쓰는 #상태·restart_blockers)은 이 목록을 안 쓴다 — 표시만 합친다."""
-    def norm(x: str) -> str:
-        return " ".join(str(x).split())
-    recs = [t for t in tasks if not t.get("pane") and t["kind"] == "agent"]
-    for t in recs:
-        try:
-            meta = json.loads((tr.parent / tr.stem / "subagents" / f"agent-{t['id']}.meta.json").read_text())
-        except (OSError, ValueError):
-            meta = {}
-        meta = meta if isinstance(meta, dict) else {}
-        t["name"] = str(t.get("name") or meta.get("name") or "")
-        t["role"] = str(t.get("role") or meta.get("customAgentType") or meta.get("agentType") or "")
-    free = list(recs)
-    out = []
-    for t in tasks:
-        if not t.get("pane"):
-            out.append(t)
-            continue
-        pair = next((r for r in free if r["name"] == t["id"]), None) or next((r for r in free if norm(r["desc"]) == norm(t["desc"])), None) \
-            or next((r for r in free if r["role"] == t["id"]), None)      # 이름 → 설명 → 역할 — 같은 역할이 여럿일 때 엉뚱한 항목에 붙는 걸 줄인다
-        if pair:
-            free.remove(pair)
-            pair["now"] = t["desc"]
-        else:
-            out.append(t)
-    return out
-
-
 def view(channel: str, user: str) -> str:
     """[보기]: 뒤에서 도는 셸의 출력 끝·에이전트의 마지막 말. 응답은 공개(#상태 채널을 보는 사람 누구나 — bot.ts 가 deferReply 를 공개로 한다).
     명령 원문은 안 보낸다(설명만)."""
@@ -79,7 +39,7 @@ def view(channel: str, user: str) -> str:
     if not mb._allowed(rec, channel, user, mb._dc(ms.load_config())):
         return "볼 권한이 없어"
     tr = mb._session_transcript(rec)
-    tasks = _view_agents(tr, marina_board_agents.live_tasks(rec)) if tr else []
+    tasks = marina_board_agents._merge_pane(tr, marina_board_agents.live_tasks(rec)) if tr else []
     if not tasks or not tr:
         return "지금 뒤에서 도는 일은 없어"
     parts = []
@@ -91,7 +51,7 @@ def view(channel: str, user: str) -> str:
         head = f"{'⏳' if t['kind'] == 'shell' else '🤖'} **{title}**"
         room = max(40, budget - len(head) - 12)
         if t["kind"] == "agent" and not t.get("pane") and t.get("now"):
-            room = max(40, room - len(f"\n지금: {mb._clean(_pane_now(t['now']))}"))      # 지금: 줄도 예산에 넣는다
+            room = max(40, room - len(f"\n지금: {mb._clean(marina_board_agents._pane_now(t['now']))}"))      # 지금: 줄도 예산에 넣는다
         if t["kind"] == "shell":
             p = marina_board_agents._task_output(tr, t["id"])
             try:
@@ -101,10 +61,10 @@ def view(channel: str, user: str) -> str:
             body = "\n".join(tail.rstrip().splitlines()[-8:])[-room:].replace("```", "ʼʼʼ")
             parts.append(head + ("\n```\n" + body + "\n```" if body else "\n-# 출력 없음"))
         elif t.get("pane"):
-            parts.append(head + (f"\n지금: {mb._clean(_pane_now(t['desc']))}" if t["desc"] else "\n-# 아직 말 없음"))
+            parts.append(head + (f"\n지금: {mb._clean(marina_board_agents._pane_now(t['desc']))}" if t["desc"] else "\n-# 아직 말 없음"))
         else:
             words = mb._clean(_words_line(marina_board_agents._agent_last_words(tr, t["id"])))[:room]
-            now = f"\n지금: {mb._clean(_pane_now(t['now']))}" if t.get("now") else ""
+            now = f"\n지금: {mb._clean(marina_board_agents._pane_now(t['now']))}" if t.get("now") else ""
             parts.append(head + now + ("\n" + words if words else ("" if now else "\n-# 아직 말 없음")))
     if len(parts) == len(tasks) and len("\n".join(parts)) <= 1900:
         return "\n".join(parts)

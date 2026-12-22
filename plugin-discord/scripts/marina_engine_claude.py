@@ -117,6 +117,53 @@ def ctx_percent(rec: Dict[str, Any]) -> Any:
     return _claude_ctx_percent(rec)
 
 
+_answers: Dict[str, Tuple[Tuple[int, int], Tuple[str, str]]] = {}      # 기록 → ((크기, mtime), (model, effort))
+
+
+def _last_answer(path: Path, sidechain: bool = False) -> Tuple[str, str]:
+    """기록 끝에서 마지막으로 실제 답한 assistant 줄의 (model, effort). 하위 에이전트 기록은 모든 줄이 sidechain 이다.
+    바뀐 게 없으면 다시 읽지 않고, 끝부분에 답이 없으면(큰 도구 결과) 지난 값을 둔다."""
+    try:
+        st = path.stat()
+    except OSError:
+        return "", ""
+    key, stamp = str(path), (st.st_size, st.st_mtime_ns)
+    old = _answers.get(key)
+    if old and old[0] == stamp:
+        return old[1]
+    found = old[1] if old else ("", "")
+    try:
+        with path.open("rb") as fh:
+            # 그림이 쌓인 방은 마지막 답이 1MB 보다 앞에 있다(실측 1.3MB) — 아는 값이 없을 때만 넓게 본다
+            fh.seek(max(0, st.st_size - (1_000_000 if found[0] else 12_000_000)))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return found
+    for raw in reversed(lines):
+        if '"assistant"' not in raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("type") != "assistant" or (row.get("isSidechain") and not sidechain):
+            continue
+        msg = row.get("message")
+        model = str(msg.get("model") or "") if isinstance(msg, dict) else ""
+        if model and not model.startswith("<"):           # <synthetic> = 하네스가 끼운 줄
+            found = (model, str(row.get("effort") or ""))
+            break
+    _answers[key] = (stamp, found)
+    return found
+
+
+def answered_by(rec: Dict[str, Any]) -> Dict[str, str]:
+    """이 방이 실제로 답한 model·effort. 기록이 아직 없으면 방에 지정한 이름, 모르면 빈 글자."""
+    tr = transcript_of(rec)
+    model, effort = _last_answer(Path(tr)) if tr else ("", "")
+    return {"model": model or str(rec.get("model") or ""), "effort": effort}
+
+
 _TURN_STALE = 1800.0         # 마지막 줄이 이보다 오래됐으면(Esc·오류로 끝난 턴) 진행 중으로 안 본다
 _TURN_END = ("stop_hook_summary", "turn_duration")
 

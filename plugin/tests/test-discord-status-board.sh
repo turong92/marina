@@ -151,6 +151,11 @@ check(by["room:p-ask"]["state"] == "needs_input" and by["room:p-team"]["state"] 
 check(by["room:p-team-agent:a1"]["parent"] == "room:p-team" and by["room:p-team-agent:a1"]["assignee"] == "researcher"
       and by["room:p-team-agent:a1"]["state"] == "working", f"하위 에이전트 줄: {by.get('room:p-team-agent:a1')}")
 check(by["room:p-idle"]["state"] == "done", f"쉬는 하위 에이전트만 있는 방은 done(#상태 그림과 같다): {by['room:p-idle']['state']}")
+_last = marina_board.board_json({"sessions": [
+    {"ref": "p/rest", "alive": True, "busy": False, "lastAsk": "지난 지시", "lastWork": bj_now - 9000, "company": "claude",
+     "crew": [{"id": "z", "name": "z", "state": "rest"}]}]}, now=bj_now)["sessions"]
+check(_last[0]["title"] == "지난 지시" and _last[1]["updatedAt"] == _last[0]["updatedAt"] == marina_board._iso(bj_now - 9000),
+      f"쉬는 방은 마지막 지시가 제목 · 쉬는 에이전트의 시각은 방이 마지막으로 일한 때: {_last}")
 check(not (ms.marina_home() / "board.json.tmp").exists(), "임시 파일은 rename 으로 사라진다")
 # 모도리 허브 규칙: id 는 [A-Za-z0-9_:-]{1,80}(하나라도 어기면 목록 전체를 버림), 시각은 RFC3339 글자, tasks 배열
 import re as _re
@@ -208,6 +213,208 @@ check(len(snaps) == 1 and snaps[0] == (True, False) and len(rendered) == 2 and r
 mb.should_render = lambda *a, **k: False
 snaps.clear(); lp.view(5131.0)
 check(snaps == [(True, True)], f"쉬는 판의 board 용 수집은 board_only: {snaps}")
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
+PY
+
+# ── 마을 칸(계약 2026-12-22): 회사·모델·에포트·역할·부모·moves, 그리고 바뀌면 몇 초 안에 쓰기 ──
+rm -f "$MARINA_HOME/board.json"
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
+import datetime, json, os, subprocess, sys, time
+from pathlib import Path
+import marina_session as ms
+import marina_discord_bot as mb
+import marina_discord_panel
+import marina_discord_meters
+import marina_board
+import marina_board_agents
+fails = []
+def check(cond, msg):
+    if not cond: fails.append(msg)
+events = Path(os.environ["ROLE_EVENTS"]); assert str(events).startswith(os.environ["MARINA_HOME"])
+home = Path(os.environ["MARINA_HOME"])
+sid = "feedfeed-0000-1111-2222-333344445555"
+ms.save_sessions([dict(x, sessionId=sid) if x.get("task") == "feat/a" else x for x in ms.load_sessions()])
+rec = ms.find_session("proj/feat/a"); sd = Path(rec["stateDir"]); name = rec["tmux"]
+mb._session_born = lambda n: 0.0
+marina_board.claude_usage = lambda: []
+tr = ms.transcript_path(Path(rec["root"]), sid); tr.parent.mkdir(parents=True, exist_ok=True)
+sub = tr.parent / sid / "subagents"; sub.mkdir(parents=True)
+base = ms._tmux_base()
+HEAD = "✻ Worked\n────\n❯ \n────\n  ⏵⏵ bypass · ← for agents\n"
+def pane(*rows):
+    text = HEAD + ("  ⏺ main\n" + "".join(f"  ◯ {r}\n" for r in rows) if rows else "")
+    subprocess.run(base + ["kill-session", "-t", name], capture_output=True)
+    subprocess.run(base + ["new-session", "-d", "-s", name, "sh", "-c", f"printf '{text}'; exec cat"], check=True)
+    time.sleep(0.5)
+def stamp(t): return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+def epoch(s): return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+def said(model, effort, **kw):
+    return dict({"type": "assistant", "effort": effort, "message": {"role": "assistant", "model": model, "content": []}}, **kw)
+def jl(path, *rows): path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+def rows(): return marina_board.board_json(marina_board.snapshot(board_only=True))
+def room(b): return next(s for s in b["sessions"] if s["id"] == "room:proj-feat-a")
+def agents(b): return {s["id"]: s for s in b["sessions"] if s.get("parent")}
+RID = "room:proj-feat-a"
+
+# 1) 방 줄 — 기록의 마지막 실제 답(가짜·곁가지 줄은 건너뜀)
+pane()
+jl(tr, {"type": "user", "message": {"role": "user", "content": "hi"}})
+r = room(rows())
+check(r.get("company") == "claude" and r.get("role") == "lead" and r.get("project") == "proj" and r.get("room") == "feat/a", f"방 회사·역할·프로젝트: {r}")
+check(not r.get("model") and not r.get("effort"), f"기록이 없으면 모델·에포트를 지어내지 않는다: {r}")
+jl(tr, said("claude-sonnet-5-6", "low"), said("claude-opus-5-6", "high"), said("<synthetic>", "low"), said("claude-haiku-5", "low", isSidechain=True))
+r = room(rows())
+check(r.get("model") == "claude-opus-5-6" and r.get("effort") == "high", f"방 모델·에포트: {r.get('model')} {r.get('effort')}")
+
+# 9) 쉬는 방 updatedAt = 마지막으로 일한 때, progressAt = 지금
+worked = time.time() - 3600
+for n in ("turn-at", "stopped-at", "activity-at"):
+    (sd / n).write_text(str(worked - 60 if n == "turn-at" else worked)); os.utime(sd / n, (worked, worked))
+(sd / "question.json").unlink(missing_ok=True)
+r = room(rows())
+check(r["state"] == "done" and abs(epoch(r["updatedAt"]) - worked) < 2, f"쉬는 방 updatedAt: {r['state']} {r['updatedAt']}")
+check(time.time() - epoch(r["progressAt"]) < 10 and not r.get("turnStartedAt"), f"progressAt 은 지금: {r}")
+
+# 3) 도는 에이전트 — 화면 줄과 기록이 한 줄로
+T0 = time.time() - 200
+def agent(aid, desc, *lines, age=0, **meta):
+    jl(sub / f"agent-{aid}.jsonl", {"type": "user", "timestamp": stamp(T0), "message": {"role": "user", "content": "go"}}, *lines)
+    (sub / f"agent-{aid}.meta.json").write_text(json.dumps(dict({"description": desc, "agentType": "developer", "model": "sonnet"}, **meta), ensure_ascii=False))
+    if age: os.utime(sub / f"agent-{aid}.jsonl", (time.time() - age, time.time() - age))
+def ev(**kw): return json.dumps(dict({"ev": "start", "session": sid}, **kw), ensure_ascii=False)
+agent("adev1", "마을 칸 싣기", said("claude-sonnet-5-6", "medium"))
+events.write_text(ev(ts=T0 - 5, agent="adev1", role="developer", type="developer", model="sonnet", effort="medium", parent="") + "\n"
+                  + ev(ts=T0 + 90, agent="adev1", role="developer", type="developer", model="sonnet", effort="medium", parent="") + "\n")
+pane("developer  Writing tests 1m 52s · ↓ 3k tokens")
+a = agents(rows())
+check(list(a) == [RID + "-agent:adev1"], f"화면 줄과 기록은 한 줄: {list(a)}")
+one = a.get(RID + "-agent:adev1") or {}
+check(one.get("company") == "claude" and one.get("model") == "claude-sonnet-5-6" and one.get("effort") == "medium" and one.get("role") == "developer",
+      f"에이전트 회사·모델·에포트·역할: {one}")
+check(one.get("project") == "proj" and one.get("room") == "feat/a" and one.get("parent") == RID and one.get("title") == "마을 칸 싣기"
+      and one.get("progress") == "Writing tests · 1분" and one.get("state") == "working", f"에이전트 방·부모·제목·진행: {one}")
+check(one.get("startedAt") and abs(epoch(one["startedAt"]) - (T0 - 5)) < 1, f"시작은 처음 start 이벤트: {one.get('startedAt')}")
+
+# 6) 5분 넘게 조용해도 화면에 있으면 같은 id
+agent("adev1", "마을 칸 싣기", said("claude-sonnet-5-6", "medium"), age=900)
+a = agents(rows())
+check(list(a) == [RID + "-agent:adev1"], f"조용한 에이전트도 같은 id: {list(a)}")
+
+# 4·5·7·8) 끝난 것은 빠짐 · 짝 없는 화면 줄은 남음 · 손자의 부모 · 이벤트 없는 에이전트
+agent("adev1", "마을 칸 싣기", said("claude-sonnet-5-6", "medium"))
+agent("adone", "끝난 일", {"type": "assistant", "message": {"model": "claude-sonnet-5-6", "stop_reason": "end_turn", "content": []}})
+agent("akid", "손자 일", parentAgentId="adev1", agentType="researcher")
+pane("developer  Writing tests", "mystery-9  Reading files")
+a = agents(rows())
+check(set(a) == {RID + "-agent:adev1", RID + "-agent:akid", RID + "-agent:mystery-9"}, f"끝난 것은 빠지고 짝 없는 화면 줄은 남는다: {sorted(a)}")
+kid = a.get(RID + "-agent:akid") or {}
+check(kid.get("parent") == RID + "-agent:adev1" and kid.get("role") == "researcher" and kid.get("model") == "sonnet" and not kid.get("effort"),
+      f"손자 부모·이벤트 없으면 지정 이름만: {kid}")
+check(kid.get("startedAt") and abs(epoch(kid["startedAt"]) - T0) < 1, f"이벤트 없으면 기록 첫 줄 시각: {kid.get('startedAt')}")
+ghost = a.get(RID + "-agent:mystery-9") or {}
+check(ghost.get("title") == "mystery-9" and ghost.get("progress") == "Reading files", f"화면에서만 본 것은 이름이 제목, 문구가 진행: {ghost}")
+check(ghost.get("parent") == RID and not ghost.get("model") and not ghost.get("startedAt"), f"화면에서만 본 것은 모르는 칸을 비운다: {ghost}")
+
+# 4-1) 같은 역할 둘 — 최근에 움직인 순서가 아니라 경과 시간으로 짝짓는다
+def runs(*evs): events.write_text("".join(ev(**dict({"role": "developer", "type": "developer", "effort": "medium", "parent": ""}, **e)) + "\n" for e in evs))
+def clear():
+    for f in sub.glob("agent-*"): f.unlink()
+P = RID + "-agent:"
+clear(); now = time.time()
+agent("atwo1", "첫째 일", said("claude-sonnet-5-6", "medium")); agent("atwo2", "둘째 일", said("claude-sonnet-5-6", "medium"), age=30)
+runs({"ts": now - 600, "agent": "atwo2"}, {"ts": now - 300, "agent": "atwo1"})
+pane("developer  Old one 10m 1s · ↓ 3k tokens", "developer  New one 5m 1s · ↓ 3k tokens idle")
+a = agents(rows())
+check(set(a) == {P + "atwo1", P + "atwo2"} and a[P + "atwo2"].get("progress") == "Old one · 10분" and a[P + "atwo2"]["state"] == "working"
+      and a[P + "atwo1"]["state"] == "done", f"같은 역할 둘은 경과 시간으로: {a}")
+
+# 4-2) 끝남 알림 뒤에 이어 쓴 에이전트 — 같은 id, 처음 시작 시각
+clear(); now = time.time()
+note = {"type": "user", "message": {"role": "user", "content": "<task-notification>\n<task-id>ares</task-id>\n<status>completed</status>\n</task-notification>"}}
+jl(tr, said("claude-opus-5-6", "high"), note)
+check("ares" in marina_board_agents._scan_tasks(tr)[1], "준비: 끝남 알림이 읽힌다")
+agent("ares", "이어 쓴 일", said("claude-sonnet-5-6", "medium"))
+runs({"ts": now - 900, "agent": "ares"}, {"ev": "stop", "ts": now - 400, "agent": "ares"}, {"ts": now - 65, "agent": "ares"})
+for shown in ((), ("developer  Fixing review 1m 5s · ↓ 3k tokens",)):
+    pane(*shown); a = agents(rows()); one = a.get(P + "ares") or {}
+    check(list(a) == [P + "ares"] and one.get("title") == "이어 쓴 일" and abs(epoch(one["startedAt"]) - (now - 900)) < 1, f"이어 쓴 에이전트 {shown}: {a}")
+runs({"ts": now - 900, "agent": "ares"}, {"ev": "stop", "ts": now - 400, "agent": "ares"})
+pane(); check(not agents(rows()), "이어 쓰지 않은 끝난 것은 빠진다")
+
+# 4-3) 옛 기록은 역할만 같다고 되살아나지 않는다
+clear(); now = time.time()
+agent("aold", "어제 끊긴 일", said("claude-sonnet-5-6", "medium"), age=80000)
+runs({"ts": now - 86400, "agent": "aold"})
+pane("developer  Starting 5s · ↓ 1k tokens")
+a = agents(rows()); one = a.get(P + "developer") or {}
+check(list(a) == [P + "developer"] and one.get("title") == "developer" and one.get("progress") == "Starting" and one.get("role") == "developer", f"옛 기록: {a}")
+
+# 비밀 모양은 가린다
+pane("developer  Using ghp_abcdefghijklmnopqrstuvwxyz0123456789 now")
+check("ghp_abc" not in json.dumps(rows(), ensure_ascii=False), "진행 문구의 토큰 모양은 가린다")
+jl(tr, {"type": "assistant", "message": "깨진 줄"}, said("claude-opus-5-6", "high"), {"type": "assistant", "message": "깨진 줄"})
+import marina_engine_claude
+check(marina_engine_claude.answered_by(rec)["model"] == "claude-opus-5-6", "깨진 줄은 건너뛴다")
+marina_engine_claude._answers.clear()
+jl(tr, said("claude-opus-5-6", "high"), {"type": "user", "message": {"role": "user", "content": "x" * 1_500_000}})
+check(marina_engine_claude.answered_by(rec)["model"] == "claude-opus-5-6", "마지막 답 뒤에 큰 그림이 있어도 찾는다")
+jl(tr, said("claude-opus-5-6", "high"))
+
+# 10) moves — 편지(내용 없음)·상자
+clear()
+agent("adev1", "마을 칸 싣기", said("claude-sonnet-5-6", "medium")); agent("akid", "손자 일", parentAgentId="adev1", agentType="researcher")
+runs({"ts": T0 - 5, "agent": "adev1"}, {"ts": T0 + 90, "agent": "adev1"})
+pane("developer  Writing tests")
+log = home / "room-events.jsonl"
+NOW = time.time()
+jl(log, {"ts": NOW - 50, "type": "room-send", "from": "proj/feat/a", "to": "proj/other", "body": "비밀 내용", "how": "delivered"},
+   {"ts": NOW - 45, "type": "room-send", "from": "터미널", "to": "proj/feat/a"}, {"ts": NOW - 3600, "type": "room-send", "from": "proj/feat/a", "to": "proj/other"},
+   {"ts": NOW - 40, "type": "new-session", "from": "proj/feat/a"})
+with log.open("a") as fh: fh.write("{broken\n" + json.dumps({"ts": "nan?", "type": "room-send", "from": "a", "to": "b"}) + "\n")
+b1, b2 = rows(), rows()
+mv = b1["moves"]
+letters = [m for m in mv if m["kind"] == "letter"]
+check(len(letters) == 1 and letters[0]["from"] == RID and letters[0]["to"] == "room:proj-other" and letters[0]["id"].startswith("letter:"), f"편지: {letters}")
+check("비밀" not in json.dumps(b1["moves"], ensure_ascii=False) and set(letters[0]) == {"id", "at", "kind", "from", "to"}, "내용은 싣지 않는다")
+boxes = {m["to"]: m for m in mv if m["kind"] == "box"}
+check(boxes.get(RID + "-agent:adev1", {}).get("from") == RID and boxes.get(RID + "-agent:akid", {}).get("from") == RID + "-agent:adev1", f"상자: {boxes}")
+check(abs(epoch(boxes[RID + "-agent:adev1"]["at"]) - (T0 - 5)) < 1 and [m["at"] for m in mv] == sorted(m["at"] for m in mv), f"오래된 것부터: {mv}")
+check(b1["moves"] == b2["moves"], "같은 일은 같은 id")
+jl(log, *[{"ts": NOW - 100 + i, "type": "room-send", "from": "proj/feat/a", "to": "proj/other", "how": "queued"} for i in range(30)])
+mv = rows()["moves"]
+check(len(mv) == 20 and mv[-1]["at"] >= mv[0]["at"], f"최근 20개까지: {len(mv)}")
+mws = Path(os.environ["MODORI_WORKSPACE"]); (mws / "data").mkdir(parents=True, exist_ok=True)
+marina_board.write_board(marina_board.snapshot(board_only=True))
+check(json.loads((mws / "data/tasks.json").read_text())["moves"] == json.loads((home / "board.json").read_text())["moves"], "모도리에도 moves")
+
+# 11) 바뀌면 다음 판(4초)에 바로 쓴다
+marina_discord_panel.panel_tick = lambda last, now: last; marina_discord_panel.forum_archive_tick = lambda last, now: last
+mb.should_render = lambda *a, **k: False; ms.reconcile_gone = lambda now: []
+pane()
+for f in sub.glob("agent-*"): f.unlink()
+lp = mb.Loop(); lp.last_words = time.time() + 10 ** 6
+bpath = home / "board.json"
+t = [5000.0]
+def tick(step=11):
+    t[0] += step
+    bpath.unlink(missing_ok=True); lp.view(t[0])
+    return bpath.exists()
+tick()
+check(not tick(), "바뀐 게 없으면 다시 쓰지 않는다")
+with events.open("a") as fh: fh.write(ev(ts=time.time(), agent="azz") + "\n")
+check(tick(), "에이전트 시작·끝(역할 이벤트) → 바로")
+check(not tick(), "한 번만")
+with log.open("a") as fh: fh.write(json.dumps({"ts": time.time(), "type": "room-send", "from": "proj/feat/a", "to": "proj/other"}) + "\n")
+check(tick(), "방끼리 보낸 말 → 바로")
+with events.open("a") as fh: fh.write(ev(ts=time.time(), agent="azy") + "\n")
+check(not tick(4) and not tick(4) and tick(4), "10초 안에는 모았다가 한 번에")
+(sd / "question.json").write_text("{}")
+check(tick(4), "질문 상태 → 기다리지 않고 바로")
+(sd / "question.json").unlink(); check(tick(4), "질문이 풀려도 바로")
+agent("anew", "새 에이전트"); mb.Loop.view(lp, t[0] + 11); t[0] += 11      # 첫 기록은 '도는 중' 판정도 바꾼다 — 그건 여기서 지난다
+time.sleep(0.05); agent("anew2", "또 새 에이전트")
+check(tick(), "하위 에이전트 기록이 생김 → 바로")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
