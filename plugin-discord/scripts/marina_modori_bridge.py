@@ -38,6 +38,9 @@ STATUS_EVERY_S = 3.0
 CHECK_END_S = 60.0              # 허브 번호가 뒤로 갔나 보는 간격
 MAX_TEXT = 100000
 MAX_FILES = 10
+MAX_BODY = 110 * 1024 * 1024    # 첨부 합계 — 허브는 112MB 를 넘기면 연결을 끊는다
+STATUS_AGAIN_S = 240.0          # 허브는 진행 줄을 10분 뒤 지운다
+RETRY_S = 2.0                   # 기록 DB 를 못 읽고 못 쓸 때 다시 해 보는 간격(3번)
 
 
 class Unavailable(Exception):
@@ -69,20 +72,26 @@ class _Conn(http.client.HTTPConnection):
         self.sock = s
 
 
-def _multipart(body: dict[str, Any], files: list[Path]) -> tuple[bytes, str]:
+def _multipart(body: dict[str, Any], files: list[tuple[str, bytes]]) -> tuple[bytes, str]:
     mark = uuid.uuid4().hex
     out = [f'--{mark}\r\ncontent-disposition: form-data; name="body"\r\n\r\n'.encode(),
            json.dumps(body, ensure_ascii=False).encode(), b"\r\n"]
-    for f in files:
-        name = re.sub(r'["\\\x00-\x1f]', "_", f.name)
+    for raw, content in files:
+        name = re.sub(r'["\\\x00-\x1f]', "_", raw)
         out += [f'--{mark}\r\ncontent-disposition: form-data; name="file"; filename="{name}"\r\n\r\n'.encode(),
-                f.read_bytes(), b"\r\n"]
+                content, b"\r\n"]
     out.append(f"--{mark}--\r\n".encode())
     return b"".join(out), f"multipart/form-data; boundary={mark}"
 
 
 def _ext(key: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.:-]", "_", str(key))[:80]
+
+
+def _label(option: Any) -> str:
+    """허브의 선택지 — 한 줄, UTF-16 80 까지, 비면 안 된다."""
+    s = " ".join(str(option).split()).encode("utf-16-le", "replace")[:160].decode("utf-16-le", "ignore")
+    return s.strip() or "?"
 
 
 def _rooms() -> dict[str, dict[str, Any]]:
@@ -111,6 +120,7 @@ class Bridge:
         self.known: dict[str, float] = {}          # 방 → 허브에 만든 것을 확인한 때
         self.status: dict[str, str | None] = {}
         self.status_at: dict[str, float] = {}     # 화면 읽기(tmux)는 가끔만
+        self.status_sent: dict[str, float] = {}
         self.queues: dict[str, queue.Queue] = {}   # 방마다 형 글 줄 — 한 방이 오래 걸려도 다른 일은 간다
         self.lock = threading.Lock()
         self.inflight: set[int] = set()
@@ -119,7 +129,7 @@ class Bridge:
         self.last_error = ""
 
     # ── 허브
-    def call(self, method: str, path: str, body: Any = None, files: list[Path] | None = None, timeout: float = 10.0) -> tuple[int, dict[str, Any]]:
+    def call(self, method: str, path: str, body: Any = None, files: list[tuple[str, bytes]] | None = None, timeout: float = 10.0) -> tuple[int, dict[str, Any]]:
         headers, data = {}, None
         if files:
             data, headers["content-type"] = _multipart(body, files)
@@ -158,9 +168,19 @@ class Bridge:
         rooms = _rooms()
         ready = {ch for ch, rec in rooms.items() if self._ensure_room(ch, rec)}
         stuck: set[str] = set()
-        for row in mj.pending("modori"):
+        for row in mj.pending("modori", rooms=ready):      # 허브가 거절한 방의 줄이 자리를 다 차지하지 않게
             ch = row["room"]
-            if ch in ready and ch not in stuck and not self._send(ch, row):
+            if ch in stuck:
+                continue
+            try:
+                ok = self._send(ch, row)
+            except Unavailable:
+                raise
+            except Exception as exc:                        # 줄 하나의 문제가 다른 방을 막지 않게
+                _log(f"{row['key']}: {exc!r}")
+                mj.mark("modori", row["id"], False, error=repr(exc))
+                ok = False
+            if not ok:
                 stuck.add(ch)
         for ch in ready:
             self._status(ch, rooms[ch])
@@ -168,14 +188,17 @@ class Bridge:
     def _send(self, ch: str, row: dict[str, Any]) -> bool:
         base = f"/relay/rooms/room-{ch}"
         data, kind = row["data"], row["kind"]
-        files, over = [], []
+        files, over, total = [], [], 0
         for f in row["files"]:
             p = Path(f)
-            try:
-                ok = p.is_file() and p.stat().st_size <= mj.MAX_ATTACH and len(files) < MAX_FILES
+            try:                                            # 미리 읽는다 — stat 은 돼도 못 여는 파일이 있다
+                size = p.stat().st_size if p.is_file() else -1
+                if not 0 <= size <= mj.MAX_ATTACH or total + size > MAX_BODY or len(files) >= MAX_FILES:
+                    raise OSError("못 싣는 파일")
+                files.append((p.name, p.read_bytes()))
+                total += size
             except OSError:
-                ok = False
-            files.append(p) if ok else over.append(p.name)
+                over.append(p.name)
         text = str(row["text"] or "")[:MAX_TEXT]
         if over:
             text = f"{text}\n(첨부 생략: {', '.join(over)})".strip()
@@ -190,7 +213,7 @@ class Bridge:
         if kind == "progress":
             post["quiet"] = True
         if kind in ("question", "perm") and data.get("options"):
-            post["question"] = {"key": str(row["key"])[:100], "options": [str(o)[:80] or "?" for o in data["options"][:25]],
+            post["question"] = {"key": str(row["key"])[:100], "options": [_label(o) for o in data["options"][:25]],
                                 "multi": bool(data.get("multi")), "other": bool(data.get("other"))}
         if row["reply_to"] and kind != "progress":
             to = mj.find(discord_id=row["reply_to"])
@@ -198,13 +221,22 @@ class Bridge:
                 post["replyTo"] = to["modori_id"] if to["origin"] == "modori" else _ext(to["key"])
 
         def update() -> tuple[int, dict[str, Any]]:
-            return self.call("POST", base + "/update", dict({"externalId": ext, "text": text}, **state))
+            closing = state and kind in ("question", "perm")     # 닫기만 — 글을 보내면 매번 '고침'이 붙는다
+            return self.call("POST", base + "/update", dict({"externalId": ext}, **({} if closing else {"text": text}), **state))
 
         code, out = 404, {}
         if row["sent"]:
             code, out = update()
         if code == 404:
             code, out = self.call("POST", base + "/post", post, files or None, timeout=60.0)
+            if code in (400, 413) and (files or "question" in post or "replyTo" in post):
+                plain = {k: v for k, v in post.items() if k not in ("question", "replyTo")}     # 글만이라도 앱에 보이게
+                if "question" in post:
+                    plain["text"] += "\n(여기서는 못 골라 — 디코에서 답해 줘)"
+                if files:
+                    plain["text"] += f"\n(첨부 생략: {', '.join(n for n, _ in files)})"
+                _log(f"{row['key']}: 허브가 거절({code}) — 글만 다시 올림")
+                code, out = self.call("POST", base + "/post", plain)
             if code == 200 and (out.get("existing") or state):
                 remote = out.get("id")
                 code, _ = update()
@@ -232,10 +264,11 @@ class Bridge:
         if alive and busy and not mb._hook_asking(rec):
             doing = str(mha._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("doing") or "")
             text = "".join(c for c in " ".join(doing.split()) if c.isprintable())[:200] or "일하는 중"
-        if ch in self.status and self.status[ch] == text:
+        if ch in self.status and self.status[ch] == text and (text is None or time.time() - self.status_sent.get(ch, 0.0) < STATUS_AGAIN_S):
             return
         if self.call("POST", f"/relay/rooms/room-{ch}/status", {"text": text})[0] == 200:
             self.status[ch] = text
+            self.status_sent[ch] = time.time()
 
     # ── 들어오는 쪽
     def _end(self) -> int:
@@ -279,6 +312,11 @@ class Bridge:
     def _take(self, e: dict[str, Any]) -> None:
         seq, kind = int(e.get("seq") or 0), e.get("kind")
         ident = str(e.get("id") or e.get("messageId") or "")
+        if kind == "edit" and ident:
+            ch = str(e.get("channelId") or "")[len("room-"):]
+            if ch in _rooms():
+                self._note(ch, ident + ":e", "앱에서 고친 글은 방에 안 가 — 고친 내용은 새 글로 보내 줘")
+            return
         if kind not in ("message", "button", "select", "modal", "stop") or not ident:
             return
         state = mj.meta_get(STATE + ident, None)
@@ -334,16 +372,29 @@ class Bridge:
         ch = hit.group(1) if hit else ""
         key = STATE + ident
         try:
-            if mj.meta_get(key) == "done":          # 번호가 뒤로 가 다시 받은 글이 줄에 두 번 설 수 있다
+            state = mj.meta_get(key, None)          # "" = 못 읽음, None = 처음 보는 글
+            for _ in range(2):
+                if state != "":
+                    break
+                if self.stopping.wait(RETRY_S):
+                    return
+                state = mj.meta_get(key, None)
+            if state == "done":                     # 번호가 뒤로 가 다시 받은 글이 줄에 두 번 설 수 있다
                 return
-            if mj.meta_get(key) == "doing":         # 지난번에 넣는 도중 죽었다 — 두 번 시키느니 알린다
+            if state == "doing":                    # 지난번에 넣는 도중 죽었다 — 두 번 시키느니 알린다
                 if ch:
                     self._note(ch, ident, "⚠️ 전달됐는지 확인 못 했어 — 넣는 도중에 마리나 봇이 다시 켜졌어. 다시 넣지 않았으니 필요하면 다시 보내 줘")
                 return
-            while mj.meta_get(key) != "doing":      # 못 적으면 넣지 않는다(두 번 넣기를 막는 자리)
+            for _ in range(3 if state != "" else 0):     # 못 적으면 넣지 않는다(두 번 넣기를 막는 자리)
                 mj.meta_set(key, "doing")
-                if mj.meta_get(key) != "doing" and self.stopping.wait(2):
+                if mj.meta_get(key) == "doing":
+                    break
+                if self.stopping.wait(RETRY_S):
                     return
+            if mj.meta_get(key) != "doing":
+                if ch:
+                    self._note(ch, ident, "⚠️ 기록 DB 를 못 써서 방에 못 넣었어 — 잠시 뒤 다시 보내 줘")
+                return
             rec = _rooms().get(ch)
             try:
                 if not rec:
@@ -373,7 +424,7 @@ class Bridge:
         """첨부를 방 inbox 로 — 이름은 그대로 안 믿는다. (복사한 경로, 못 받은 이름)."""
         got, lost = [], []
         for a in (e.get("attachments") or [])[:MAX_FILES]:
-            name = re.sub(r"[^\w.\-]", "_", str(a.get("name") or "")).lstrip(".")[-80:] or "file"
+            name = re.sub(r"[^\w.\-]", "_", str(a.get("filename") or "")).lstrip(".")[-80:] or "file"
             fid = re.sub(r"[^A-Za-z0-9]", "", str(a.get("id") or ""))[:8]
             src = Path(str(a.get("path") or "/nonexistent"))
             dest = sd / "inbox" / f"modori-{fid}-{name}"
@@ -470,10 +521,15 @@ class Bridge:
 
 def ensure(bridge: "Bridge | None") -> "Bridge | None":
     """봇이 판마다 부른다 — 켜진 방이 생기면 띄우고 없어지면 내린다."""
+    alive = bool(bridge) and any(t.is_alive() for t in bridge.threads)
     if not mj.enabled_rooms():
         if bridge:
-            bridge.stop()
-        return None
+            bridge.stopping.set()               # 본 루프는 안 기다린다 — 넣는 중인 글이 끝날 때까지 들고만 있는다
+        return bridge if alive else None
+    if bridge and bridge.stopping.is_set():
+        if alive:
+            return bridge                       # 옛 스레드가 끝나기 전에 새로 띄우면 같은 글을 두 곳에서 본다
+        bridge = None
     if bridge is None:
         bridge = Bridge()
         bridge.start()

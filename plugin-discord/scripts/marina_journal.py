@@ -220,7 +220,7 @@ def update(key: str, *, text: str | None = None, data: dict[str, Any] | None = N
 
 
 @_safe(list)
-def pending(outlet: str, limit: int = 50) -> list[dict[str, Any]]:
+def pending(outlet: str, limit: int = 50, rooms: "set[str] | None" = None) -> list[dict[str, Any]]:
     """내보낼 줄(오래된 것부터). 줄의 열 전부 + files(list)·data(dict)·sent(이미 한 번 나가 고쳐 보내야 함)·remote_id.
     origin 이 outlet 인 줄과 꺼진 방은 뺀다. 앞 줄이 실패 대기·첨부 대기면 그 방의 뒷줄도 안 준다."""
     chans = _channels()
@@ -236,7 +236,7 @@ def pending(outlet: str, limit: int = 50) -> list[dict[str, Any]]:
         for r in rows:
             if len(out) >= limit:
                 break
-            if r["room"] not in chans or r["room"] in stuck:
+            if r["room"] not in chans or r["room"] in stuck or (rooms is not None and r["room"] not in rooms):
                 continue
             if (r["next_at"] or 0) > now or r["hold"] > now:
                 stuck.add(r["room"])
@@ -320,6 +320,9 @@ def record_prompt(rec: dict[str, Any], prompt: str, sid: str = "") -> None:
     """프롬프트에 든 이 방의 <channel> 태그마다 형의 글 한 줄. 모도리에서 온 글(tell·그 봇 글)과 마리나가 만든 글은 뺀다."""
     room = str(rec.get("channelId") or "")
     if "<channel " not in prompt or not enabled(room):
+        return
+    head_text = prompt.lstrip()
+    if head_text.startswith("[마리나") and not head_text.startswith("[마리나] 새 지시라 새 세션"):   # 마리나가 만든 글 속 태그(새 세션 인계만 형 글을 담는다)
         return
     import marina_room_threads as mth
     chans = mth.room_chans(rec)
@@ -409,9 +412,9 @@ def fetch_later(key: str, room: str, message_id: str, state_dir: str) -> None:
 def _fetch(key: str, room: str, message_id: str, state_dir: str) -> None:
     """디코에서 첨부를 받아 <state_dir>/inbox 에 둔다(이름 유지). 25MB 넘으면 뺀다. 토큰은 CDN 에 보내지 않는다."""
     deadline = time.time() + FETCH_S
-    token = mst.read_token(mst.load_config())
     got: list[str] = []
     try:
+        token = mst.read_token(mst.load_config())
         msg = mdr.Discord(token)._req("GET", f"/channels/{room}/messages/{message_id}")
         for a in msg.get("attachments") or []:
             url, left = str(a.get("url") or ""), deadline - time.time()

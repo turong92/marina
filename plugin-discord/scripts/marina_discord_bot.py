@@ -754,7 +754,6 @@ def run_forever(stop: "Callable[[], bool] | None" = None, max_steps: "int | None
         prev = 0.0                             # 첫 배포: 훑지 않는다(옛 글로 방들이 한꺼번에 깨지 않게)
     swept, last_beat, steps = False, 0.0, 0
     bridge = None
-    import marina_modori_bridge     # 여기서 — 다리가 쓰는 모듈들이 거꾸로 이 모듈을 import 한다
     last_check = last_remind = time.time()
     while True:
         ok = loop.step(time.time())
@@ -779,6 +778,7 @@ def run_forever(stop: "Callable[[], bool] | None" = None, max_steps: "int | None
                 _log(f"알림 띄우기 실패: {exc!r}")
         if ok:                                  # 모도리 다리 — 켜진 방(modoriRooms)이 있을 때만 스레드가 뜬다
             try:
+                import marina_modori_bridge     # 여기서 — 거꾸로 이 모듈을 import 한다. 깨져도 봇은 산다
                 bridge = marina_modori_bridge.ensure(bridge)
             except Exception as exc:
                 _log(f"모도리 다리 실패: {exc!r}")

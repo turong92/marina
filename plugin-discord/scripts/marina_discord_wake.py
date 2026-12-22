@@ -152,10 +152,28 @@ def base_id(rec: dict[str, Any]) -> str:
     return str(max(cands)) if cands else ""
 
 
-def _ok(m: dict[str, Any], allow: list[str], seen: set[str]) -> bool:
+def room_bots(rec: dict[str, Any], dc: Any) -> set[str]:
+    """이 방이 쓰는 봇 id — 마리나 봇과 프로젝트 봇(방은 프로젝트 봇으로 말한다)."""
+    bots: set[str] = set()
+    try:
+        bots.add(dc.me())
+        bots.add(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or "")))).me())
+    except (mst.SessionError, AttributeError, KeyError, OSError):
+        pass
+    return bots
+
+
+def _tell_post(m: dict[str, Any]) -> bool:
+    return bool((m.get("author") or {}).get("bot")) and str(m.get("content") or "").startswith(MODORI_TELL_MARK)
+
+
+def _ok(m: dict[str, Any], allow: list[str], seen: set[str], bots: "set[str] | None" = None) -> bool:
     a = m.get("author") or {}
-    return bool(str(m.get("id") or "").isdigit() and not a.get("bot") and m.get("type") in (0, 19)
-                and (not allow or str(a.get("id")) in allow) and str(m["id"]) not in seen
+    if a.get("bot"):        # 봇 글은 이 방 봇이 올린 모도리 글(=형 글)만
+        who = _tell_post(m) and str(a.get("id")) in (bots or set())
+    else:
+        who = not allow or str(a.get("id")) in allow
+    return bool(str(m.get("id") or "").isdigit() and who and m.get("type") in (0, 19) and str(m["id"]) not in seen
                 and (m.get("content") or m.get("attachments")))
 
 
@@ -182,7 +200,8 @@ def missed(rec: dict[str, Any], dc: Any, since: float, trigger: str = "", thread
         one = dc.get_message(thread or ch, trigger)
         if one.get("author"):
             rows.append(dict(one, channel_id=str(one.get("channel_id") or thread or ch)))
-    keep = sorted((m for m in rows if _ok(m, allow, seen)), key=lambda m: int(m["id"]))
+    bots = room_bots(rec, dc) if any(_tell_post(m) for m in rows) else set()
+    keep = sorted((m for m in rows if _ok(m, allow, seen, bots)), key=lambda m: int(m["id"]))
     fresh = [m for m in keep if snowflake_ts(str(m["id"])) >= since]
     return fresh, len(keep) - len(fresh)
 

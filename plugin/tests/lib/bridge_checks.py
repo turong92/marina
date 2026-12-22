@@ -32,6 +32,7 @@ def check(cond, msg):
 class Hub:
     def __init__(self):
         self.calls, self.events, self.posts, self.end, self.down = [], [], {}, 0, 0
+        self.reject_room, self.refuse = "", None
 
     def add(self, **e):
         self.end += 1
@@ -52,6 +53,10 @@ class Hub:
         self.calls.append((method, path, body, files))
         if self.down:
             return self.down, {}
+        if path == "/relay/rooms" and body.get("id") == self.reject_room:
+            return 409, {}
+        if path.endswith("/post") and self.refuse and self.refuse(body, files):
+            return 400, {}
         route, _, query = path.partition("?")
         if route == "/relay/deliveries":
             if "since=" not in query:
@@ -179,7 +184,7 @@ check("question" not in p["perm:abc123abc123"], "선택지 없는 권한 창")
 n = len(hub.calls)
 mj.update("q:200:1", data={"answer": "A", "closed": True})
 b.out_step()
-check([c[2] for c in sent("/update", n)] == [{"externalId": "q:200:1", "text": "방향?", "answer": "A", "closed": True}], f"디코에서 답한 질문 닫기: {sent('/update', n)}")
+check([c[2] for c in sent("/update", n)] == [{"externalId": "q:200:1", "answer": "A", "closed": True}], f"디코에서 답한 질문 닫기: {sent('/update', n)}")
 
 # 옛 허브(404) — 올리지 못하고 줄은 남는다
 mj.record(ch, "reply", key="d:102", text="나중 답")
@@ -311,11 +316,224 @@ snap = {"sessions": [{"ref": "proj/feat/a", "channelId": ch, "alive": True, "bus
 rows = mbd.board_json(snap, "g", time.time())["sessions"]
 check([r.get("chat") for r in rows] == [room, None], f"chat 칸: {[r.get('chat') for r in rows]}")
 
-# 봇에 연결 — 켜지면 뜨고, 꺼지면 내려간다
+# ── 리뷰 지적(S3·S4)
+import marina_discord_bot as mb
+import marina_discord_wake as mw
+import marina_room_threads as mth
+
+sessions = ms.load_sessions()
+other = dict(next(s for s in sessions if str(s.get("channelId")) == ch), task="feat/other", channelId="777000", tmux="mb-other",
+             stateDir=str(home / "other-state"))
+Path(other["stateDir"]).mkdir(exist_ok=True)
+ms.save_sessions(sessions + [other])
+enable(["proj/feat/a", "proj/feat/other"])
+och = other["channelId"]
+texts = lambda: {k: v["body"]["text"] for k, v in hub.posts.items()}
+
+# C1 — 못 읽는 첨부·합계 초과·줄 하나의 예외가 다른 방까지 막지 않는다
+locked = home / "locked.txt"
+locked.write_text("x")
+locked.chmod(0)
+mj.record(ch, "reply", key="d:c1", text="잠긴 첨부", files=[str(locked)])
+mj.record(och, "reply", key="d:c1o", text="옆 방")
+b = br.Bridge()
+b.safe(b.out_step)
+check("locked.txt" in texts().get("d:c1", "") and "d:c1o" in texts(), f"C1 못 읽는 첨부: {texts().get('d:c1')} {'d:c1o' in texts()}")
+locked.chmod(0o600)
+f1, f2 = home / "f1.bin", home / "f2.bin"
+f1.write_bytes(b"a" * 8)
+f2.write_bytes(b"b" * 8)
+br.MAX_BODY = 10
+n = len(hub.calls)
+mj.record(ch, "reply", key="d:c1s", text="두 첨부", files=[str(f1), str(f2)])
+b.safe(b.out_step)
+check([[x[0] for x in c[3]] for c in sent("/post", n)] == [["f1.bin"]] and "f2.bin" in texts().get("d:c1s", ""), f"C1 합계: {sent('/post', n)}")
+br.MAX_BODY = 110 * 1024 * 1024
+real_send = b._send
+
+
+def bad_send(c, row):
+    if row["key"] == "d:boom":
+        raise RuntimeError("boom")
+    return real_send(c, row)
+
+
+b._send = bad_send
+mj.record(ch, "reply", key="d:boom", text="터짐")
+mj.record(och, "reply", key="d:boom-o", text="옆 방 2")
+b.safe(b.out_step)
+check("d:boom-o" in texts(), "C1 한 줄 예외가 다른 방을 막음")
+check(not any(r["key"] == "d:boom" for r in mj.pending("modori")), "C1 터진 줄에 간격이 안 붙음")
+b._send = real_send
+mj.mark("modori", mj.find(key="d:boom")["id"], True)     # 뒤 시험이 이 줄의 재시도 간격에 안 막히게
+
+# I2 — 허브가 거절한 방에 줄이 쌓여도 다른 방은 간다
+for i in range(55):
+    mj.record(och, "reply", key=f"d:i2-{i}", text="거절 방")
+mj.record(ch, "reply", key="d:i2-a", text="내 방")
+hub.reject_room = f"room-{och}"
+b = br.Bridge()
+b.safe(b.out_step)
+check("d:i2-a" in texts(), "I2 거절 방이 다른 방을 막음")
+hub.reject_room = ""
+enable(["proj/feat/a"])
+
+# I3 — 선택지는 UTF-16 80, 빈 선택지도 채우고, 거절되면 글만이라도 올린다
+mj.record(ch, "question", key="q:500:1", text="고를래?", data={"options": ["\U0001F600" * 60, "  "], "multi": False, "other": False})
+b.safe(b.out_step)
+opts = hub.posts.get("q:500:1", {}).get("body", {}).get("question", {}).get("options") or []
+check(len(opts) == 2 and all(o.strip() and len(o.encode("utf-16-le")) <= 160 for o in opts), f"I3 선택지: {opts}")
+hub.refuse = lambda body, files: bool(files or body.get("question"))
+mj.record(ch, "question", key="q:501:1", text="거절 질문", data={"options": ["A"], "multi": False, "other": False})
+mj.record(ch, "reply", key="d:i3", text="거절 첨부", files=[str(f1)])
+b.safe(b.out_step)
+check("거절 질문" in texts().get("q:501:1", "") and "디코에서" in texts().get("q:501:1", ""), f"I3 질문: {texts().get('q:501:1')}")
+check("거절 첨부" in texts().get("d:i3", "") and "f1.bin" in texts().get("d:i3", ""), f"I3 첨부: {texts().get('d:i3')}")
+hub.refuse = None
+
+# I1 — 허브는 첨부 이름을 filename 으로 준다
+hub.add(kind="message", id="owner-8", channelId=room, text="", attachments=[{"id": "f2", "filename": "shot.png", "path": str(src)}])
+b = br.Bridge()
+mj.meta_set(br.CURSOR, str(hub.end - 1))
+pump()
+check([p.name for p in (sd / "inbox").glob("modori-f2-*")] == ["modori-f2-shot.png"], f"I1 이름: {list((sd / 'inbox').glob('modori-f2-*'))}")
+
+# M1 — 못 읽음은 '처음 보는 글'이 아니다 / M4 — 못 쓰면 몇 번 뒤 알리고 그만 / M5 — 고친 글 안내
+br.RETRY_S = 0.05
+mr.tell = fake_tell                      # 넣었는지를 done 으로 본다
+real_get, real_set = mj.meta_get, mj.meta_set
+left = [1]
+
+
+def flaky(key, default=""):
+    if key.startswith(br.STATE) and left[0]:
+        left[0] -= 1
+        return ""
+    return real_get(key, default)
+
+
+br.mj.meta_get = flaky
+n = len(done)
+b._handle({"seq": 500, "kind": "message", "id": "owner-8", "channelId": room, "text": "또"}, "owner-8")
+br.mj.meta_get = real_get
+check(len(done) == n, f"M1 끝난 글을 또 넣음: {done[n:]}")
+br.mj.meta_set = lambda key, value: None
+w = threading.Thread(target=b._handle, args=({"seq": 501, "kind": "message", "id": "owner-9", "channelId": room, "text": "못 적음"}, "owner-9"), daemon=True)
+w.start()
+w.join(3)
+stuck_write = w.is_alive()
+br.mj.meta_set = real_set
+w.join(5)
+b.safe(b.out_step)
+check(not stuck_write and len(done) == n, f"M4 끝없이 돎: {stuck_write} {done[n:]}")
+check(any("못 넣었어" in t for k, t in texts().items() if k.startswith("n:owner-9")), f"M4 안내: {[k for k in texts() if 'owner-9' in k]}")
+hub.add(kind="edit", messageId="h-77", channelId=room, text="고친 글")
+pump()
+b.safe(b.out_step)
+check(any("고친 글은" in t for t in texts().values()), "M5 안내 없음")
+mr.tell = real[0]
+
+# M7 — 일하는 중 표시는 바뀌지 않아도 가끔 다시
+real_busy = (mb._room_busy, mb._hook_asking, br.STATUS_EVERY_S, br.STATUS_AGAIN_S)
+mb._room_busy, mb._hook_asking = (lambda r: (True, True)), (lambda r: False)
+br.STATUS_EVERY_S = 0.0
+b = br.Bridge()
+n = len(hub.calls)
+b.out_step()
+b.out_step()
+check(len(sent("/status", n)) == 1, f"M7 매번 보냄: {len(sent('/status', n))}")
+br.STATUS_AGAIN_S = 0.0
+b.out_step()
+check(len(sent("/status", n)) == 2, f"M7 다시 안 보냄: {len(sent('/status', n))}")
+mb._room_busy, mb._hook_asking, br.STATUS_EVERY_S, br.STATUS_AGAIN_S = real_busy
+
+# C2 — 디코 글 자체에 전체 글 파일·첨부 경로가 남는다(갈아타기·깨우기가 디코를 다시 읽는다)
+posted = []
+real_req = ms.Discord._req
+
+
+def spy_req(self, method, path, body=None, *a, **k):
+    if method == "POST" and path.endswith("/messages"):
+        posted.append(str((body or {}).get("content") or ""))
+    return real_req(self, method, path, body, *a, **k)
+
+
+ms.Discord._req = spy_req
+mr.tell("proj/feat/a", "긴 지시 " + "나" * 3000, long=True, tail=" [첨부: /x/att.png]")
+ms.Discord._req = real_req
+lines = [x for x in posted if x.startswith(mw.MODORI_TELL_MARK)]
+check(len(lines) == 1 and len(lines[0]) <= 2000 and "/x/att.png" in lines[0] and "inbox/modori-" in lines[0], f"C2 디코 줄: {[x[-300:] for x in lines]}")
+tag = mw._tag({"id": "1400000000000000000", "channel_id": ch, "author": {"bot": True, "id": "1", "username": "bot"}, "content": lines[0] if lines else ""})
+check("/x/att.png" in tag and "inbox/modori-" in tag and "형(모도리)" in tag, f"C2 태그: {tag[-300:]}")
+mr._put = lambda r, name, text: "started"
+mr.tell("proj/feat/a", "깨우며 넣기", long=True)
+check(len(mw._woke(rec).get("delivered") or []) >= 1, "C3 첫 지시로 넣은 글이 delivered 에 없음")
+
+
+# C3 — 이 방 봇이 올린 📱 글만 형 글로, 이미 들어간 것은 빼고
+class FakeDc:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def me(self):
+        return "900"
+
+    def get_messages(self, c, after):
+        return self.rows if c == ch else []
+
+
+def row(i, author, content, bot=True):
+    return {"id": str(1500000000000000000 + i), "type": 0, "author": {"id": author, "bot": bot}, "content": content}
+
+
+rows = [row(1, "900", mw.MODORI_TELL_MARK + "내 봇"), row(2, "901", mw.MODORI_TELL_MARK + "남의 봇"), row(3, "900", "그냥 답"),
+        row(4, "900", mw.MODORI_TELL_MARK + "이미 들어감")]
+seen_tag = mth._CHANNEL_TAG.findall(mr._channel_tag(ch, rows[3]["id"], "x"))
+check([g[1] for g in seen_tag] == [rows[3]["id"]], f"C3 seen 정규식: {seen_tag}")
+real_w = (mw.base_id, mw.seen_ids)
+mw.base_id, mw.seen_ids = (lambda r: "1"), (lambda r: {rows[3]["id"]})
+got, _ = mw.missed(rec, FakeDc(rows), since=0.0)
+mw.base_id, mw.seen_ids = real_w
+check([m["id"] for m in got] == [rows[0]["id"]], f"C3 missed: {[m['content'] for m in got]}")
+
+# M9 — 마리나가 만든 프롬프트 속 태그는 형 글이 아니다(새 세션 인계는 형 글을 담으니 적는다)
+tagged = lambda mid: f'<channel source="plugin:discord:discord" chat_id="{ch}" message_id="{mid}" user="h">\n말\n</channel>'
+mj.record_prompt(rec, "[마리나 · 포럼 글에서] 덧붙임: " + tagged("8001"), "s")
+mj.record_prompt(rec, "[마리나] 새 지시라 새 세션이야. 기록\n\n" + tagged("8002"), "s")
+check(mj.find(discord_id="8001") is None and mj.find(discord_id="8002") is not None, "M9 머리말 거르기")
+
+# M13 — 다리에서 진짜 answer·perm 까지
+access = sd / "access.json"
+saved_access = access.read_text() if access.exists() else None
+access.write_text(json.dumps({"groups": {ch: {"allowFrom": [mb.owner_ids(ms.load_config())[0]]}}}))
+(sd / "question.json").write_text(json.dumps({"msg": "400", "questions": [{"question": "진짜?", "options": [{"label": "A"}, {"label": "B"}]}], "answers": [None]}))
+(sd / "perm-abcabcabcabc.json").write_text("{}")
+hub.add(kind="button", messageId="h-r1", channelId=room, key="q:400:1", indices=[1], text="")
+hub.add(kind="button", messageId="h-r2", channelId=room, key="perm:abcabcabcabc", indices=[0], text="")
+b = br.Bridge()
+mj.meta_set(br.CURSOR, str(hub.end - 2))
+pump()
+check(json.loads((sd / "question.json").read_text())["answers"] == [[1]], f"M13 answer: {(sd / 'question.json').read_text()}")
+answer_file = sd / "perm-abcabcabcabc.answer"
+check(answer_file.exists() and answer_file.read_text().startswith("allow"), "M13 perm")
+for f in [sd / "question.json", *sd.glob("perm-abcabcabcabc*")]:
+    f.unlink(missing_ok=True)
+if saved_access is not None:
+    access.write_text(saved_access)
+
+# 봇에 연결 — 켜지면 뜨고, 꺼지면 내려간다(M3: 본 루프는 안 기다린다)
 live = br.ensure(None)
 check(live is not None and br.ensure(live) is live, "ensure 가 안 뜨거나 새로 만듦")
 enable([])
-check(br.ensure(live) is None and not any(t.is_alive() for t in live.threads), "꺼도 스레드가 남음")
+started = time.time()
+left_over = br.ensure(live)
+check(time.time() - started < 0.5 and live.stopping.is_set(), "M3 ensure 가 기다림")
+for _ in range(100):
+    if left_over is None:
+        break
+    time.sleep(0.05)
+    left_over = br.ensure(left_over)
+check(left_over is None and not any(t.is_alive() for t in live.threads), "꺼도 스레드가 남음")
 
 server.shutdown()
 shutil.rmtree(sockdir, ignore_errors=True)

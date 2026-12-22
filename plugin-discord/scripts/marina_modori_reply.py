@@ -219,8 +219,12 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
     dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or ""))))
     line = TELL_MARK + body
     if long:
-        line = (TELL_MARK + str(message).strip())[:2000]
-        body = compose(Path(str(rec["stateDir"])), str(journal_id or int(time.time() * 1000)), str(message).strip(), tail)
+        sd, stem = Path(str(rec["stateDir"])), str(journal_id or int(time.time() * 1000))
+        body = compose(sd, stem, str(message).strip(), tail)
+        # 디코 글에도 파일 경로를 남긴다 — 깨우기·새 세션 갈아타기·fetch_messages 는 디코에서 다시 읽는다
+        full = sd / "inbox" / f"modori-{stem}.txt"
+        extra = (f"\n[전체 글 파일 — 먼저 읽어: {full}]" if str(full) in body else "") + (f"\n{tail.strip()}" if tail.strip() else "")
+        line = ((TELL_MARK + str(message).strip())[:max(0, 2000 - len(extra))] + extra)[:2000]
     r = dc._req("POST", f"/channels/{ch}/messages", {"content": line, "allowed_mentions": {"parse": []}})
     mid = str((r or {}).get("id") or "") if isinstance(r, dict) else ""
     if not mid:
@@ -235,6 +239,11 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
         except mst.SessionError:
             pass
         raise mst.SessionError(f"{name}: 방에 못 넣었어 — {exc}") if not isinstance(exc, mst.SessionError) else exc
+    import marina_discord_wake as mw
+    import marina_engine
+    if how == "started" or marina_engine.engine_name(rec) != "claude":   # 확실히 넣은 글 — 깨우기 뒤 살피기·코덱스 전달이 또 넣지 않게
+        done = list(mw._woke(rec).get("delivered") or [])
+        mw._save_woke(Path(str(rec["stateDir"])), delivered=(done + [mid])[-50:])
     mrs.append_room_event(mst.marina_home(), {"ts": time.time(), "type": "modori-tell", "to": name, "body": body, "how": how, "mid": mid})
     return how
 

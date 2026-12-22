@@ -178,12 +178,7 @@ def handover_text(rec: dict[str, Any], dc: Any, before_mid: str, old_path: str =
     rows = sorted((r for r in rows if isinstance(r, dict) and str(r.get("id") or "").isdigit() and r.get("type") in (0, 19)),
                   key=lambda r: int(r["id"]))
     allow = mw.allow_list(rec)                          # None(멘션 필수 방) 이면 사람 글은 넣지 않는다 · 빈 목록은 채널을 보는 모두
-    bots = set()
-    try:
-        bots.add(dc.me())
-        bots.add(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or "")))).me())      # 방은 프로젝트 봇으로 말한다
-    except (mst.SessionError, AttributeError, KeyError, OSError):
-        pass
+    bots = mw.room_bots(rec, dc)
     full, short = [], []
     for r in rows:
         a = r.get("author") or {}
