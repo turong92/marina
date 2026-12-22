@@ -260,6 +260,7 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
             for i, q in enumerate(qs if st["msg"] else []):          # 잠금 안 — 답이 줄보다 먼저 오지 않게
                 mj.record(ch, "question", key=f"q:{st['msg']}:{i + 1}", text=str(q.get("question") or ""), discord_id=st["msg"],
                           data={"card": st["msg"], "n": i + 1, "options": [str(o.get("label") or "") for o in _opts(q)],
+                                "details": [str(o.get("description") or "") for o in _opts(q)],
                                 "multi": bool(q.get("multiSelect")), "other": True})
     finally:
         if lockf:

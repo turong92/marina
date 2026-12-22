@@ -204,13 +204,13 @@ pr = rows("kind='progress'")
 check([x["text"] for x in pr] == ["보는 중", "고치는 중"] and all(x["key"].startswith("p:200:") and x["reply_to"] == "200" for x in pr), f"진행: {pr}")
 
 # ── 질문과 답: 질문마다 한 줄, 답·정리로 고친다
-Q1 = {"question": "방향?", "header": "방향", "options": [{"label": "왼"}, {"label": "오"}]}
+Q1 = {"question": "방향?", "header": "방향", "options": [{"label": "왼", "description": "왼쪽으로"}, {"label": "오"}]}
 Q2 = {"question": "범위?", "multiSelect": True, "options": [{"label": "x"}, {"label": "y"}]}
 ask._spawn_drive = lambda *a: None
 ask.post_question(str(sd), ch, {"questions": [Q1, Q2]}, started=time.time())
 card = json.loads((sd / "question.json").read_text())["msg"]
 r = one(f"q:{card}:1")
-check(r and r["kind"] == "question" and r["text"] == "방향?" and r["data"]["options"] == ["왼", "오"] and r["data"]["multi"] is False
+check(r and r["kind"] == "question" and r["text"] == "방향?" and r["data"]["options"] == ["왼", "오"] and r["data"]["details"] == ["왼쪽으로", ""] and r["data"]["multi"] is False
       and r["data"]["other"] is True and not r["data"].get("closed") and one(f"q:{card}:2")["data"]["multi"] is True, f"질문 줄: {r}")
 ask.post_question(str(sd), ch, {"questions": [Q1, Q2]}, started=time.time())      # 중복 카드는 거둔다
 check(len(rows("kind='question'")) == 2, "중복 카드는 안 적는다")

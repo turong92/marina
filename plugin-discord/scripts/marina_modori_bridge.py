@@ -88,10 +88,14 @@ def _ext(key: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.:-]", "_", str(key))[:80]
 
 
+def _cut(text: Any, units: int) -> str:
+    """한 줄로, 허브처럼 UTF-16 으로 세어 자른다."""
+    return " ".join(str(text).split()).encode("utf-16-le", "replace")[:units * 2].decode("utf-16-le", "ignore").strip()
+
+
 def _label(option: Any) -> str:
-    """허브의 선택지 — 한 줄, UTF-16 80 까지, 비면 안 된다."""
-    s = " ".join(str(option).split()).encode("utf-16-le", "replace")[:160].decode("utf-16-le", "ignore")
-    return s.strip() or "?"
+    """허브의 선택지 — UTF-16 80 까지, 비면 안 된다."""
+    return _cut(option, 80) or "?"
 
 
 def _rooms() -> dict[str, dict[str, Any]]:
@@ -215,6 +219,9 @@ class Bridge:
         if kind in ("question", "perm") and data.get("options"):
             post["question"] = {"key": str(row["key"])[:100], "options": [_label(o) for o in data["options"][:25]],
                                 "multi": bool(data.get("multi")), "other": bool(data.get("other"))}
+            details = [_cut(d, 300) for d in data.get("details") or []][:25]
+            if any(details) and len(details) == len(post["question"]["options"]):      # 선택지마다의 설명(디코 카드와 같은 글)
+                post["question"]["details"] = details
         if row["reply_to"] and kind != "progress":
             to = mj.find(discord_id=row["reply_to"])
             if to:
