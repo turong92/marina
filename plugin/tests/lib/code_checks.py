@@ -543,6 +543,21 @@ class OddNames(unittest.TestCase):
             self.assertEqual(status, 200, (op, b))
         self.assertEqual(by_path(call("changes", c, repo=".", scope="wip")[1])["src/app.py"]["status"], "D")
 
+    def test_folder_replaced_by_another_repo(self):
+        main, wt = project("nested")
+        shutil.rmtree(wt / "src")
+        commit(wt, "지움")
+        (wt / "src").mkdir()
+        subprocess.run(["git", "init", "-q", str(wt / "src")], check=True)
+        put(wt / "src", "in.txt", "x")
+        subprocess.run(["git", "-C", str(wt / "src"), "add", "in.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt / "src"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], check=True)
+        subprocess.run(["git", "-C", str(wt), "-c", "advice.addEmbeddedRepo=false", "add", "src"], check=True)   # gitlink
+        c = ctx(main, wt)
+        for op, q in (("info", {}), ("changes", {"repo": ".", "scope": "branch"}), ("tree", {"repo": "."})):
+            status, b = call(op, c, **q)
+            self.assertEqual(status, 200, (op, b))
+
     def test_magic_looking_file_names(self):
         main, wt = project("magic")
         for n in (":(x", ":!y"):

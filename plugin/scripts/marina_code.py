@@ -275,10 +275,11 @@ class Repo:
 
 # ── 경로 ──
 def _beyond_link(top: Path, path: str) -> bool:
+    """위쪽 폴더가 심링크이거나 다른 레포(서브모듈)로 바뀌었나 — 깃이 그 안을 물으면 죽는다."""
     cur = str(top)
     for part in path.rstrip("/").split("/")[:-1]:
         cur = os.path.join(cur, part)
-        if os.path.islink(cur):
+        if os.path.islink(cur) or os.path.lexists(os.path.join(cur, ".git")):
             return True
     return False
 

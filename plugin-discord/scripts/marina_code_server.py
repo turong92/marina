@@ -219,14 +219,14 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         return self.thread.is_alive() and self.path == socket_path() and self._owns_file()
 
     def stop(self) -> None:
-        owned = self._owns_file()
         self.shutdown()
-        self.server_close()
-        if owned:
+        # 아직 잡고 있는 동안 지운다 — 닫은 뒤에 지우면 그 틈에 새 봇이 연 소켓을 지울 수 있다
+        if self._owns_file():
             try:
                 os.unlink(str(self.path))
             except OSError:
                 pass
+        self.server_close()
 
 
 def _clear_stale(path: Path) -> bool:
