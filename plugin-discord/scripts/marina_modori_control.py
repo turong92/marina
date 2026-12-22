@@ -32,6 +32,7 @@ MAX_AGE = 600.0
 _live: set[str] = set()          # 이 프로세스에서 지금 돌고 있는 것
 _threads: list[threading.Thread] = []
 _apply_lock = threading.Lock()
+_new_lock = threading.Lock()     # 새 방 이름이 겹치지 않게 한 번에 하나씩
 
 
 class Refused(Exception):
@@ -99,16 +100,18 @@ def run(bridge: Any, e: dict[str, Any], ident: str) -> None:
         _finish(bridge, e, ident, False, "기록 DB 를 못 써서 안 했어 — 다시 눌러 줘")
         return
 
+    new = e.get("kind") == "task.new" or e.get("op") == "task.new"
+
     def go() -> None:
         try:
-            _finish(bridge, e, ident, True, _execute(e, ident))
+            _finish(bridge, e, ident, True, _new_task(bridge, e, ident) if new else _execute(e, ident))
         except (Refused, mst.SessionError) as exc:
             _finish(bridge, e, ident, False, str(exc)[:300])
         except Exception as exc:
             print(f"modori control {ident}: {exc!r}")
             _finish(bridge, e, ident, False, f"못 했어 — {exc}"[:300])
 
-    if e.get("op") == "compact":
+    if new or e.get("op") == "compact":
         t = threading.Thread(target=go, daemon=True)
         _threads[:] = [x for x in _threads if x.is_alive()] + [t]
         t.start()
@@ -121,12 +124,68 @@ def join() -> None:
         t.join()
 
 
+# ── 새 할 일 ──
+def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
+    """folder new = 새 워크트리+방+첫 지시, room-<id> = 그 방에 새 할 일로. 새 방이면 e 의 channelId 를 그 방으로 바꾼다."""
+    import marina_modori_bridge as br
+    import marina_modori_reply as reply
+    if _age(e) > MAX_AGE:
+        raise Refused("너무 늦게 도착해서 안 했어")
+    text, folder = str(e.get("text") or ""), str(e.get("folder") or "new")
+    if folder != "new":
+        rec = br._rooms().get(folder[len("room-"):]) if folder.startswith("room-") else None
+        if not rec:
+            raise Refused(f"모르는 방이야(또는 모도리 대화가 꺼져 있어): {folder}")
+        paths, lost = bridge._files(Path(str(rec.get("stateDir") or "/nonexistent")), e)
+        reply.tell(br._name(rec), text or "(첨부를 보냈어)", long=True, tail=f" [첨부: {', '.join(paths)}]" if paths else "")
+        e["channelId"] = folder
+        return "그 방에 보냈어" + (f" (첨부를 못 받았어: {', '.join(lost)})" if lost else "")
+    project, engine = str(e.get("project") or ""), str(e.get("engine") or "auto")
+    engine = "claude" if engine == "auto" else engine          # 패널의 새 작업과 같게
+    try:
+        mst.project_root(project)
+    except mst.SessionError:
+        raise Refused(f"모르는 프로젝트야: {project or '(없음)'}")
+    if engine not in ("claude", "codex", "gemini"):
+        raise Refused(f"모르는 회사야: {engine}")
+    picked = {k: str(e.get(k) or "") for k in ("model", "effort")}
+    cat = _catalog(engine, wait=20.0) if any(picked.values()) else {}
+    for k, v in picked.items():
+        allowed = [m["id"] for m in cat.get("models", [])] if k == "model" else cat.get("efforts", [])
+        if v and v not in allowed:
+            raise Refused(f"모르는 {'모델' if k == 'model' else '에포트'}야: {v}")
+    lost: list[str] = []
+
+    def first(channel: str) -> str:
+        sd = mst.state_dir(project, slug)
+        paths, missing = bridge._files(sd, e)
+        lost.extend(missing)
+        body = (text or "(첨부를 보냈어)") + (f" [첨부: {', '.join(paths)}]" if paths else "")
+        mid = mj.new_mid()
+        row = mj.record(channel, "owner", key=br._ext(f"m:{ident}"), text=text, files=paths, modori_id=ident, origin="modori")
+        if row is not None:          # 채널이 있으면 디코에도 올린다(채널 없는 방은 queue 가 거른다)
+            mj.annotate(row, mid=mid, post=(reply.TELL_MARK + body)[:2000])
+            mj.bind_mid(mid, row)
+            mj.queue(row)
+        return ms.new_task_first_prompt(body, channel=channel, mid=mid)
+
+    with _new_lock, ms.launch_env_scope(None):
+        slug = ms.unique_slug(project, ms.suggest_slug(text))
+        r = ms.cmd_new(project, slug, ms.extract_base(project, text), start=False, title=ms.task_title(text),
+                       first=first, codex=engine == "codex", gemini=engine == "gemini", discord="auto", **picked)
+    e["channelId"] = f"room-{r['channelId']}"
+    notes = [f"{project}/{slug} 방을 만들었어"]
+    if r.get("noChannel"):
+        notes.append("디코 채널 없이 만들었어")
+    if lost:
+        notes.append(f"첨부를 못 받았어: {', '.join(lost)}")
+    return " · ".join(notes)
+
+
 # ── 조작 ──
 def _execute(e: dict[str, Any], ident: str) -> str:
     if _age(e) > MAX_AGE:
         raise Refused("너무 늦게 도착해서 안 했어")
-    if e.get("kind") == "task.new" or e.get("op") == "task.new":
-        raise Refused("새 할 일 만들기는 아직 안 돼")       # S16 이 여기서 만든다(e["attachments"]·value)
     import marina_modori_bridge
     ch = str(e.get("channelId") or "")[len("room-"):]
     rec = marina_modori_bridge._rooms().get(ch)

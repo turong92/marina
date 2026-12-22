@@ -30,6 +30,11 @@ class Discord:
         import marina_session as ms
         if self.down:
             raise mst.SessionError(self.down)
+        hit = re.match(r"/channels/(\d+)", path)
+        if hit and mst.no_channel(hit.group(1)):
+            raise mst.DiscordError(404, "채널 없이 만든 방이야")
+        if not self.token:
+            raise mst.SessionError("Discord 설정이 없어")
         data = None if body is None else json.dumps(body).encode()
         limit = float(os.environ.get("MARINA_DISCORD_TIMEOUT") or 15)
         if self.quick:

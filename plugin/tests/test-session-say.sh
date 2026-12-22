@@ -321,6 +321,8 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/j
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/bridge_checks.py" "$FD" || fail "bridge"
 # ── 모도리 방 조작(model·effort·account·compact·wake·sleep, code.sock 의 control·options)
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/control_checks.py" || fail "control"
+# ── 새 할 일(task.new)·디코 없는 방
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/tasknew_checks.py" "$FD" || fail "tasknew"
 # ── 디코가 죽었을 때(기록 먼저)
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/offline_checks.py" || fail "offline"
 # ── 디코 내보내기 통, 형의 글·새 세션 기록 먼저

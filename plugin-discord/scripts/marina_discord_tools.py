@@ -183,6 +183,8 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
             except Exception:
                 pass
     if not delivered:
+        if mst.no_channel(chat_id):
+            return "남겼어(디코 채널이 없는 방이라 모도리에만 올라가)"
         return "남겼어(디코에는 지금 못 보냈어 — 되는 대로 올라가). 다시 보내지 마"
     if line is None:
         mj.record_reply(rec, chat_id, ids[0] if ids else "", text, [str(f) for f in files], reply_to,

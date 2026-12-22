@@ -499,7 +499,8 @@ def ensure_trusted(folder: Path) -> None:
         raise
 
 
-def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = False, room: str = "") -> Path:
+def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = False, room: str = "",
+                   on: "bool | None" = None) -> Path:
     """채널 세션 전용 설정(--settings). 사용자 설정과 합쳐진다.
     Stop 훅 = 턴이 끝나면 진행 표시를 뗀다. enabledPlugins = 사용자 범위에서 플러그인을 꺼도 이 세션에서만 켜지게."""
     import marina_session as ms
@@ -507,7 +508,8 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
     cmd = shlex.join(ms._hook_entry(fast=True) + ["hook-stop"]) + " || true"
     settings = {"enabledPlugins": {"discord@claude-plugins-official": True},
                 "hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 15}]}]}}
-    on = any(str(s.get("stateDir")) == str(sdir) and mj.enabled(str(s.get("channelId"))) for s in ms.load_sessions())
+    if on is None:          # 새 방은 기록을 저장하기 전에 쓰므로 부르는 쪽이 알려 준다
+        on = any(str(s.get("stateDir")) == str(sdir) and mj.enabled(str(s.get("channelId"))) for s in ms.load_sessions())
     replies = mru._REPLY_MATCHER if on else mru._REPLY_TOOL          # 꺼진 방 설정은 전과 같다
     mine = [mru._MARINA_REPLY] if on else []
     if chat_root is not None:

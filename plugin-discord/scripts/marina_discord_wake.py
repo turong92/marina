@@ -602,7 +602,7 @@ def _sweep_pass(since: float, now: float, resume: bool, limit: int) -> "tuple[li
             retry = True
             break
         try:
-            r = wake(ch, since=since)
+            r = "nothing" if rec.get("noChannel") else wake(ch, since=since)      # 채널 없는 방은 읽을 글이 없다
             if r == "failed:discord":
                 retry = True
             if r == "nothing" and resume and RESUME_INTERRUPTED and interrupted(rec, now):

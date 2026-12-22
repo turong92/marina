@@ -462,6 +462,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--title", default="", help="채팅 세션: 한글 제목(채널 설명·첫 안내)")
     p.add_argument("--codex", action="store_true", help="코덱스 방: chat-bot 카테고리 + tmux 안 codex(개발 방만)")
     p.add_argument("--gemini", action="store_true", help="제미나이 방: 프로젝트 카테고리 채널, 글마다 @제미나이 봇이 워크트리에서 agy 로 일한다")
+    p.add_argument("--model", default="", help="이 방의 모델(방 기록에 적는다)")
+    p.add_argument("--effort", default="", help="이 방의 에포트")
+    p.add_argument("--first-file", default="", help="첫 지시를 읽을 파일")
+    p.add_argument("--no-discord", action="store_true", help="디코 채널 없이 — 모도리에 켠다")
     sub.add_parser("lobby", help="카테고리에 로비를 연다(인자 없음 = CHAT #새-대화, 프로젝트 = #새-작업)") \
         .add_argument("project", nargs="?", default="")
     sub.add_parser("mcp-lobby")
