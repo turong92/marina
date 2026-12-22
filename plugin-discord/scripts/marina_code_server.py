@@ -22,6 +22,7 @@ from typing import Any
 
 import marina_engine
 import marina_modori_bridge
+import marina_modori_control
 import marina_room_life
 import marina_room_store as mst
 from marina_room_launch import runtime_bin
@@ -119,9 +120,20 @@ def run_code(op: str, query: "dict[str, str]", ctx: "dict[str, Any]") -> "tuple[
         return _error(502, "runtime_failed", "marina 가 답을 못 했어")
 
 
+def control_state(cid: str) -> "tuple[int, dict[str, Any]]":
+    """방 조작 결과. 모르는 id 는 queued — 앱은 허브가 접수한 것만 묻는다. unknown 은 하다가 죽은 것뿐(저장한 값)."""
+    if not cid:
+        return _error(400, "bad_request", "id 가 필요해")
+    return 200, marina_modori_control.stored(cid) or {"state": "queued", "message": "곧 할게", "room": None}
+
+
 def answer(target: str, started: "float | None" = None) -> "tuple[int, dict[str, Any]]":
     url = urllib.parse.urlsplit(target)
     op = url.path[len("/code/"):] if url.path.startswith("/code/") else ""
+    if op == "options":
+        return 200, marina_modori_control.options()
+    if op == "control":
+        return control_state(dict(urllib.parse.parse_qsl(url.query)).get("id", ""))
     if op not in OPS:
         return _error(404, "not_found", "없는 요청이야")
     query = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True, errors="replace"))

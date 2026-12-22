@@ -168,6 +168,11 @@ def codex_argv(rec: dict[str, Any], resume: bool = False, first: str = "") -> li
     argv += ["-C", root, "-a", "never", "-c", "check_for_update_on_startup=false",
              *trust_args(root), "--dangerously-bypass-hook-trust",
              *mcp_args(sdir), *shell_env_args(sdir), *rules_args(), *hook_args(sdir)]
+    if rec.get("kind") == KIND:     # 한 지시만 빌린 클로드 방의 model·effort 는 안 넘긴다
+        if rec.get("model"):
+            argv += ["-m", str(rec["model"])]
+        if rec.get("effort"):
+            argv += ["-c", f"model_reasoning_effort={rec['effort']}"]
     if first:
         argv.append(first)
     return argv
