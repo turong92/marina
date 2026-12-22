@@ -122,29 +122,30 @@ def cmd_new_chat(name: str, from_id: str = "", title: str = "", lobby: bool = Fa
     if from_id:
         record["forkedFrom"] = from_id.lower()
     channel_id = ""
-    role_ok = True
+    role_ok, registered = True, False
     try:
         cat, role_ok = mdr.ensure_chat_category(dc, cfg, project)
         mdr.ensure_archive(dc, cfg, project, cat)
         channel_id = dc.create_text_channel(cfg["guildId"], chan, cat, mru.LOBBY_TOPIC if lobby else title)
         mst.write_state_dir(sdir, channel_id, cfg["projects"][project].get("allow") or [], tf)
         (sdir / "inbox").mkdir(exist_ok=True)
+        record["channelId"] = channel_id
+        _register(record, False)        # 먼저 뜬 MCP 가 reply 도구를 빼지 않게 띄우기 전에 적는다
+        registered = True
         mec.write_settings(sdir, chat_root=folder, lobby=lobby, room=channel_id, on=_modori_on(project, name))
         argv = mec.lobby_argv(project, name, record["sessionId"]) if lobby else \
             mec.chat_argv(project, name, record["sessionId"], from_id=from_id.lower(), room_dir=folder)
         ms.tmux_start(tmux, folder, argv, mrt.chat_env(sdir), notify_ref=f"{project}/{name}")
     except Exception as exc:
         mst.remove_state_dir(sdir)
+        if registered:
+            _unregister(record, False)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
             except mst.SessionError:
                 pass
         raise mst.SessionError(str(exc))
-    record["channelId"] = channel_id
-    items = ms.load_sessions()
-    items.append(record)
-    ms.save_sessions(items)
     warning = "" if role_ok else (
         f"Discord 에 '{project}' 역할이 없어 {project.upper()} 카테고리를 봇과 관리자만 볼 수 있어 — "
         f"역할을 만든 뒤 {project.upper()} 카테고리 권한에 {project} 역할(채널 보기·메시지 보내기·기록 보기)을 추가해")
@@ -416,7 +417,7 @@ def task_title(text: str) -> str:
     return line if len(line) <= 40 else line[:40] + "…"
 
 
-def new_task_first_prompt(text: str, who: str = "형", channel: str = "", mid: str = "") -> str:
+def new_task_first_prompt(text: str, who: str = "형", channel: str = "", mid: str = "", uid: str = "") -> str:
     """첫 지시. 메시지 ID 가 있으면 다른 들어오는 메시지와 같은 <channel …> 태그로 감싸 reply_to·progress 가 자연스럽게."""
     note = ("[Discord 새 작업 버튼] 위 메시지는 형이 이 작업으로 채널을 열며 남긴 첫 지시야. 이걸 받아 시작해. "
             "진행·결과·질문은 이 채널 reply 로.")
@@ -425,7 +426,8 @@ def new_task_first_prompt(text: str, who: str = "형", channel: str = "", mid: s
     who = re.sub(r"[\s\"<>`@\\]+", " ", who).strip()[:40] or "형"
     body = text.replace("</channel", "<\u200b/channel")
     ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-    return (f'<channel source="plugin:discord:discord" chat_id="{channel}" message_id="{mid}" user="{who}" ts="{ts}">\n'
+    by = f' user_id="{uid}"' if uid.isdigit() else ""
+    return (f'<channel source="plugin:discord:discord" chat_id="{channel}" message_id="{mid}" user="{who}"{by} ts="{ts}">\n'
             f'{body}\n</channel>\n{note}')
 
 
@@ -469,9 +471,8 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
             return dc.create_text_channel(cfg["guildId"], plan["channel"], cat, title)
         channel_id = _channel(dc, discord, record, _make)
         mst.write_state_dir(sdir, channel_id, (cfg["projects"].get(project) or {}).get("allow") or [], ms.token_file(cfg, project))
-        if modori:          # 설정·argv 가 켜진 방으로 만들어지게 띄우기 전에 적는다
-            _register(record, True)
-            registered = True
+        _register(record, modori)   # 설정·argv·먼저 뜬 MCP 가 기록을 보게 띄우기 전에 적는다
+        registered = True
         mec.write_settings(sdir, on=_modori_on(project, task))
         if callable(first):
             try:
@@ -499,15 +500,13 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
     except Exception as exc:
         mst.remove_state_dir(sdir)
         if registered:
-            _unregister(record)
+            _unregister(record, modori)
         if channel_id and not record.get("noChannel"):
             try:
                 dc.delete_channel(channel_id)
             except mst.SessionError:
                 pass
         raise mst.SessionError(f"{exc}\n워크트리는 남겨 뒀어: {wt} (필요 없으면 대시보드에서 삭제)")
-    if not modori:
-        _register(record, False)
     mrl.lock_root(record)
     return dict(record, url=_url(cfg, record), warning=warning)
 
@@ -552,11 +551,13 @@ def _register(record: dict[str, Any], modori: bool) -> None:
         mst.set_modori_room(f"{record['project']}/{record['task']}", True)
 
 
-def _unregister(record: dict[str, Any]) -> None:
-    """모도리 방은 띄우기 전에 적어 두므로 실패하면 지운다."""
+def _unregister(record: dict[str, Any], modori: bool = True) -> None:
+    """띄우기 전에 적어 둔 방 — 실패하면 지운다. modori = 모도리에 켠 것도 끈다."""
     import marina_session as ms
     ref = (record["project"], record["task"])
     ms.save_sessions([x for x in ms.load_sessions() if (x.get("project"), x.get("task")) != ref])
+    if not modori:
+        return
     try:
         mst.set_modori_room("/".join(ref), False)
     except mst.SessionError:
@@ -716,27 +717,28 @@ def cmd_adopt(project: str, task: str, from_id: str) -> dict[str, Any]:
     record = {"project": project, "task": task, "root": str(here), "tmux": plan["tmux"], "stateDir": str(sdir),
               "rcName": mst.rc_name(project, task), "sessionId": str(uuid.uuid4()), "forkedFrom": from_id,
               "createdAt": int(time.time())}
-    channel_id = ""
+    channel_id, registered = "", False
     try:
         cat = mdr.ensure_category(dc, cfg, project)
         mdr.ensure_archive(dc, cfg, project, cat)
         channel_id = dc.create_text_channel(cfg["guildId"], plan["channel"], cat)
         mst.write_state_dir(sdir, channel_id, mst.project_config(cfg, project).get("allow") or [], ms.token_file(cfg, project))
+        record["channelId"] = channel_id
+        _register(record, False)
+        registered = True
         mec.write_settings(sdir, on=_modori_on(project, task))
         ms.tmux_start(plan["tmux"], here, mec.claude_argv(project, task, session_id=record["sessionId"], from_id=from_id),
                    mla.session_env(sdir), notify_ref=f"{project}/{task}")
     except Exception as exc:
         mst.remove_state_dir(sdir)
+        if registered:
+            _unregister(record, False)
         if channel_id:
             try:
                 dc.delete_channel(channel_id)
             except mst.SessionError:
                 pass
         raise mst.SessionError(str(exc))
-    record["channelId"] = channel_id
-    items = ms.load_sessions()
-    items.append(record)
-    ms.save_sessions(items)
     mrl.lock_root(record)
     try:
         dc.send_message(channel_id, f"🔁 하던 대화를 이어받았어 — `{here}`. 여기서 이어서 지시하면 돼.")

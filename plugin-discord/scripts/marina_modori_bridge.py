@@ -210,7 +210,7 @@ class Bridge:
             if _heavy(row):                                 # 큰 첨부는 따로 — 그 방만 기다린다
                 stuck.add(ch)
                 self.uploading.add(ch)
-                threading.Thread(target=self._upload, args=(ch, row), name="modori-upload", daemon=True).start()
+                self._spawn(self._upload, ch, row)
                 continue
             try:
                 ok = self._send(ch, row)
@@ -320,7 +320,7 @@ class Bridge:
         if alive and busy and not mb._hook_asking(rec):
             doing = str(mha._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("doing") or "")
             text = "".join(c for c in " ".join(doing.split()) if c.isprintable())[:200] or "일하는 중"
-        if ch in self.status and self.status[ch] == text and (text is None or time.time() - self.status_sent.get(ch, 0.0) < STATUS_AGAIN_S):
+        if self.status.get(ch, False) == text and (text is None or time.time() - self.status_sent.get(ch, 0.0) < STATUS_AGAIN_S):
             return
         code = self.call("POST", f"/relay/rooms/room-{ch}/status", {"text": text})[0]
         if code == 404:
@@ -596,7 +596,7 @@ class Bridge:
 def ensure(bridge: "Bridge | None") -> "Bridge | None":
     """봇이 판마다 부른다 — 켜진 방이 생기면 띄우고 없어지면 내린다."""
     alive = bool(bridge) and any(t.is_alive() for t in bridge.threads)
-    if not mj.enabled_rooms():
+    if not mj.active():
         if bridge:
             bridge.stopping.set()               # 본 루프는 안 기다린다 — 넣는 중인 글이 끝날 때까지 들고만 있는다
         return bridge if alive else None

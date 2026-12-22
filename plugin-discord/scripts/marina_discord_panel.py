@@ -146,7 +146,7 @@ def new_from_text(project: str, user: str, text: str, channel: str, name: str = 
         dc = mb._dc(cfg)
         if not mb._allowed(lobby, str(lobby.get("channelId")), user, dc):
             return "새 작업을 열 권한이 없어"
-        return _open_new_task(project, text, name, dc, codex=False)
+        return _open_new_task(project, text, name, dc, codex=False, user=user)
     except ms.SessionError as exc:
         return str(exc)[:1500]
     except Exception as exc:        # 예상 밖 오류의 원문은 Discord 에 안 보인다 — 로그에만
@@ -154,7 +154,7 @@ def new_from_text(project: str, user: str, text: str, channel: str, name: str = 
         return "못 열었어 — 마리나 로그를 확인해 줘"
 
 
-def _open_new_task(project: str, text: str, name: str, dc: ms.Discord, codex: bool) -> str:
+def _open_new_task(project: str, text: str, name: str, dc: ms.Discord, codex: bool, user: str = "") -> str:
     who = (name or "형").strip() or "형"
 
     def first(ch: str) -> str:
@@ -164,7 +164,7 @@ def _open_new_task(project: str, text: str, name: str, dc: ms.Discord, codex: bo
             mid = dc.post_message(ch, f"📝 {_plain(who)[:40]}: " + _plain(text)[:1800])
         except ms.SessionError:
             pass
-        return ms.new_task_first_prompt(text, who, ch, mid)
+        return ms.new_task_first_prompt(text, who, ch, mid, str(user))
 
     slug = ms.unique_slug(project, ms.suggest_slug(text))
     with ms.launch_env_scope(None):        # 새 세션도 사람의 환경(로그인 셸)으로 — 봇의 짧은 PATH 로 뜨지 않게
@@ -183,7 +183,7 @@ def _codex_new_from_text(project: str, user: str, text: str, name: str, panel: d
     allow = [str(a) for a in cfg["projects"][project].get("allow") or []]
     if str(user) not in allow or str(user) == dc.me():
         return "새 작업을 열 권한이 없어"
-    return _open_new_task(project, text, name, dc, codex=True)
+    return _open_new_task(project, text, name, dc, codex=True, user=user)
 
 
 PANEL_EVERY = 600.0

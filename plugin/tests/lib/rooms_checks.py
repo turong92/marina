@@ -32,20 +32,22 @@ saved = {p: (home / p).read_bytes() if (home / p).exists() else None for p in ("
 OWNER, OTHER = "111", "999"
 
 
-def room(ref, ch, kind="", allow=None, **extra):
+def room(ref, ch, kind="", allow=None, top=None, **extra):
     project, task = ref.split("/")
     sd = home / "s17" / f"{project}-{task}"
     (sd / "inbox").mkdir(parents=True, exist_ok=True)
-    (sd / "access.json").write_text(json.dumps({"groups": {ch: {"requireMention": False, "allowFrom": allow or []}}}))
+    (sd / "access.json").write_text(json.dumps({"groups": {ch: {"requireMention": False, "allowFrom": [OWNER] if allow is None else allow}},
+                                                "allowFrom": top or []}))
     rec = {"project": project, "task": task, "channelId": ch, "tmux": f"s17-{project}-{task}", "stateDir": str(sd)}
     if kind:
         rec["kind"] = kind
     return dict(rec, **extra)
 
 
-recs = [room("p/a", "7001", allow=[OWNER]), room("p/cx", "7002", "codex"), room("p/gm", "7003", "gemini"),
+recs = [room("p/a", "7001"), room("p/empty", "7011", allow=[]), room("p/guest", "7012", allow=[OWNER, OTHER]),
+        room("p/top", "7013", top=[OTHER]), room("p/local", "7014", allow=[], noChannel=True), room("p/cx", "7002", "codex"), room("p/gm", "7003", "gemini"),
         room("p/arch", "7004", archived={"at": 1}), room("p/lobby", "7005", "dev-lobby"),
-        room("chat/mine", "7006", "chat", allow=[OWNER]), room("chat/open", "7010", "chat"), room("chat/shared", "7007", "chat", allow=[OTHER]),
+        room("chat/mine", "7006", "chat"), room("chat/open", "7010", "chat", allow=[]), room("chat/shared", "7007", "chat", allow=[OTHER]),
         room("chat/lobby", "7008", "chat-lobby"), room("sec/daeun", "7009", "chat")]
 ms.save_sessions(recs)
 by = {f"{r['project']}/{r['task']}": r for r in recs}
@@ -63,17 +65,41 @@ def on(spec):
 
 
 # ── 1. 묶음
-check(on(["*"]) == {"p/a", "p/cx", "p/gm"}, f"*: {on(['*'])}")
-check(on(["p/*"]) == {"p/a", "p/cx", "p/gm"}, f"p/*: {on(['p/*'])}")
+check(on(["*"]) == {"p/a", "p/cx", "p/gm", "p/local"}, f"*: {on(['*'])}")
+check(on(["p/*"]) == {"p/a", "p/cx", "p/gm", "p/local"}, f"p/*: {on(['p/*'])}")
 check(on(["chat/*"]) == {"chat/mine"}, f"chat/*: {on(['chat/*'])}")
-check(on(["*", "chat/*", "!p/a", "!p/cx"]) == {"p/gm", "chat/mine"}, f"빼기: {on(['*', 'chat/*', '!p/a', '!p/cx'])}")
+check(on(["*", "chat/*", "!p/a", "!p/cx"]) == {"p/gm", "p/local", "chat/mine"}, f"빼기: {on(['*', 'chat/*', '!p/a', '!p/cx'])}")
 check(on(["sec/*"]) == set(), f"sec/*: {on(['sec/*'])}")
 mj._refused.clear()
 err = io.StringIO()
 with contextlib.redirect_stderr(err):
     got = on(["sec/daeun", "chat/shared", "chat/open", "chat/lobby", "p/lobby", "ghost/x", "p/arch"])
-check(got == {"p/lobby", "ghost/x", "p/arch"}, f"정확한 이름: {got}")
+check(got == {"p/lobby", "p/arch"}, f"정확한 이름: {got}")
 check(all(n in err.getvalue() for n in ("sec/daeun", "chat/shared", "chat/lobby")), f"거절 로그: {err.getvalue()!r}")
+
+# 개발 방·개발 로비도 허용 목록을 본다(채널 없는 방만 예외, 기록에 없는 이름은 안 켠다)
+for ref in ("p/empty", "p/guest", "p/top", "ghost/x"):
+    check(on([ref]) == set(), f"{ref} 가 켜짐")
+check(on(["p/local"]) == {"p/local"}, "채널 없는 방")
+keep = (home / "projects.json").read_bytes()
+(home / "projects.json").write_text("{깨짐")
+check(on(["*", "p/a", "chat/mine"]) == set(), f"projects.json 못 읽으면 거절: {on(['*', 'p/a', 'chat/mine'])}")
+(home / "projects.json").write_bytes(keep)
+
+# 형은 한 사람 — 합집합이 둘 이상이면 modoriOwner 가 있어야 한다
+keep_cfg = dict(base_cfg["projects"])
+base_cfg["projects"]["q"] = {"allow": [OTHER]}
+mj._refused.clear()
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    check(on(["*", "p/a", "p/local"]) == set() and mj.owner_ids() == set(), f"형이 둘: {on(['*'])}")
+check("modoriOwner" in err.getvalue(), f"이유 로그: {err.getvalue()!r}")
+base_cfg["modoriOwner"] = OWNER
+check("p/a" in on(["*"]) and mj.owner_ids() == {OWNER}, "modoriOwner")
+base_cfg["modoriOwner"] = OTHER
+check(on(["p/a", "chat/mine"]) == set(), "modoriOwner 가 아닌 사람의 방")
+del base_cfg["modoriOwner"]
+base_cfg["projects"] = keep_cfg
 
 # 저장 전 방
 enable(["chat/*"])
@@ -107,10 +133,22 @@ mj.record_prompt(by["p/a"], tag("300", OWNER, "su", "형 지시"), "sid")
 mj.record_prompt(by["p/a"], tag("301", OTHER, "guest", "남 지시"), "sid")
 mj.record_prompt(by["p/a"], "[마리나 · 터미널] 이것 좀", "sid")
 mj.record_prompt(by["p/a"], "[마리나 · 터미널] 이것 좀", "sid")
+mj.record_prompt(by["p/a"], tag("303", OWNER, "su", "id 없는 글").replace(f' user_id="{OWNER}"', ""), "sid")
+app_mid = mj.new_mid()                  # 앱이 만든 방의 첫 지시 — 이미 모도리에 있다
+mj.bind_mid(app_mid, mj.record("7001", "owner", key="m:app", text="앱 첫 지시", origin="modori"))
+mj.record_prompt(by["p/a"], ms.new_task_first_prompt("앱 첫 지시", channel="7001", mid=app_mid), "sid")
+mj.record_prompt(by["p/a"], ms.new_task_first_prompt("버튼 지시", "su", "7001", "304", OWNER), "sid")
+# 포럼 글에 덧붙인 말
+for mid, uid, body in (("305", OWNER, "덧붙임"), ("306", OTHER, "남 덧붙임")):
+    mj.record_forum(by["p/a"], mid, uid, "su" if uid == OWNER else "guest", body)
+    mj.record_prompt(by["p/a"], f"[마리나 · 포럼 글에서] 제목 에 su(이)가 덧붙임: {body}", "sid")
 rows = {r["text"]: r for r in mj.pending("modori", rooms={"7001"})}
 check(rows.get("형 지시", {}).get("kind") == "owner", f"형 글: {list(rows)}")
 check(rows.get("guest: 남 지시", {}).get("kind") == "progress", f"남 글: {list(rows)}")
-check(rows.get("[마리나 · 터미널] 이것 좀", {}).get("kind") == "progress" and len(rows) == 3, f"방끼리 글: {list(rows)}")
+check(rows.get("su: id 없는 글", {}).get("kind") == "progress", f"id 없는 글: {list(rows)}")
+check(rows.get("버튼 지시", {}).get("kind") == "owner", f"새 작업 버튼: {list(rows)}")
+check(rows.get("덧붙임", {}).get("kind") == "owner" and rows.get("guest: 남 덧붙임", {}).get("kind") == "progress", f"포럼: {list(rows)}")
+check(rows.get("[마리나 · 터미널] 이것 좀", {}).get("kind") == "progress" and len(rows) == 7, f"방끼리 글: {list(rows)}")
 
 # ── 4. 제미나이: 턴 중간에 들어온 글
 
@@ -243,6 +281,29 @@ with ms.tmux_tick_cache():
     two = ms._tmux("capture-pane", "-p", "-t", "b").stdout
 mt._run_tmux = real_run
 check(len(calls) == 1 and one.strip() == "화면 =a:" and two.strip() == "화면 =b:", f"화면 한 번에: {calls} {one!r} {two!r}")
+
+# 새 방은 띄우기 전에 기록한다 — 먼저 뜬 MCP 가 reply 도구를 빼지 않게
+import marina_room_new as rn
+
+enable(["*"])
+seen = []
+fakes = [(ms, "tmux_start", lambda *a, **k: seen.append(any(x.get("task") == "early" for x in ms.load_sessions()))),
+         (rn, "_discord", lambda d, p: (dict(base_cfg), None)),
+         (rn, "preflight", lambda *a, **k: {"tmux": "s17-early", "stateDir": home / "s17" / "early", "channel": "early"}),
+         (rn, "_channel", lambda dc, d, record, make: record.update(channelId="7099") or "7099"),
+         (rn.mla, "worktree_create", lambda *a: home / "s17"), (rn.mrl, "lock_root", lambda r: None),
+         (rn.mec, "claude_argv", lambda *a, **k: ["claude"]), (rn.mec, "write_settings", lambda *a, **k: None),
+         (ms, "token_file", lambda *a: home / "s17" / "token")]
+real = [(o, n, getattr(o, n)) for o, n, _ in fakes]
+for o, n, f in fakes:
+    setattr(o, n, f)
+try:
+    rn.cmd_new("p", "early", start=False)
+except Exception as exc:
+    check(False, f"cmd_new: {exc!r}")
+for o, n, f in real:
+    setattr(o, n, f)
+check(seen == [True], f"띄울 때 기록: {seen}")
 
 for name, raw in saved.items():
     (home / name).unlink() if raw is None else (home / name).write_bytes(raw)
