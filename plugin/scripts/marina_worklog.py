@@ -121,7 +121,7 @@ def _text_blocks(content: Any) -> List[str]:
 
 def _is_reply_tool(name: Any) -> bool:
     n = str(name or "")
-    return "discord" in n and n.endswith("reply")
+    return n == "mcp__marina__reply" or ("discord" in n and n.endswith("reply"))
 
 
 def _claude_items(d: Dict[str, Any], ts: str, users_: List[str], seen: Optional[set] = None) -> List[Item]:

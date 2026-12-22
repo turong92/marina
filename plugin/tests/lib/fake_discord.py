@@ -95,6 +95,10 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 ch = seeded_ch.get(p[1]) or channels.get(p[1])
             self._send(200, dict(ch)) if ch else self._send(404, {"message": "Unknown Channel"}); return
+        if len(p) == 4 and p[0] == "guilds" and p[2:] == ["threads", "active"]:
+            with lock:
+                self._send(200, {"threads": [c for c in channels.values() if c.get("type") == 11]})
+            return
         if p == ["users", "@me"]:
             self._send(200, {"id": "BOT1", "bot": True}); return
         if len(p) == 3 and p[0] == "guilds" and p[2] == "roles":
@@ -159,6 +163,10 @@ class H(BaseHTTPRequestHandler):
                 ch = {"id": msg["id"], "name": body.get("name"), "type": 11, "parent_id": p[1],
                       "applied_tags": list(body.get("applied_tags") or []), "first_message": msg["content"]}
                 channels[ch["id"]] = ch
+                posted.setdefault(ch["id"], []).append(msg)
+            if (state / "lose_thread").exists():          # 글은 만들어졌는데 응답을 못 받음
+                (state / "lose_thread").unlink()
+                self._send(500, {"message": "lost"}); return
             self._send(201, dict(ch, message=msg)); return
         if len(p) == 3 and p[0] == "channels" and p[2] == "threads":      # 머리 메시지 없는 주제 스레드(open_thread)
             if (state / "no_threads").exists():

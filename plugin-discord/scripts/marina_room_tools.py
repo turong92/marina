@@ -525,6 +525,7 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
     """채팅·개발 세션 MCP 도구. 실패는 SessionError."""
     import marina_hooks_activity as mha
     import marina_guards as mgd
+    import marina_journal as mj
     import marina_session as ms
     import marina_engine
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
@@ -532,6 +533,10 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
     eng = marina_engine.engine_of(rec)
     if name in {t["name"] for t in eng.DISCORD_TOOLS}:      # 공식 플러그인이 없는 엔진(코덱스)만 이 서버가 답·반응 도구를 받는다
         return eng.discord_tool(rec, name, args)
+    if name == "reply" and rec and mj.enabled(str(rec.get("channelId") or "")):   # 켜진 클로드 방 — 닫기·완료 표시는 PostToolUse 훅
+        import marina_discord_tools as dt
+        token = ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or "")))
+        return dt._reply(rec, ms.Discord(token), token, args, close=False)
     if name == "ask_terminal":
         sdir = os.environ.get("DISCORD_STATE_DIR") or ""
         rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)

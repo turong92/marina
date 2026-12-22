@@ -127,6 +127,23 @@ def adopt_live_session_id(rec: dict[str, Any]) -> str:
     return _record_session_id(rec, newest.stem)
 
 
+def _failed_uses(lines: list[str], chans: "set[str]") -> "set[str]":
+    """실패한 도구 호출 id — 켜진 방에서만(실패한 reply 는 답이 아니다). 꺼진 방은 빈 집합(그대로)."""
+    import marina_journal as mj
+    if not any(mj.enabled(c) for c in chans):
+        return set()
+    out: "set[str]" = set()
+    for raw in lines:
+        if '"is_error"' not in raw:
+            continue
+        try:
+            c = (json.loads(raw).get("message") or {}).get("content")
+        except (ValueError, AttributeError):
+            continue
+        out |= {str(b.get("tool_use_id")) for b in c or [] if isinstance(b, dict) and b.get("is_error")} if isinstance(c, list) else set()
+    return out
+
+
 def unanswered(transcript: Path) -> bool:
     """기록이 'Discord 로 받은 지시 → (답장 도구 없이) 끝' 으로 끝났나 — 재시작으로 턴이 끊긴 흔적."""
     import marina_room_threads as mth
@@ -135,6 +152,7 @@ def unanswered(transcript: Path) -> bool:
         lines = transcript.read_bytes()[-1_000_000:].decode("utf-8", "replace").splitlines()
     except OSError:
         return False
+    failed = _failed_uses(lines, {m for raw in lines for m in re.findall(r'chat_id=\\?"(\d+)', raw)})
     pending = False
     for raw in lines:
         try:
@@ -148,7 +166,8 @@ def unanswered(transcript: Path) -> bool:
             if texts:
                 pending = bool(mth._CHANNEL_TAG.search("\n".join(texts)))
         elif row.get("type") == "assistant" and isinstance(c, list):
-            if any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == mru._REPLY_TOOL for b in c):
+            if any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in mru._REPLY_TOOLS
+                   and b.get("id") not in failed for b in c):
                 pending = False
     return pending
 
@@ -165,6 +184,7 @@ def transcript_unanswered_mid(transcript: Path, channel: Any) -> str:
         return ""
     pend: dict[str, str] = {}       # chat_id → 아직 답 없는 그 채널의 마지막 지시
     chans = mth._chans(channel)
+    failed = _failed_uses(lines, chans)
     for raw in lines:
         try:
             row = json.loads(raw)
@@ -181,7 +201,8 @@ def transcript_unanswered_mid(transcript: Path, channel: Any) -> str:
                     pend[m.group(1)] = m.group(2)
         elif row.get("type") == "assistant" and isinstance(c, list):
             for b in c:
-                if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == mru._REPLY_TOOL):
+                if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in mru._REPLY_TOOLS
+                        and b.get("id") not in failed):
                     continue
                 inp = b.get("input") if isinstance(b.get("input"), dict) else {}
                 cid = str((inp or {}).get("chat_id") or "")

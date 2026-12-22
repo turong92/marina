@@ -154,7 +154,7 @@ def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
     import marina_session as ms
     s = ms._session_from_env()
     inp = payload.get("tool_input") or {}
-    if not s or s.get("kind") in mru.CHAT_KINDS or payload.get("tool_name") != mru._REPLY_TOOL or not isinstance(inp, dict):
+    if not s or s.get("kind") in mru.CHAT_KINDS or payload.get("tool_name") not in mru._REPLY_TOOLS or not isinstance(inp, dict):
         return None
     deny = _outgoing_guard(mru._REPLY_TOOL, inp, s)      # 영어 답장은 한 번 돌려보낸다(2026-12-07)
     if deny:
@@ -164,7 +164,8 @@ def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
         mid = _inferred_reply_to(s, payload)
         if mid:
             new["reply_to"] = mid
-    real = mj.real_id(new["reply_to"]) if new.get("reply_to") else None      # 모도리 지시의 id → 디코 글(아직 없으면 답장 표시 없이)
+    mine = payload.get("tool_name") == mru._MARINA_REPLY      # marina reply 는 도구·통이 디코 id 로 바꾼다
+    real = mj.real_id(new["reply_to"]) if new.get("reply_to") and not mine else None      # 모도리 지시의 id → 디코 글(아직 없으면 답장 표시 없이)
     if real:
         new["reply_to"] = real
     elif real == "":

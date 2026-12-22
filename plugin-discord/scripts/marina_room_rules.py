@@ -136,6 +136,9 @@ CHAT_TOOLS = "WebSearch,WebFetch,Read,Write,Edit,Glob,Grep"
 
 
 _REPLY_TOOL = "mcp__plugin_discord_discord__reply"
+_MARINA_REPLY = "mcp__marina__reply"          # 켜진 방의 답 도구(기록 먼저)
+_REPLY_TOOLS = (_REPLY_TOOL, _MARINA_REPLY)   # 답으로 치는 도구 전부
+_REPLY_MATCHER = "|".join(_REPLY_TOOLS)
 
 
 CHAT_RULES = (
@@ -221,3 +224,14 @@ LOBBY_RULES = (
     "- 결과(방 링크)는 discord reply 로 쉬운 말로 알린다. 사용법을 물으면 짧게 설명한다.\n"
     "- 그 밖의 부탁(검색·파일 등)은 새 방을 열어서 거기서 하라고 안내한다."
 )
+
+MODORI_REPLY_RULE = (
+    "- 이 방의 답은 marina MCP 의 reply 도구(mcp__marina__reply, 인자는 discord reply 와 같다)로 보낸다 — "
+    "위의 'discord reply' 는 이 도구를 말해. discord 플러그인 도구가 없거나 실패해도 marina reply 를 써. "
+    "결과가 '남겼어' 면 전해진 것이니 다시 보내지 마.\n")
+
+
+def modori_rule(project: str, task: str) -> str:
+    """켜진 방이면 지침에 덧붙일 줄. 꺼진 방은 빈 글."""
+    import marina_journal as mj
+    return "\n" + MODORI_REPLY_RULE if f"{project}/{task}" in mj.enabled_rooms() else ""

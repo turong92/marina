@@ -323,4 +323,6 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/b
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/offline_checks.py" || fail "offline"
 # ── 디코 내보내기 통, 형의 글·새 세션 기록 먼저
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/outbox_checks.py" "$FD" || fail "outbox"
+# ── marina reply 도구와 훅
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/reply_checks.py" "$FD" || fail "reply"
 echo "PASS test-session-say"

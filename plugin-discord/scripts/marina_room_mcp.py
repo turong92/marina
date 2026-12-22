@@ -5,6 +5,7 @@ from typing import Any
 from pathlib import Path
 import marina_daemon as mdm
 import marina_room_tools as mrt
+import marina_journal as mj
 import io
 import itertools
 import json
@@ -26,8 +27,11 @@ def chat_tools_for(rec: "dict[str, Any] | None") -> list[dict[str, Any]]:
     room_only = ("take_attachment", "make_image", "make_pdf", "remind_at", "remind_list", "remind_cancel")
     tools = [t for t in mrt._CHAT_TOOLS_MCP if chat or t["name"] not in room_only]
     import marina_engine
-    tools += marina_engine.engine_of(rec).DISCORD_TOOLS      # 코덱스 방엔 공식 Discord 플러그인이 없다 — 답·반응·고치기·이력·첨부 받기를 이 서버가 맡는다
-    return tools
+    mine = marina_engine.engine_of(rec).DISCORD_TOOLS        # 코덱스 방엔 공식 Discord 플러그인이 없다 — 답·반응·고치기·이력·첨부 받기를 이 서버가 맡는다
+    if not mine and rec and mj.enabled(str(rec.get("channelId") or "")):
+        import marina_discord_tools as dt      # 클로드 방도 켜져 있으면 reply — 플러그인이 없거나 디코가 죽어도 답이 기록된다
+        mine = dt.DISCORD_TOOLS[:1]
+    return tools + mine
 
 
 def mcp_chat(stdin: Any = None, stdout: Any = None) -> None:

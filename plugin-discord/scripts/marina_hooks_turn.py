@@ -65,7 +65,7 @@ def last_reply_id(transcript: Path) -> str:
         for b in content:
             if not isinstance(b, dict):
                 continue
-            if b.get("type") == "tool_use" and b.get("name") == mru._REPLY_TOOL:
+            if b.get("type") == "tool_use" and b.get("name") in mru._REPLY_TOOLS:
                 reply_uses.add(str(b.get("id")))
             elif b.get("type") == "tool_result" and str(b.get("tool_use_id")) in reply_uses:
                 for t in ([b["content"]] if isinstance(b.get("content"), str) else

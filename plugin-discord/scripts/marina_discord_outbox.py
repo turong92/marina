@@ -66,14 +66,14 @@ class Outbox:
             try:
                 posted = _send(line)
             except mst.DiscordError as exc:
-                if 400 <= exc.code < 500 and exc.code != 429:
+                if 400 <= exc.code < 500 and exc.code not in (401, 429):   # 401 = 로그인 문제, 답을 버리지 않는다
                     _give_up(line, f"{exc.code} {exc}")
                     continue
                 mj.mark("discord", line["id"], False, str(exc))
                 return
             except Exception as exc:
                 code = getattr(exc, "code", 0)        # multipart 업로드의 urllib HTTPError
-                if isinstance(code, int) and 400 <= code < 500 and code != 429:
+                if isinstance(code, int) and 400 <= code < 500 and code not in (401, 429):
                     _give_up(line, f"{code} {exc}")
                     continue
                 mj.mark("discord", line["id"], False, f"{type(exc).__name__}: {exc}")
@@ -119,26 +119,46 @@ def _send(line: dict[str, Any]) -> str:
     if body is None:
         return ""
     dc = _client(rec)
-    path = f"/channels/{ch}/messages"
-    if time.time() - line["at"] > NONCE_S:            # nonce 가 못 거르는 옛 글 — 늦은 성공이 있었나
-        found = _already(dc, path, line, mark)
-        if found:
-            return found
+    chat = str(data.get("chat") or ch)                # 스레드에 단 답
+    path = f"/channels/{chat}/messages"
+    old = time.time() - line["at"] > NONCE_S          # nonce 가 못 거르는 옛 글 — 늦은 성공이 있었나
+    found = _already(dc, path, line, mark) if old else ""
     nonce = mj.stamp(line["id"])
-    if files:
+    first = found
+    if found:
+        pass
+    elif files:
         import marina_session as ms
         import marina_share
         token = ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or "")))
         ref = str((body.pop("message_reference", None) or {}).get("message_id") or "")
-        made = marina_share.upload_message(dc.base, token, ch, body["content"], files, reply_to=ref)
+        made = marina_share.upload_message(dc.base, token, chat, body["content"], files, reply_to=ref)
+        first = str((made or {}).get("id") or "")
     else:
-        made = dc._req("POST", path, {**nonce, **body})
-    first = str((made or {}).get("id") or "")
+        first = str((dc._req("POST", path, {**nonce, **body}) or {}).get("id") or "")
     if kind == "reply":
         for i in range(CHUNK, len(line["text"]), CHUNK):
-            dc._req("POST", path, {"content": line["text"][i:i + CHUNK], "allowed_mentions": {"parse": []},
+            part = line["text"][i:i + CHUNK]
+            if old and _already(dc, path, line, part):
+                continue
+            dc._req("POST", path, {"content": part, "allowed_mentions": {"parse": []},
                                    "nonce": f"{nonce.get('nonce', '')[:20]}.{i // CHUNK}", "enforce_nonce": True})
+        done = str(data.get("done") or "")
+        if done:
+            _close(rec, dc, done, line["text"])
     return first
+
+
+def _close(rec: dict[str, Any], dc: Any, mid: str, text: str) -> None:
+    """늦게 올라간 답의 지시를 닫는다 — 실패해도 답은 이미 나갔으니 다시 보내지 않는다."""
+    try:
+        import marina_forum
+        import marina_hooks_stop
+        sd = Path(str(rec["stateDir"]))
+        marina_forum.complete_post(dc, sd, mid, text)
+        marina_hooks_stop.close_instruction(rec, sd, dc, mid)
+    except Exception as exc:
+        sys.stderr.write(f"marina_discord_outbox: 지시 {mid} 닫기 실패: {type(exc).__name__}: {exc}\n")
 
 
 def _already(dc: Any, path: str, line: dict[str, Any], mark: str) -> str:

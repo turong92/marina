@@ -11,6 +11,8 @@ import shlex
 import sys
 import time
 
+import marina_room_rules as mru
+import marina_journal as mj
 import marina_engine_claude_transcript as mect      # 기록 읽기 — 어댑터는 부를 때 mect.X 로 찾는다(시험이 mect.X 를 갈아 끼운다)
 
 NAME = "claude"
@@ -337,7 +339,7 @@ def claude_argv(project: str, task: str, resume: bool = False, session_id: str =
     elif resume:
         argv.append("--continue")
     argv += ["--channels", ms.PLUGIN, *_remote_control(project, task),
-             "--append-system-prompt", ms.CHANNEL_RULES,
+             "--append-system-prompt", ms.CHANNEL_RULES + mru.modori_rule(project, task),
              "--mcp-config", str(ms.state_dir(project, task) / "mcp.json"),   # share_file(결과물 → #자료실)
              # AskUserQuestion 은 켠다 — 질문이 채널에 버튼으로 뜬다(봇 3단계, marina_discord_ask)
              "--settings", str(ms.state_dir(project, task) / "settings.json")]
@@ -378,7 +380,7 @@ def chat_argv(project: str, task: str, session_id: str, resume: bool = False, fr
              "--permission-mode", "dontAsk",
              "--tools", ms.CHAT_TOOLS,
              "--add-dir", str(sdir / "inbox"),
-             "--append-system-prompt", ms.CHAT_RULES + room_rules(room_dir),
+             "--append-system-prompt", ms.CHAT_RULES + room_rules(room_dir) + mru.modori_rule(project, task),
              "--mcp-config", str(sdir / "mcp.json"),     # 마리나 도구(채팅: share_file, 로비: open_chat)
              "--settings", str(sdir / "settings.json"),
              "--disallowedTools", "AskUserQuestion"]
@@ -493,6 +495,9 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
     cmd = shlex.join(ms._hook_entry(fast=True) + ["hook-stop"]) + " || true"
     settings = {"enabledPlugins": {"discord@claude-plugins-official": True},
                 "hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 15}]}]}}
+    on = any(str(s.get("stateDir")) == str(sdir) and mj.enabled(str(s.get("channelId"))) for s in ms.load_sessions())
+    replies = mru._REPLY_MATCHER if on else mru._REPLY_TOOL          # 꺼진 방 설정은 전과 같다
+    mine = [mru._MARINA_REPLY] if on else []
     if chat_root is not None:
         # 플러그인은 첨부 경로에서 자기 상태 폴더만 막는다 — 폴더 밖 파일은 훅으로 막는다(실측).
         guard = shlex.join(ms._hook_entry(fast=True) + ["hook-chat-guard",
@@ -504,6 +509,7 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
             "allow": ["Read", "Glob", "Grep", "Write", "Edit", "WebSearch", "WebFetch"]
                      + [f"mcp__plugin_discord_discord__{t}" for t in
                         ("reply", "react", "edit_message", "fetch_messages", "download_attachment")]
+                     + mine
                      + (["mcp__marina__open_chat", "mcp__marina__list_chats"] if lobby
                         else ["mcp__marina__share_file", "mcp__marina__progress", "mcp__marina__take_attachment",
                               "mcp__marina__make_image", "mcp__marina__make_pdf", "mcp__marina__open_thread",
@@ -513,7 +519,7 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
         if not lobby:      # 로비는 방 도구를 안 받는다 — dev-lobby 의 chat_root(inbox)는 Discord 첨부라 외부 입력이 권한 목록에 닿으면 안 된다
             # 와일드카드가 dontAsk 에서 통한다는 건 실측(2026-10-15, 더미 서버: allow 비면 거절, mcp__x__* · mcp__x 둘 다 통과)
             settings["permissions"]["allow"] += [f"mcp__{n}__*" for n in ms.room_mcp_servers(chat_root)]
-        settings["hooks"]["PreToolUse"] = [{"matcher": f"{ms._REPLY_TOOL}|WebFetch|Write|Edit|Read|Glob|Grep",
+        settings["hooks"]["PreToolUse"] = [{"matcher": f"{replies}|WebFetch|Write|Edit|Read|Glob|Grep",
                                             "hooks": [{"type": "command", "command": guard, "timeout": 15}]}]
     # 작업 중 표시: 도구를 쓸 때마다 채널에 '입력 중…'(8초에 한 번) — 👀 만으론 진행 여부를 알 수 없다(형 요청)
     typing = shlex.join(ms._hook_entry(fast=True) + ["hook-typing"]) + " || true"
@@ -541,17 +547,17 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
                                             "hooks": [{"type": "command", "command": rm_hook, "timeout": 10}]})
     # 답장 = 끝 표시: reply_to 가 빠지면 훅이 채운다(규칙만으론 잊는다, 실사용)
     reply_hook = shlex.join(ms._hook_entry(fast=True) + ["hook-reply-to"]) + " || true"
-    settings["hooks"]["PreToolUse"].append({"matcher": ms._REPLY_TOOL,
+    settings["hooks"]["PreToolUse"].append({"matcher": replies,
                                             "hooks": [{"type": "command", "command": reply_hook, "timeout": 10}]})
     # 답이 나가면 그 지시의 포럼 글을 완료로 — 답 본문을 글에 복사하고 닫는다(Discord 왕복이라 넉넉한 제한)
     done_hook = shlex.join(ms._hook_entry(fast=True) + ["hook-reply-done"]) + " || true"
     settings["hooks"].setdefault("PostToolUse", []).append(
-        {"matcher": ms._REPLY_TOOL, "hooks": [{"type": "command", "command": done_hook, "timeout": 20}]})
+        {"matcher": replies, "hooks": [{"type": "command", "command": done_hook, "timeout": 20}]})
     if chat_root is None:
         settings["hooks"]["Stop"].append({"hooks": [{"type": "prompt", "prompt": ms.STOP_CHECK_PROMPT, "timeout": 30}]})
         settings["hooks"]["SubagentStop"] = [{"hooks": [{"type": "prompt", "prompt": ms.SUBAGENT_STOP_CHECK_PROMPT, "timeout": 30}]}]
         # 개발 세션: share_file 만 더한다(권한 모드는 형 설정 그대로 — 이 도구만 허용 목록에)
-        settings["permissions"] = {"allow": ["mcp__marina__share_file", "mcp__marina__progress", "mcp__marina__ask_terminal"]}
+        settings["permissions"] = {"allow": ["mcp__marina__share_file", "mcp__marina__progress", "mcp__marina__ask_terminal", *mine]}
         entry = ms._hook_entry(fast=True)
         mcp = {"mcpServers": {"marina": {"command": entry[0], "args": entry[1:] + ["mcp-chat"]}}}
         (sdir / "mcp.json").write_text(json.dumps(mcp, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 from pathlib import Path
 import marina_discord_rest as mdr
+import hashlib
 import json
 import re
 import sys
@@ -121,12 +122,29 @@ def forget_forum_post(tid: str) -> None:
     _update_forum_posts(lambda posts: posts.pop(tid, None) is not None and None)
 
 
+def _find_forum_post(dc: "Discord", cfg: dict[str, Any], fid: str, first: str) -> "dict[str, Any] | None":
+    """앞서 만들기를 시도한 지시의 글이 이미 있나 — 첫 글의 원래 메시지 링크로 알아본다."""
+    got = dc._req("GET", f"/guilds/{cfg['guildId']}/threads/active") or {}
+    mine = [t for t in got.get("threads") or [] if str(t.get("parent_id")) == str(fid)]
+    link = first.split("\n", 1)[0]
+    for t in sorted(mine, key=lambda t: int(t["id"]), reverse=True)[:10]:
+        try:
+            msg = dc._req("GET", f"/channels/{t['id']}/messages/{t['id']}") or {}
+        except mst.DiscordError:
+            continue
+        if str(msg.get("content") or "").split("\n", 1)[0] == link:
+            return t
+    return None
+
+
 def _create_forum_post(dc: "Discord", cfg: dict[str, Any], rec: dict[str, Any], mid: str, text: str) -> str:
     """지시 하나의 포럼 글을 만든다 — 제목 [task] 지시 첫 줄, 첫 글 = 원래 메시지 링크 + 본문, 태그 진행중.
     형 메시지에는 알림 없는 답으로 글 링크만 남긴다. 포럼이나 글을 못 만들면(권한·커뮤니티 아닌 서버 등) ""
     를 돌려 부르는 쪽이 옛 스레드로 가게 한다 — 진행이 사라지지 않는 게 우선."""
     import marina_session as ms
     room = str(rec.get("channelId") or "")
+    quick = mj.enabled(room)
+    posting = False
     try:
         fid, tags = mdr.ensure_forum(dc, cfg, rec)
         try:
@@ -136,12 +154,19 @@ def _create_forum_post(dc: "Discord", cfg: dict[str, Any], rec: dict[str, Any], 
         lines = [ln.strip() for ln in (body or text).splitlines() if ln.strip()] or [text]
         title = f"[{rec.get('task')}] {' '.join(lines[0].split())}"[:100]
         first = f"https://discord.com/channels/{cfg['guildId']}/{room}/{mid}\n" + "\n".join(lines[:6])[:1500]
-        made = dc._req("POST", f"/channels/{fid}/threads", {
+        tried = f"forum:{room}:{mid}"
+        made = _find_forum_post(dc, cfg, fid, first) if quick and mj.meta_get(tried) else None
+        if quick:
+            mj.meta_set(tried, "1")
+        posting = True
+        made = made or dc._req("POST", f"/channels/{fid}/threads", {
             "name": title, "auto_archive_duration": 60,
             "applied_tags": [tags["진행중"]] if "진행중" in tags else [],
             "message": {"content": first, "flags": 4096, "allowed_mentions": {"parse": []}}})
         tid = str(made["id"])
-    except (mst.SessionError, KeyError, TypeError, OSError):      # 진행이 사라지는 것보다 옛 스레드가 낫다 — 쓰기 실패도 같이
+    except (mst.SessionError, KeyError, TypeError, OSError) as exc:      # 진행이 사라지는 것보다 옛 스레드가 낫다 — 쓰기 실패도 같이
+        if quick and posting and isinstance(exc, mst.SessionError) and getattr(exc, "code", 500) >= 500:
+            raise                   # 만들어졌는지 모른다 — 옛 스레드로 가지 말고 통이 확인하고 다시
         return ""
     remember_forum_post(tid, {"ref": f"{rec.get('project')}/{rec.get('task')}", "mid": mid, "channelId": room,
                               "sessionId": mth._live_sid(rec)})         # 이 지시를 받은 대화 — 나중에 이 글에 덧붙이면 그 대화로 돌아간다
@@ -425,8 +450,10 @@ def _progress_line(dc: "Discord", sd: Path, project: str, tid: str, mid: str, te
             e = {"msg": "", "tid": tid, "lines": [text[:PROGRESS_LINE_MAX]], "t0": time.time(), "project": project}
             res = "gone"
         if res == "gone":
-            made = dc._req("POST", f"/channels/{tid}/messages",
-                           {"content": _progress_text(e), "flags": 4096, "allowed_mentions": {"parse": []}})   # 4096 = 알림 없이
+            body = {"content": _progress_text(e), "flags": 4096, "allowed_mentions": {"parse": []}}   # 4096 = 알림 없이
+            if strict:      # 켜진 방 — 응답을 잃고 다시 보내도 디코가 하나로 본다
+                body.update(nonce="f" + hashlib.sha1(f"{tid}:{mid}".encode()).hexdigest()[:22], enforce_nonce=True)
+            made = dc._req("POST", f"/channels/{tid}/messages", body)
             e["msg"] = str((made or {}).get("id") or "")
         live.pop(mid, None)
         live[mid] = e

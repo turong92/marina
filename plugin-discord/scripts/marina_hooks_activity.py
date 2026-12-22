@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import marina_room_store as mst
+import marina_room_rules as mru
 
 
 _TEST_CMD = re.compile(r"\b(pytest|run-affected|test-[\w-]+\.sh|npm (run )?test|gradlew\b.*\btest|jest|vitest|go test|cargo test)")
@@ -38,7 +39,7 @@ def tool_activity(tool: str, inp: dict[str, Any]) -> tuple[str, str, str]:
         return "🌐", "웹 보는 중", urllib.parse.urlsplit(url).hostname or str(inp.get("query") or "")[:40]
     if tool in ("Agent", "Task"):
         return "🤖", "하위 작업 맡김", str(inp.get("description") or "")[:40]
-    if tool.startswith("mcp__plugin_discord_discord__"):
+    if tool.startswith("mcp__plugin_discord_discord__") or tool == mru._MARINA_REPLY:
         return "💬", "답장 쓰는 중", ""
     return "⚙️", "작업 중", tool.replace("mcp__", "")[:40]
 

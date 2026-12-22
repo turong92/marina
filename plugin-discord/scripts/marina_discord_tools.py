@@ -8,6 +8,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ import marina_room_mcp as mmc
 import marina_forum as mfo
 import marina_hooks_stop as mhs
 import marina_room_store as mst
+import marina_room_threads as mth
 
 
 
@@ -127,35 +129,64 @@ def _default_reply_to(rec: dict[str, Any], chat_id: str) -> str:
     return ids[-1] if ids else ""
 
 
-def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, Any]) -> str:
+def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, Any], close: bool = True) -> str:
+    """close = 답한 지시를 여기서 닫는다(클로드는 PostToolUse 훅이 한다).
+    켜진 방은 이 방 채널이면 기록 → 디코 통 — 디코가 불통이어도 성공이고 통이 나중에 올린다."""
     sd = Path(str(rec["stateDir"]))
     chat_id, text = str(args.get("chat_id") or ""), str(args.get("text") or "")
-    _gate(dc, sd, chat_id)
+    room = str(rec.get("channelId") or "")
+    on = mj.enabled(room)
+    own = on and chat_id in mth.room_chans(rec)
+    if not own:                       # 이 방 채널·스레드는 디코에 묻지 않아도 안다
+        _gate(dc, sd, chat_id)
     files = _check_files(args.get("files"), sd)
-    reply_to = str(args.get("reply_to") or "") or _default_reply_to(rec, chat_id)
+    reply_to = str(args.get("reply_to") or "") or (_default_reply_to(rec, chat_id) if close else "")   # 클로드는 훅이 채운다
+    mid = mj.alias(reply_to) if on and reply_to else reply_to        # 방이 그 지시를 아는 id
     chunks = _chunks(text)
     ids: list[str] = []
-    try:
-        for i, part in enumerate(chunks):
-            ref = ("" if i else reply_to if (real := mj.real_id(reply_to)) is None else real) if reply_to else ""
-            if i == 0 and files:
-                sent = marina_share.upload_message(dc.base, token, chat_id, part, files, reply_to=ref)
-            else:
-                body: dict[str, Any] = {"content": part, "allowed_mentions": {"parse": []}}
-                if ref:
-                    body["message_reference"] = {"message_id": ref, "fail_if_not_exists": False}
-                sent = dc._req("POST", f"/channels/{chat_id}/messages", body)
-            ids.append(str((sent or {}).get("id") or ""))
-    except (mst.SessionError, urllib.error.URLError, OSError) as exc:
-        raise mst.SessionError(f"reply 가 {len(chunks)}조각 중 {len(ids)}조각을 보낸 뒤 실패: {exc}")
-    if reply_to:
-        mst._write_json(sd / "replied.json", {"mid": reply_to, "at": time.time()})
-        try:                                   # 답한 지시는 그 자리에서 닫는다 — 코덱스 턴은 끝나지 않을 수 있다
-            mfo.complete_post(dc, sd, reply_to, text)        # 포럼 글이면 답을 복사하고 완료·닫기(옛 스레드면 아무것도 안 함)
-            mhs.close_instruction(rec, sd, dc, reply_to)
-        except Exception:
-            pass
-    mj.record_reply(rec, chat_id, ids[0] if ids else "", text, [str(f) for f in files], reply_to, str(rec.get("sessionId") or ""))
+    line = None
+    if own:
+        line = mj.record(room, "reply", key=f"r:{uuid.uuid4().hex}", text=text, files=[str(f) for f in files],
+                         reply_to=mid, sid=str(rec.get("sessionId") or ""), data={"chat": chat_id, "done": mid})
+        mj.quick(dc, room)
+    if mj.claim(line):
+        nonce = mj.stamp(line)
+        try:
+            for i, part in enumerate(chunks):
+                ref = ("" if i else reply_to if (real := mj.real_id(reply_to)) is None else real) if reply_to else ""
+                if i == 0 and files:
+                    sent = marina_share.upload_message(dc.base, token, chat_id, part, files, reply_to=ref)
+                else:
+                    body: dict[str, Any] = {"content": part, "allowed_mentions": {"parse": []}}
+                    if nonce:
+                        body.update(nonce, nonce=nonce["nonce"] if not i else f"{nonce['nonce'][:20]}.{i}")
+                    if ref:
+                        body["message_reference"] = {"message_id": ref, "fail_if_not_exists": False}
+                    sent = dc._req("POST", f"/channels/{chat_id}/messages", body)
+                ids.append(str((sent or {}).get("id") or ""))
+        except (mst.SessionError, urllib.error.URLError, OSError) as exc:
+            code = getattr(exc, "code", 0)
+            never = isinstance(code, int) and 400 <= code < 500 and code not in (401, 429)   # 다시 해도 안 된다
+            if line is None or never:
+                mj.sent(line)                 # 실패라고 말한 답을 통이 나중에 올리지 않는다
+                raise mst.SessionError(f"reply 가 {len(chunks)}조각 중 {len(ids)}조각을 보낸 뒤 실패: {exc}")
+            mj.retry(line)
+        else:
+            mj.sent(line, ids[0])
+    delivered = len(ids) == len(chunks)
+    if mid:
+        mst._write_json(sd / "replied.json", {"mid": mid, "at": time.time()})
+        if close and delivered:                # 못 보냈으면 통이 올린 뒤 닫는다
+            try:                               # 답한 지시는 그 자리에서 닫는다 — 코덱스 턴은 끝나지 않을 수 있다
+                mfo.complete_post(dc, sd, mid, text)        # 포럼 글이면 답을 복사하고 완료·닫기(옛 스레드면 아무것도 안 함)
+                mhs.close_instruction(rec, sd, dc, mid)
+            except Exception:
+                pass
+    if not delivered:
+        return "남겼어(디코에는 지금 못 보냈어 — 되는 대로 올라가). 다시 보내지 마"
+    if line is None:
+        mj.record_reply(rec, chat_id, ids[0] if ids else "", text, [str(f) for f in files], reply_to,
+                        str(rec.get("sessionId") or ""))
     return f"sent (id: {ids[0]})" if len(ids) == 1 else f"sent {len(ids)} parts (ids: {', '.join(ids)})"
 
 

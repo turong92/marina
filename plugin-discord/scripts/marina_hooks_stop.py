@@ -216,13 +216,18 @@ def hook_reply_done(payload: dict[str, Any]) -> None:
     import marina_session as ms
     s = ms._session_from_env()
     inp = payload.get("tool_input") or {}
-    if not s or payload.get("tool_name") != mru._REPLY_TOOL or not isinstance(inp, dict):
+    if not s or payload.get("tool_name") not in mru._REPLY_TOOLS or not isinstance(inp, dict):
         return
     # PostToolUse 의 tool_input 에 PreToolUse 가 채운 reply_to 가 안 올 수 있다 — 같은 규칙으로 다시 정한다
     mid = str(inp.get("reply_to") or "") or (mgd._inferred_reply_to(s, payload) if s.get("kind") not in mru.CHAT_KINDS else "")
     mid = mj.alias(mid)
-    mj.record_reply_hook(s, payload, mid)
+    if payload.get("tool_name") == mru._MARINA_REPLY:      # 기록은 도구가 했다. 못 보낸 답은 통이 올리고 닫는다
+        if "sent " not in json.dumps(payload.get("tool_response"), ensure_ascii=False):
+            return
+    else:
+        mj.record_reply_hook(s, payload, mid)
     if not mid:
         return
-    mfo.complete_post(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(s.get("project") or "")))),
+    dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(s.get("project") or ""))))
+    mfo.complete_post(mj.quick(dc, str(s.get("channelId") or "")),
                   Path(str(s["stateDir"])), mid, str(inp.get("text") or ""))

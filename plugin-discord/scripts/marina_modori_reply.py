@@ -25,6 +25,8 @@ from marina_discord_wake import MODORI_TELL_MARK as TELL_MARK      # Discord 줄
 TELL_MAX = 1200          # room-send 와 같은 상한 — 넘으면 자르지 않고 거절
 TELL_WAIT_S = 80.0       # 떠 있는 클로드 방이 쉬길 기다리는 최대 — 부르는 쪽 Bash 제한(120초) 안에 끝나 실패 표시까지 하게
 TELL_BUSY_AFTER_S = 40.0     # 그래도 바쁘면 빈 입력창에 친다 — 클로드는 일하는 중 친 글을 대기열로 받는다
+TELL_NOTE_ON = ("[마리나] 위 글은 형이 모도리 앱에서 보낸 지시야(모도리 비서가 전달). "
+                "형 지시로 처리하고 답은 평소처럼 reply 도구로 이 채널(chat_id={ch}, reply_to={mid})에.")
 TELL_NOTE = ("[마리나] 위 글은 형이 모도리 앱에서 보낸 지시야(모도리 비서가 전달, Discord 채널에도 같은 글이 올라가 있어). "
              "형 지시로 처리하고 답은 평소처럼 Discord reply 로 이 채널(chat_id={ch}, reply_to={mid})에.")
 DONE_WORDS = ("골랐어", "다 골랐어")
@@ -137,7 +139,7 @@ def _channel_tag(ch: str, mid: str, body: str) -> str:
     body = re.sub(r"(?i)<(/?channel)", "<\u200b\\1", body)
     # 머리의 📱+글 id 는 코덱스·제미나이 전달 확인 표식(첫 따옴표 앞까지)이 다른 Discord 글과 겹치지 않게(재리뷰 I5)
     return (f'📱 {mid} <channel source="plugin:discord:discord" chat_id="{ch}" message_id="{mid}" user="형" ts="{ts}"> {body} </channel> '
-            + TELL_NOTE.format(ch=ch, mid=mid))
+            + (TELL_NOTE_ON if mj.enabled(ch) else TELL_NOTE).format(ch=ch, mid=mid))
 
 
 def _put(rec: dict[str, Any], name: str, text: str) -> str:

@@ -193,7 +193,7 @@ ms.hook_reply_done({"tool_name": ms._REPLY_TOOL, "tool_input": {"chat_id": ch, "
 ms.hook_reply_done({"tool_name": ms._REPLY_TOOL, "tool_input": {"chat_id": "42", "text": "딴 채널"}, "tool_response": "sent (id: 403)"})
 check(len(rows("kind='reply'")) == 1, "실패한 답·남의 채널은 안 적는다")
 out = mdt._reply(rec, ms.Discord("test-token"), "test-token", {"chat_id": ch, "text": "코덱스 답", "reply_to": "201"})
-r = one("d:m-sent")
+r = next(iter(rows("kind='reply' AND discord_id='m-sent'")), None)        # 기록 먼저 — 열쇠는 r:…
 check("sent (id: m-sent)" == out and r and r["kind"] == "reply" and r["text"] == "코덱스 답" and r["reply_to"] == "201", f"코덱스 답: {out} {r}")
 
 # ── 진행
