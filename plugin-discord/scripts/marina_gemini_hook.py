@@ -82,7 +82,12 @@ def _session_start(rec: "dict[str, Any]", payload: "dict[str, Any]") -> None:
 def _pre_invocation(rec: "dict[str, Any]", payload: "dict[str, Any]") -> "dict[str, Any]":
     """이어가기(--conversation)는 첫 지시(-i)가 없어 방 규칙이 안 들어간다 — 첫 호출에 systemMessage 로 한 번 넣는다.
     첫 지시에 규칙이 이미 붙어 있으면(새 대화) 넣지 않는다. 대화마다 한 번(systemMessage 는 대화 기록에 남는다)."""
-    if payload.get("invocationNum") != 0 or _other_conv(rec, str(payload.get("conversationId") or "")):
+    if payload.get("invocationNum") != 0:      # 턴 중간에 입력창에 들어온 글도 형 글이다(같은 글은 한 번만 적힌다)
+        conv = str(payload.get("conversationId") or "")
+        if mj.enabled(str(rec.get("channelId") or "")) and _CONV.fullmatch(conv) and not _other_conv(rec, conv):
+            mj.record_prompt(rec, str(payload.get("lastUserInput") or ""), conv)
+        return {}
+    if _other_conv(rec, str(payload.get("conversationId") or "")):
         return {}            # 하위 에이전트엔 방 규칙(Discord 로 답하라)을 넣지 않는다
     try:                                  # 턴 시작 — 재부팅·충돌로 끊긴 턴을 이어받는 기준(interrupted·resume_unanswered), 안전 재시작도 이걸 본다(리뷰 I5)
         (Path(str(rec.get("stateDir"))) / "turn-at").write_text(f"{time.time()}\n")

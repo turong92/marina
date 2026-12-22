@@ -234,4 +234,4 @@ MODORI_REPLY_RULE = (
 def modori_rule(project: str, task: str) -> str:
     """켜진 방이면 지침에 덧붙일 줄. 꺼진 방은 빈 글."""
     import marina_journal as mj
-    return "\n" + MODORI_REPLY_RULE if f"{project}/{task}" in mj.enabled_rooms() else ""
+    return "\n" + MODORI_REPLY_RULE if mj.is_on(project, task) else ""

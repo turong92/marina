@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS lines(id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT
 CREATE TABLE IF NOT EXISTS outbox(outlet TEXT, line INTEGER, claimed_rev INTEGER DEFAULT 0, done_rev INTEGER DEFAULT 0,
   tries INTEGER DEFAULT 0, next_at REAL DEFAULT 0, ok INTEGER DEFAULT 0, error TEXT, remote_id TEXT, PRIMARY KEY(outlet, line));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE INDEX IF NOT EXISTS outbox_todo ON outbox(outlet, line) WHERE done_rev = 0;
 """
 
 _SECRETS = re.compile(
@@ -70,14 +71,148 @@ def db_path() -> Path:
     return mst.marina_home() / "journal.sqlite"
 
 
-@_safe(list)
-def enabled_rooms() -> list[str]:
-    """설정의 modoriRooms — load_config 는 guildId 가 없으면 던져서 파일을 직접 읽는다."""
+def modori_spec() -> list[str]:
+    """설정의 modoriRooms 원문 — load_config 는 guildId 가 없으면 던져서 파일을 직접 읽는다."""
     try:
         raw = json.loads(mst.config_path().read_text(encoding="utf-8")).get("modoriRooms")
     except (OSError, ValueError, AttributeError):
         return []
     return [str(r) for r in raw if r] if isinstance(raw, list) else []
+
+
+_refused: set[str] = set()      # 거절 이유는 프로세스마다 한 번만 적는다
+
+
+def _blocked(rec: dict[str, Any]) -> str:
+    """형이 아닌 사람이 쓸 수 있는 방이면 그 이유 — 방 종류와 상관없이 본다. 아니면 ''."""
+    kind, project = rec.get("kind"), str(rec.get("project") or "")
+    if kind == "chat-lobby":
+        return "채팅 로비는 누구나 써"
+    import marina_room_threads as mth
+    if mth.chat_project_items() is None:
+        return "projects.json 을 못 읽었어"
+    if project != "chat" if kind == "chat" else mth.is_chat_project(project):
+        return "형이 아닌 사람이 쓰는 채팅 프로젝트"
+    if rec.get("noChannel"):
+        return ""                                       # 디코 채널이 없어 디코로는 아무도 못 들어온다
+    try:
+        projects = dict(json.loads(mst.config_path().read_text(encoding="utf-8")).get("projects") or {})
+        people = list((projects.get(project) or {}).get("allow") or [])
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "설정을 못 읽었어"
+    try:
+        acc = json.loads((Path(str(rec.get("stateDir"))) / "access.json").read_text(encoding="utf-8"))
+        listed = (acc["groups"].get(str(rec.get("channelId"))) or {}).get("allowFrom") or []
+        if not listed:                                  # 디코에서 빈 목록 = 채널에 있는 누구나
+            return "허용 목록이 비어 있어 누구나 쓸 수 있어"
+        people += listed + list(acc.get("allowFrom") or [])
+    except FileNotFoundError:
+        pass                                            # 아직 안 만든 방
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "access.json 을 못 읽었어"
+    if not people:
+        return "허용 목록이 비어 있어 누구나 쓸 수 있어"
+    owners = owner_ids()
+    return "형이 아닌 사람이 허용돼 있어" if any(str(u) not in owners for u in people) else ""
+
+
+def _owner() -> "tuple[set[str], int]":
+    """(형 id 하나 또는 빈 집합, 개발 allow 합집합 인원). discord.json 의 modoriOwner 가 먼저,
+    없으면 합집합(봇의 owner_ids 규칙)이 정확히 한 명일 때 그 사람 — 동료를 넣었다고 형이 되지 않게."""
+    import marina_discord_bot as mb
+    try:
+        raw = json.loads(mst.config_path().read_text(encoding="utf-8"))
+        union = set(mb.owner_ids({"projects": dict(raw.get("projects") or {})}))
+        one = str(raw.get("modoriOwner") or "")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set(), 0
+    if one:
+        return {one}, len(union)
+    return (union if len(union) == 1 else set()), len(union)
+
+
+def owner_ids() -> set[str]:
+    return _owner()[0]
+
+
+def _resolve(spec: list[str], sessions: list[dict[str, Any]]) -> list[str]:
+    """묶음을 펼친 project/task. "*"·"<프로젝트>/*" 는 개발 방(chat/* 만 채팅방), "!<방>" 은 빼기, 나머지는 정확한 이름."""
+    recs = {f"{r.get('project')}/{r.get('task')}": r for r in sessions}
+    skip = {s[1:] for s in spec if s.startswith("!")}
+    globs = {s for s in spec if s == "*" or s.endswith("/*")}
+    out: list[str] = []
+    owners, many = _owner()
+    if not owners and many > 1:
+        if "owner" not in _refused:
+            _refused.add("owner")
+            sys.stderr.write(f"marina_journal: 형이 누구인지 몰라 모도리에 아무 방도 안 켜 — allow 에 {many}명, "
+                             "discord.json 에 modoriOwner 를 적어\n")
+        return out
+
+    def take(ref: str) -> None:
+        rec = recs.get(ref)
+        if rec is None:                                 # 기록에 없는 이름 — 누가 쓸 방인지 모른다
+            return
+        why = _blocked(rec)
+        if why:
+            if ref not in _refused:
+                _refused.add(ref)
+                sys.stderr.write(f"marina_journal: {ref} 는 모도리에 안 켜 — {why}\n")
+        elif ref not in skip and ref not in out:
+            out.append(ref)
+
+    for name in spec:
+        if name not in globs and not name.startswith("!"):
+            take(name)
+    for ref, rec in recs.items():
+        if not globs or rec.get("archived"):
+            continue
+        project = rec.get("project")
+        if rec.get("kind") == "chat":
+            hit = project == "chat" and "chat/*" in globs
+        else:
+            hit = mst._is_dev_room(rec) and ("*" in globs or f"{project}/*" in globs)
+        if hit:
+            take(ref)
+    return out
+
+
+@_safe(list)
+def enabled_rooms() -> list[str]:
+    """모도리에 켜진 project/task — modoriRooms 를 읽는 곳은 모두 이걸 거친다."""
+    spec = modori_spec()
+    return _resolve(spec, mst.load_sessions()) if spec else []
+
+
+@_safe(False)
+def active() -> bool:
+    """기록·다리를 돌리나 — 켜진 방이 있거나, 아직 기록이 없는 이름이 적혀 있을 때(앱이 첫 방을 만드는 길)."""
+    if enabled_rooms():
+        return True
+    names = [s for s in modori_spec() if s != "*" and not s.endswith("/*") and not s.startswith("!")]
+    return bool(names) and bool(set(names) - {f"{r.get('project')}/{r.get('task')}" for r in mst.load_sessions()})
+
+
+@_safe(False)
+def is_on(project: str, task: str) -> bool:
+    """이 방이 켜지나 — 아직 기록을 안 남긴(만드는 중인) 방도 답한다."""
+    spec = modori_spec()
+    if not spec:
+        return False
+    ref, sessions = f"{project}/{task}", mst.load_sessions()
+    if not any(f"{r.get('project')}/{r.get('task')}" == ref for r in sessions):
+        import marina_room_rules as mru
+        import marina_room_threads as mth
+        lobby = task == mru.LOBBY_TASK
+        kind = ("chat-lobby" if lobby else "chat") if mth.is_chat_project(project) else ("dev-lobby" if lobby else None)
+        sessions = sessions + [{"project": project, "task": task, "kind": kind}]
+    return ref in _resolve(spec, sessions)
+
+
+@_safe(False)
+def owner_chat(rec: dict[str, Any]) -> bool:
+    """모도리에 켜진, 형 혼자 쓰는 채팅방 — tell 을 받는다."""
+    return rec.get("kind") == "chat" and is_on(str(rec.get("project")), str(rec.get("task")))
 
 
 def _channels() -> set[str]:
@@ -131,7 +266,7 @@ def is_local(msg: Any) -> bool:
 
 def _open(create: bool = False) -> sqlite3.Connection | None:
     """켜져 있을 때만 연결. create=False 면 없는 DB 를 만들지 않는다. 호출자가 닫는다."""
-    if not enabled_rooms() and not in_use():
+    if not in_use():
         return None
     path = db_path()
     if not path.exists():
@@ -144,9 +279,9 @@ def _open(create: bool = False) -> sqlite3.Connection | None:
     c.row_factory = sqlite3.Row
 
     def _setup() -> None:
-        if c.execute("PRAGMA user_version").fetchone()[0] < 1:
+        if c.execute("PRAGMA user_version").fetchone()[0] < 2:
             c.execute("PRAGMA journal_mode=WAL")
-            c.executescript(SCHEMA + "PRAGMA user_version=1;")
+            c.executescript(SCHEMA + "PRAGMA user_version=2;")
         c.execute("PRAGMA synchronous=NORMAL")
     try:
         _retry(_setup, deadline)
@@ -263,33 +398,50 @@ def pending(outlet: str, limit: int = 50, rooms: "set[str] | None" = None) -> li
     """내보낼 줄(오래된 것부터). 줄의 열 전부 + files(list)·data(dict)·sent(이미 한 번 나가 고쳐 보내야 함)·remote_id.
     origin 이 outlet 인 줄과 꺼진 방은 뺀다. 앞 줄이 실패 대기·첨부 대기면 그 방의 뒷줄도 안 준다."""
     chans = _channels()
+    read = _open()
+    if read is None:
+        return []
+    try:
+        if not _due(read, outlet, chans, limit, rooms):      # 보낼 것이 없으면 쓰기 잠금을 안 잡는다
+            return []
+    finally:
+        read.close()
     out: list[dict[str, Any]] = []
     with _Tx() as c:
         if c is None:
             return out
-        now = time.time()
-        stuck: set[str] = set()
-        cols = "SELECT l.*, o.done_rev, o.next_at, o.remote_id, o.tries FROM lines l "
-        if outlet == "discord":          # 디코는 queue() 로 맡긴 줄만 한 번 — 옛 줄·직접 보낸 줄·고친 줄은 안 나간다
-            rows = c.execute(cols + "JOIN outbox o ON o.outlet=? AND o.line=l.id WHERE o.done_rev=0 ORDER BY l.id",
-                             (outlet,)).fetchall()
-        else:
-            rows = c.execute(cols + "LEFT JOIN outbox o ON o.outlet=? AND o.line=l.id "
-                             "WHERE l.origin != ? AND l.rev > COALESCE(o.done_rev, 0) ORDER BY l.id", (outlet, outlet)).fetchall()
-        for r in rows:
-            if len(out) >= limit:
-                break
-            if r["room"] not in chans or r["room"] in stuck or (rooms is not None and r["room"] not in rooms):
-                continue
-            if (r["next_at"] or 0) > now or r["hold"] > now:
-                stuck.add(r["room"])
-                continue
-            c.execute("INSERT OR IGNORE INTO outbox(outlet,line) VALUES(?,?)", (outlet, r["id"]))
-            c.execute("UPDATE outbox SET claimed_rev=? WHERE outlet=? AND line=?", (r["rev"], outlet, r["id"]))
+        for i in _due(c, outlet, chans, limit, rooms):
+            r = c.execute("SELECT l.*, o.done_rev, o.next_at, o.remote_id, o.tries FROM lines l "
+                          "LEFT JOIN outbox o ON o.outlet=? AND o.line=l.id WHERE l.id=?", (outlet, i)).fetchone()
+            c.execute("INSERT OR IGNORE INTO outbox(outlet,line) VALUES(?,?)", (outlet, i))
+            c.execute("UPDATE outbox SET claimed_rev=? WHERE outlet=? AND line=?", (r["rev"], outlet, i))
             d = _row(r)
             d["sent"] = bool(d.pop("done_rev"))
             d.pop("next_at")
             out.append(d)
+    return out
+
+
+def _due(c: sqlite3.Connection, outlet: str, chans: set[str], limit: int, rooms: "set[str] | None") -> list[int]:
+    """지금 내보낼 줄 번호."""
+    now = time.time()
+    stuck: set[str] = set()
+    out: list[int] = []
+    cols = "SELECT l.id, l.room, l.hold, o.next_at FROM lines l "
+    if outlet == "discord":          # 디코는 queue() 로 맡긴 줄만 한 번 — 옛 줄·직접 보낸 줄·고친 줄은 안 나간다
+        rows = c.execute(cols + "JOIN outbox o ON o.outlet=? AND o.line=l.id WHERE o.done_rev=0 ORDER BY l.id", (outlet,))
+    else:
+        rows = c.execute(cols + "LEFT JOIN outbox o ON o.outlet=? AND o.line=l.id "
+                         "WHERE l.origin != ? AND l.rev > COALESCE(o.done_rev, 0) ORDER BY l.id", (outlet, outlet))
+    for r in rows.fetchall():
+        if len(out) >= limit:
+            break
+        if r["room"] not in chans or r["room"] in stuck or (rooms is not None and r["room"] not in rooms):
+            continue
+        if (r["next_at"] or 0) > now or r["hold"] > now:
+            stuck.add(r["room"])
+            continue
+        out.append(r["id"])
     return out
 
 
@@ -570,10 +722,15 @@ def meta_get(key: str, default: str = "") -> str:
 def record_prompt(rec: dict[str, Any], prompt: str, sid: str = "") -> None:
     """프롬프트에 든 이 방의 <channel> 태그마다 형의 글 한 줄. 모도리에서 온 글(tell·그 봇 글)과 마리나가 만든 글은 뺀다."""
     room = str(rec.get("channelId") or "")
-    if "<channel " not in prompt or not enabled(room):
-        return
     head_text = prompt.lstrip()
-    if head_text.startswith("[마리나 · "):   # 방끼리 보낸 글 속 태그는 형 글이 아니다. '[마리나] …'(새 세션·되살리기 안내)는 형 글을 담는다
+    between = head_text.startswith("[마리나 · ")
+    if not (between or "<channel " in prompt) or not enabled(room):
+        return
+    if head_text.startswith("[마리나 · 포럼 글에서]"):     # record_forum 이 글쓴이를 보고 이미 적었다
+        return
+    if between:     # 방끼리 보낸 글은 형 글이 아니라 조용한 줄. '[마리나] …'(새 세션·되살리기 안내)는 형 글을 담는다
+        key = "s:" + hashlib.sha1(f"{room}\0{sid}\0{prompt}".encode("utf-8", "replace")).hexdigest()[:24]
+        record(room, "progress", key=key, text=re.sub(r"</?channel\b[^>]*>", "", head_text).strip()[:2000], sid=sid, origin="discord")
         return
     import marina_room_threads as mth
     chans = mth.room_chans(rec)
@@ -581,16 +738,34 @@ def record_prompt(rec: dict[str, Any], prompt: str, sid: str = "") -> None:
         chat, mid, body = m.group(1), m.group(2), m.group(3).strip()
         head = m.group(0).split(">", 1)[0]
         if (chat not in chans or body.startswith("[마리나") or "형(모도리)" in head
-                or re.search(r"📱 \S+ $", prompt[:m.start()]) or find(discord_id=mid)):
+                or re.search(r"📱 \S+ $", prompt[:m.start()]) or mid_line(mid) or find(discord_id=mid)):
             continue
         att = re.search(r'attachments="([^"]*)"', head)
         names = [re.sub(r" \([^()]*\)$", "", p) for p in att.group(1).split("; ")] if att else []
         key = f"d:{mid}"
+        uid = re.search(r'user_id=\\?"([^"\\]+)', head)
+        if not uid or uid.group(1) not in owner_ids():   # 형이 아니거나 누군지 모름 — 이름을 앞에 붙인 방 쪽 글
+            who = re.search(r'\suser=\\?"([^"\\]+)', head)
+            said = "" if names and body == "(attachment)" else body
+            extra = f"(첨부: {', '.join(names)})" if names else ""
+            record(room, "progress", key=key, text=f"{who.group(1) if who else '다른 사람'}: {said} {extra}".strip(),
+                   sid=sid, discord_id=mid, origin="discord")
+            continue
         line = record(room, "owner", key=key, text="" if names and body == "(attachment)" else body, sid=sid,
                       discord_id=mid, origin="discord", data={"attachments": names} if names else None,
                       hold=HOLD_S if names else 0.0)
         if line and names:
             fetch_later(key, chat, mid, str(rec.get("stateDir") or ""))
+
+
+@_safe(None)
+def record_forum(rec: dict[str, Any], mid: str, user: str, who: str, body: str) -> None:
+    """포럼 글에 덧붙인 말 — 형이면 형 글, 아니면 조용한 줄."""
+    room = str(rec.get("channelId") or "")
+    if str(user) in owner_ids():
+        record(room, "owner", key=f"d:{mid}", text=body, discord_id=mid, origin="discord")
+    else:
+        record(room, "progress", key=f"d:{mid}", text=f"{who or '다른 사람'}: {body}", discord_id=mid, origin="discord")
 
 
 @_safe(None)

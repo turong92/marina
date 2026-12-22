@@ -213,7 +213,7 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
     _guard()
     rec = _find(ref)
     name = _name(rec)
-    if not mst._is_dev_room(rec):
+    if not (mst._is_dev_room(rec) or mj.owner_chat(rec)):
         raise mst.SessionError(f"{name} 은 개발 방이 아니야 — tell 은 개발 방만(채팅방은 Discord 에서)")
     body = _flat(message)
     if not body:

@@ -138,10 +138,16 @@ def set_modori_room(ref: str, on: bool) -> None:
     with _config_lock():
         try:
             cfg = json.loads(config_path().read_text(encoding="utf-8")) if config_path().is_file() else {}
-            rooms = [r for r in cfg.get("modoriRooms") or [] if r != ref]
+            rooms = [r for r in cfg.get("modoriRooms") or [] if r != ref and not (on and r == "!" + ref)]
         except (OSError, ValueError, AttributeError, TypeError) as exc:
             raise SessionError(f"{config_path()} 를 못 읽어서 모도리를 못 켰어: {exc}")
-        cfg["modoriRooms"] = rooms + ([ref] if on else [])
+        import marina_journal as mj
+        covered = ref in mj._resolve(rooms, load_sessions())      # 묶음이 이미 덮는 방인가
+        if on and not covered:
+            rooms.append(ref)
+        elif not on and covered:
+            rooms.append("!" + ref)
+        cfg["modoriRooms"] = rooms
         _write_config(cfg)
 
 

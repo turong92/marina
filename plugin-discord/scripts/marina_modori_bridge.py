@@ -13,6 +13,7 @@ import queue
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import marina_session as ms
+import marina_tmux
 import marina_room_store as mst
 import marina_journal as mj
 import marina_modori_reply as mr
@@ -113,6 +115,32 @@ def _rooms() -> dict[str, dict[str, Any]]:
             if f"{r.get('project')}/{r.get('task')}" in on and r.get("channelId")} if on else {}
 
 
+BIG_BYTES = 1024 * 1024
+
+
+def _heavy(row: dict[str, Any]) -> bool:
+    try:
+        return sum(os.path.getsize(f) for f in row["files"] if os.path.isfile(f)) > BIG_BYTES
+    except OSError:
+        return False
+
+
+def _prime_screens(names: list[str]) -> None:
+    """방 화면 여럿을 tmux 한 번으로 읽어 판 캐시에 넣는다. 못 읽은 것은 나중에 하나씩 읽힌다."""
+    cache = getattr(ms._TICK, "cache", None)
+    if cache is None:
+        return
+    mark = f"@@screen-{uuid.uuid4().hex}"
+    for i in range(0, len(names), 30):              # tmux 명령 길이 상한
+        part = names[i:i + 30]
+        args: list[str] = []
+        for n in part:
+            args += ["capture-pane", "-p", "-t", f"={n}:", ";", "display-message", "-p", mark, ";"]
+        screens = str(marina_tmux._run_tmux(tuple(args[:-1])).stdout or "").split(mark + "\n")
+        for n, screen in zip(part, screens[:-1]):   # 표시가 뒤에 붙은 것만 온전하다
+            cache[("capture-pane", "-p", "-t", f"={n}:")] = (time.monotonic(), subprocess.CompletedProcess([], 0, screen, ""))
+
+
 def _name(rec: dict[str, Any]) -> str:
     return f"{rec.get('project')}/{rec.get('task')}"
 
@@ -129,7 +157,8 @@ class Bridge:
         self.path = path or socket_path()
         self.stopping = threading.Event()
         self.threads: list[threading.Thread] = []
-        self.known: dict[str, float] = {}          # 방 → 허브에 만든 것을 확인한 때
+        self.known: dict[str, tuple[str, str]] = {}  # 방 → 허브에 만든 (제목, 포럼) — 바뀔 때만 다시 보낸다
+        self.uploading: set[str] = set()             # 큰 첨부를 따로 올리는 중인 방
         self.status: dict[str, str | None] = {}
         self.status_at: dict[str, float] = {}     # 화면 읽기(tmux)는 가끔만
         self.status_sent: dict[str, float] = {}
@@ -164,25 +193,30 @@ class Bridge:
 
     # ── 나가는 쪽
     def _ensure_room(self, ch: str, rec: dict[str, Any]) -> bool:
-        if time.time() - self.known.get(ch, 0.0) < CHECK_END_S:
-            return True                             # 가끔 다시 만든다 — 허브 자료가 새로 생겼을 수 있다
-        title = (mst.room_alias_of(rec) or _name(rec))[:120]
-        code, _ = self.call("POST", "/relay/rooms", {"id": f"room-{ch}", "forum": _forum(), "title": title})
+        made = ((mst.room_alias_of(rec) or _name(rec))[:120], _forum())
+        if self.known.get(ch) == made:              # 허브 자료가 새로 생기면 번호가 뒤로 가거나 404 — 그때 비운다
+            return True
+        code, _ = self.call("POST", "/relay/rooms", {"id": f"room-{ch}", "forum": made[1], "title": made[0]})
         if code in (403, 404) or code >= 500:
             raise Unavailable(f"허브가 방을 안 받아({code}) — 확장의 relay 채널 설정이나 허브 버전을 확인해")
         if code != 200:
             _log(f"{_name(rec)}: 방 만들기 거절({code})")
             return False
-        self.known[ch] = time.time()
+        self.known[ch] = made
         return True
 
     def out_step(self) -> None:
         rooms = _rooms()
         ready = {ch for ch, rec in rooms.items() if self._ensure_room(ch, rec)}
         stuck: set[str] = set()
-        for row in mj.pending("modori", rooms=ready):      # 허브가 거절한 방의 줄이 자리를 다 차지하지 않게
+        for row in mj.pending("modori", rooms=ready - set(self.uploading)):      # 허브가 거절한 방의 줄이 자리를 다 차지하지 않게
             ch = row["room"]
             if ch in stuck:
+                continue
+            if _heavy(row):                                 # 큰 첨부는 따로 — 그 방만 기다린다
+                stuck.add(ch)
+                self.uploading.add(ch)
+                self._spawn(self._upload, ch, row)
                 continue
             try:
                 ok = self._send(ch, row)
@@ -194,8 +228,21 @@ class Bridge:
                 ok = False
             if not ok:
                 stuck.add(ch)
-        for ch in ready:
-            self._status(ch, rooms[ch])
+        with ms.tmux_tick_cache():                          # 살았나는 list-sessions 한 번, 화면은 capture 를 묶어 한 번
+            due = [ch for ch in ready if time.time() - self.status_at.get(ch, 0.0) >= STATUS_EVERY_S]
+            names = [str(rooms[ch].get("tmux") or "") for ch in due]
+            _prime_screens([n for n in names if ms.tmux_alive(n)])
+            for ch in due:
+                self._status(ch, rooms[ch])
+
+    def _upload(self, ch: str, row: dict[str, Any]) -> None:
+        try:
+            self._send(ch, row)
+        except Exception as exc:
+            _log(f"{row['key']}: {exc!r}")
+            mj.mark("modori", row["id"], False, error=repr(exc))
+        finally:
+            self.uploading.discard(ch)
 
     def _send(self, ch: str, row: dict[str, Any]) -> bool:
         base = f"/relay/rooms/room-{ch}"
@@ -279,9 +326,12 @@ class Bridge:
         if alive and busy and not mb._hook_asking(rec):
             doing = str(mha._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("doing") or "")
             text = "".join(c for c in " ".join(doing.split()) if c.isprintable())[:200] or "일하는 중"
-        if ch in self.status and self.status[ch] == text and (text is None or time.time() - self.status_sent.get(ch, 0.0) < STATUS_AGAIN_S):
+        if self.status.get(ch, False) == text and (text is None or time.time() - self.status_sent.get(ch, 0.0) < STATUS_AGAIN_S):
             return
-        if self.call("POST", f"/relay/rooms/room-{ch}/status", {"text": text})[0] == 200:
+        code = self.call("POST", f"/relay/rooms/room-{ch}/status", {"text": text})[0]
+        if code == 404:
+            self.known.pop(ch, None)
+        if code == 200:
             self.status[ch] = text
             self.status_sent[ch] = time.time()
 

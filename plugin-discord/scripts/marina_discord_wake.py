@@ -156,7 +156,7 @@ def base_id(rec: dict[str, Any]) -> str:
 def room_bots(rec: dict[str, Any], dc: Any) -> set[str]:
     """이 방이 쓰는 봇 id — 마리나 봇과 프로젝트 봇(방은 프로젝트 봇으로 말한다)."""
     bots: set[str] = set()
-    if not mst._is_dev_room(rec):      # 남의 말이 섞이는 방의 봇 글은 형 글로 보지 않는다(tell 도 개발 방만 받는다)
+    if not (mst._is_dev_room(rec) or mj.owner_chat(rec)):      # 남의 말이 섞이는 방의 봇 글은 형 글로 보지 않는다
         return bots
     try:
         bots.add(dc.me())
@@ -384,6 +384,8 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
     if not body:
         return "ignored:empty"
     who = _clean(author)[:40]
+    import marina_journal as mj
+    mj.record_forum(rec, str(message), str(user or ""), who, body)
     text = f"[마리나 · 포럼 글에서] {title} 에 {who + '(이)가' if who else '형이'} 덧붙임: {body}"
     if entry.get("mid"):              # 방끼리 고정 글엔 원래 지시가 없다 — 답할 지시 id 도 없다
         text += f" (답은 방 채널({entry['channelId']})에 reply_to={entry['mid']})"

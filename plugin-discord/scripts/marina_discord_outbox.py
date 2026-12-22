@@ -261,7 +261,7 @@ def _body(rec: dict[str, Any], line: dict[str, Any]) -> tuple[dict[str, Any] | N
 
 def ensure(outbox: "Outbox | None") -> "Outbox | None":
     """켜진 방이 있으면 띄운다(이미 떠 있으면 그대로) — 봇이 주기적으로 부른다."""
-    if not mj.enabled_rooms():
+    if not mj.active():
         return outbox
     if outbox is not None and outbox.thread is not None and outbox.thread.is_alive():
         return outbox
