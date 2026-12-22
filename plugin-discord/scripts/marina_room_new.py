@@ -699,7 +699,7 @@ def cli_new(a: Any) -> None:
         if not r["warning"]:
             print(f"  {r['project'].upper()} 카테고리는 {r['project']} 역할에게만 보여 — "
                   f"여기에 들일 사람에게 Discord 에서 {r['project']} 역할만 붙이면 돼")
-    elif r.get("rcName"):
+    elif r.get("rcName") and mst.load_config().get("remoteControl") is not False:
         print(f"  Remote Control: {r['rcName']}  (claude.ai/code · 모바일 앱)")
     if r.get("tmux"):
         print(f"  들여다보기: marina session attach {r['project']}/{r['task']}  (나오기: Ctrl-b d)")

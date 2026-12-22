@@ -26,6 +26,12 @@ check(argv[5] == "--append-system-prompt" and "reply" in argv[6], "채널 규칙
 check("reply_to" in argv[6], "끝 보고는 지시 메시지에 답장으로 단다(✅ 대신 끝 표시, 형 요청)")
 check("Skill 도구" in argv[6], "Discord 로 온 /스킬 은 Skill 도구로")
 check("AskUserQuestion" not in argv, "개발 세션은 AskUserQuestion 켬(질문이 Discord 버튼으로 뜬다)")
+_cfg = ms.load_config
+ms.load_config = lambda: {"remoteControl": False}
+off = ms.claude_argv("proj", "feat/one")
+check("--remote-control" not in off and off[:4] == ["claude", "--channels", ms.PLUGIN, "--append-system-prompt"], f"remoteControl: false 면 폰 푸시가 오는 원격 제어를 뺀다: {off[:4]}")
+check("--remote-control" not in ms.chat_argv("chat", "shopping", "sid"), "채팅방도 같다")
+ms.load_config = _cfg
 check(ms.claude_argv("proj", "feat/one", resume=True)[:2] == ["claude", "--continue"], "resume → --continue")
 
 ms.tmux_start("proj-feat-one", src, argv, {"DISCORD_STATE_DIR": "/state/x"})

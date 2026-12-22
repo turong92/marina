@@ -260,6 +260,19 @@ def promote_headless(rec: Dict[str, Any]) -> None:
     return None
 
 
+def _remote_control(project: str, task: str) -> list[str]:
+    """클로드 앱에서 방에 붙는 길. 세션 설정의 "remoteControl": false 면 뺀다 — 방이 뜰 때마다 폰에
+    '원격 제어 활성화됨' 푸시가 오고 그것만 끄는 설정이 클로드에 없다(형 2026-12-22, claude-code #115996).
+    필요한 방은 그 방 터미널에서 /remote-control 로 켠다. 설정이 없거나 못 읽으면 지금까지처럼 켠다."""
+    import marina_session as ms
+    try:
+        if ms.load_config().get("remoteControl") is False:
+            return []
+    except (OSError, ms.SessionError):
+        pass
+    return ["--remote-control", ms.rc_name(project, task)]
+
+
 def claude_argv(project: str, task: str, resume: bool = False, session_id: str = "", from_id: str = "",
                 first: str = "") -> list[str]:
     """first = 첫 지시(argv 초기 프롬프트 — 부팅 중 TUI 는 타이핑을 삼킨다, 2026-09-10). 마지막 원소 하나로만 넘긴다.
@@ -276,8 +289,7 @@ def claude_argv(project: str, task: str, resume: bool = False, session_id: str =
             argv += ["--session-id", session_id]
     elif resume:
         argv.append("--continue")
-    argv += ["--channels", ms.PLUGIN,
-             "--remote-control", ms.rc_name(project, task),
+    argv += ["--channels", ms.PLUGIN, *_remote_control(project, task),
              "--append-system-prompt", ms.CHANNEL_RULES,
              "--mcp-config", str(ms.state_dir(project, task) / "mcp.json"),   # share_file(결과물 → #자료실)
              # AskUserQuestion 은 켠다 — 질문이 채널에 버튼으로 뜬다(봇 3단계, marina_discord_ask)
@@ -315,7 +327,7 @@ def chat_argv(project: str, task: str, session_id: str, resume: bool = False, fr
              # 앱(claude.ai/code·모바일)에서 **돌고 있는 이 세션에 붙는** 길 — 대화를 두 번 열지 않으니
              # 디스코드와 같이 써도 안 싸운다(형 2026-10-17: "위치나 디바이스에 따라 편하게").
              # 개발 세션은 처음부터 이걸 쓰고 있었다. 방은 형 계정에만 보인다(방 사람은 못 들어온다)
-             "--remote-control", ms.rc_name(project, task),
+             *_remote_control(project, task),
              "--permission-mode", "dontAsk",
              "--tools", ms.CHAT_TOOLS,
              "--add-dir", str(sdir / "inbox"),
