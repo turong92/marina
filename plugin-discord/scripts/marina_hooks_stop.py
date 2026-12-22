@@ -47,7 +47,7 @@ def hook_stop(payload: dict[str, Any]) -> None:
     ids = mect.inbound_messages(tr, mth.room_chans(s))
     sd = Path(str(s.get("stateDir") or "/nonexistent"))
     cfg = ms.load_config()
-    dc = ms.Discord(mst.read_token(cfg))
+    dc = mj.quick(ms.Discord(mst.read_token(cfg)), str(s["channelId"]))
     # 진행 훅(분리 실행)이 반응을 다는 중이면 끝나길 기다린 뒤 읽는다 — 안 그러면 🔧 가 남는다(실사용).
     # 최대 3초: Stop 훅 제한 15초 안에 반응 정리·스레드 접기까지 끝내야 한다(리뷰 I5)
     lockf = _wait_lock(sd / "activity.lock")

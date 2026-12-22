@@ -225,7 +225,7 @@ class Bridge:
             if any(details) and len(details) == len(post["question"]["options"]):      # 선택지마다의 설명(디코 카드와 같은 글)
                 post["question"]["details"] = details
         if row["reply_to"] and kind != "progress":
-            to = mj.find(discord_id=row["reply_to"])
+            to = mj.mid_line(row["reply_to"]) or mj.find(discord_id=row["reply_to"])
             if to:
                 post["replyTo"] = to["modori_id"] if to["origin"] == "modori" else _ext(to["key"])
 

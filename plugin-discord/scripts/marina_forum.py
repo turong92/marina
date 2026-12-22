@@ -402,7 +402,7 @@ def _progress_text(e: dict[str, Any], done: bool = False) -> str:
     return "\n".join([("✅ " if done else "⏳ ") + lines[-1][:PROGRESS_LINE_MAX], *prev, foot])[:1900]
 
 
-def _progress_patch(dc: "Discord", e: dict[str, Any], content: str) -> str:
+def _progress_patch(dc: "Discord", e: dict[str, Any], content: str, strict: bool = False) -> str:
     """진행 메시지를 고친다 → ok · gone(404, 지워짐) · denied(403, 남의 글) · error(일시 오류).
     닫힌 스레드(400 50083)는 스레드를 열고 한 번 더 — 닫힌 스레드의 메시지는 고칠 수 없다."""
     import marina_session as ms
@@ -417,12 +417,18 @@ def _progress_patch(dc: "Discord", e: dict[str, Any], content: str) -> str:
             if exc.code == 403:
                 return "denied"
             if exc.code != 400 or attempt:
+                if strict:          # 통이 장애인지 이 줄만의 문제인지 가른다
+                    raise
                 return "error"
             try:
                 dc._req("PATCH", f"/channels/{e['tid']}", {"archived": False})
             except mst.SessionError:
+                if strict:
+                    raise
                 return "error"
         except mst.SessionError:
+            if strict:
+                raise
             return "error"
     return "error"
 
@@ -443,7 +449,7 @@ def _progress_line(dc: "Discord", sd: Path, project: str, tid: str, mid: str, te
         if isinstance(e, dict) and str(e.get("tid")) == tid and e.get("msg"):
             e["lines"] = (list(e.get("lines") or []) + [text[:PROGRESS_LINE_MAX]])[-(PROGRESS_PREV + 1):]
             e.pop("done", None)                       # 끝난 글에 늦게 온 줄 — ⏳ 로 되살린다(닫을 때 다시 ✅)
-            res = _progress_patch(dc, e, _progress_text(e))
+            res = _progress_patch(dc, e, _progress_text(e), strict)
             if res == "error" and strict:          # 켜진 방 — 줄을 남기지 않고 통이 다시 보낸다
                 raise mst.SessionError("진행 메시지를 못 고쳤어")
         else:

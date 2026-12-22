@@ -320,7 +320,7 @@ def find(discord_id: str = "", modori_id: str = "", key: str = "") -> dict[str, 
 
 
 # ── 디코 내보내기 통(S13) — 적은 줄을 queue 하면 봇의 통(marina_discord_outbox)이 순서대로 한 번 올린다
-OUT_HOLD_S = 60.0          # 직접 보내는 동안 통이 손대지 않는 시간. 그 사이 프로세스가 죽으면 지난 뒤 통이 보낸다
+OUT_HOLD_S = 90.0          # 직접 보내는 동안 통이 손대지 않는 시간(첨부 업로드 제한 60초보다 길게). 프로세스가 죽으면 지난 뒤 통이 보낸다
 
 
 @_safe(None)
@@ -420,6 +420,28 @@ def annotate(line: int, **data: Any) -> None:
                       (json.dumps(dict(json.loads(r[0] or "{}"), **_scrub(data)), ensure_ascii=False), line))
 
 
+def parts(line: int | None) -> list[str]:
+    """여러 조각 답에서 이미 올라간 조각의 디코 id — 다시 보낼 때 그다음부터."""
+    if line is None:
+        return []
+    c = _open()
+    if c is None:
+        return []
+    try:
+        r = c.execute("SELECT data FROM lines WHERE id=?", (line,)).fetchone()
+        return list(json.loads(r[0] or "{}").get("parts") or []) if r else []
+    finally:
+        c.close()
+
+
+def save_part(line: int | None, discord_id: str) -> None:
+    """조각 하나가 올라갈 때마다 바로 적고 잡는 시간을 다시 잰다."""
+    if line is None:
+        return
+    annotate(line, parts=parts(line) + [str(discord_id)])
+    queue(line, OUT_HOLD_S)
+
+
 def new_mid() -> str:
     """디코 글이 아직 없는 지시의 message_id — snowflake 꼴(시각이 읽히고, 아래 22비트는 난수)."""
     return str(((int(time.time() * 1000) - 1420070400000) << 22) | random.getrandbits(22))
@@ -449,6 +471,12 @@ def real_id(mid: Any) -> str | None:
     """None = 디코 id 그대로 써라. "" = 아직 디코 글이 없다(답장 표시를 빼라). 그 밖 = 바꿔 쓸 디코 id."""
     line = mid_line(mid)
     return None if line is None else str(line.get("discord_id") or "")
+
+
+def dc_id(mid: Any) -> str:
+    """디코 API 에 쓸 글 id — 앱에서 온 지시의 가짜 id 는 통이 올린 글의 id("" = 아직 글이 없다)."""
+    real = real_id(mid)
+    return str(mid) if real is None else real
 
 
 @_safe(list)

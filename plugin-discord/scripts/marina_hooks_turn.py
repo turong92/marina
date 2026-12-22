@@ -199,6 +199,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
         mj.perm_close(token, {"allow": "허용", "deny": "거부"}.get(answer, ""))
         msg = msg or mj.post_id("L", f"perm:{token}")      # 통이 늦게 올린 카드
         if msg:
+            dc = mj.quick(ms.Discord(mst.read_token(ms.load_config())), ch)     # 한 번 못 닿은 객체는 계속 실패한다
             note = {"allow": "✅ 허용함", "deny": "⛔ 거부함"}.get(answer, "⌛ 넘어감 — 터미널에서 결정")
             try:
                 dc._req("PATCH", f"/channels/{ch}/messages/{msg}", {"content": text.split("\n")[0] + f"\n-# {note}", "components": []})

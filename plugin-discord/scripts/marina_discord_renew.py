@@ -40,6 +40,45 @@ RENEW_LOCK_WAIT_S = 20.0        # 방 잠금(재시작·깨우기 중)을 기다
 HANDOVER_KEEP_FILES = 20        # handoff/ 에 남기는 인계 원본 수
 
 
+def _raw_file(sd: Path, mid: str) -> Path:
+    return sd / "inbox" / f"tag-{mid}.txt"
+
+
+def keep_raw(sd: Path, mid: str, tag: str) -> None:
+    """모도리 지시에 키처럼 보이는 것이 있으면 기록 DB 에는 "[가림]"만 남는다 — 새 세션으로 옮길 때 쓸 원문을
+    상태 폴더에 600 으로 잠깐 둔다. 방이 받으면 지운다(하루 넘게 남은 것도)."""
+    for old in (sd / "inbox").glob("tag-*.txt"):
+        try:
+            if time.time() - old.stat().st_mtime > 86400:
+                old.unlink()
+        except OSError:
+            pass
+    if mj._scrub(tag) == tag:
+        return
+    f = _raw_file(sd, mid)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(str(f), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
+            out.write(tag)
+    except OSError:
+        pass
+
+
+def _read_raw(sd: Path, mid: str) -> str:
+    try:
+        return _raw_file(sd, mid).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def drop_raw(sd: Path, ids: "list[str]") -> None:
+    for i in ids:
+        try:
+            _raw_file(sd, i).unlink()
+        except OSError:
+            pass
+
+
 def _num(sd: Path, name: str) -> float:
     try:
         return float((sd / name).read_text())
@@ -157,6 +196,7 @@ def hook_gate(rec: dict[str, Any], prompt: str) -> "dict[str, Any] | None":
     except mst.SessionError:
         dc = None
     if _decide(rec, msgs, True, dc):
+        drop_raw(sd, [m["id"] for m in msgs])      # 이 세션이 글을 받는다
         return None
     try:
         mark.write_text(f"{time.time()}\n")
@@ -321,7 +361,7 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
     ch = str(rec.get("channelId") or "")
     ids = [i for i in str(mid).split(",") if i.isdigit()]
     if not first:                                     # 모도리 지시는 적어 둔 태그가 본문 — 디코에서 다시 안 읽는다
-        tags = [str((mj.mid_line(i) or {}).get("data", {}).get("tag") or "") for i in ids]
+        tags = [_read_raw(sd, i) or str((mj.mid_line(i) or {}).get("data", {}).get("tag") or "") for i in ids]
         if tags and all(tags):
             first = "\n".join(tags)
     plain = first or _pointer_line(ch, ",".join(ids))
@@ -340,7 +380,8 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
                     (sd / "wake-busy-at").write_text(f"{time.time()}\n")
                 except OSError:
                     pass
-                _late_line(rec, sd, ids, plain, marked)      # 떠 있는 옛 세션이 있으면 글이 사라지지 않게 한 줄로
+                if _late_line(rec, sd, ids, plain, marked):      # 떠 있는 옛 세션이 있으면 글이 사라지지 않게 한 줄로
+                    drop_raw(sd, ids)
                 return "busy"
             msgs: "list[dict[str, Any]]" = []
             if not first:
@@ -351,7 +392,10 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
                         continue
                     if isinstance(m, dict) and m.get("author"):
                         msgs.append(dict(m, channel_id=ch))
-            return _renew_locked(rec, cfg, sd, dc, msgs, ids, target_sid, first, route=True)
+            res = _renew_locked(rec, cfg, sd, dc, msgs, ids, target_sid, first, route=True)
+            if res in ("renewed", "fell-back"):
+                drop_raw(sd, ids)
+            return res
     except Exception as exc:
         mb._log(f"renew {ref}: 예상 밖 오류 {type(exc).__name__}: {str(exc)[:300]}")
         try:

@@ -149,13 +149,14 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
         line = mj.record(room, "reply", key=f"r:{uuid.uuid4().hex}", text=text, files=[str(f) for f in files],
                          reply_to=mid, sid=str(rec.get("sessionId") or ""), data={"chat": chat_id, "done": mid})
         mj.quick(dc, room)
+    dropped = ""                      # 디코가 영영 안 받는 이유(기록에는 남음)
     if mj.claim(line):
         nonce = mj.stamp(line)
         try:
             for i, part in enumerate(chunks):
                 ref = ("" if i else reply_to if (real := mj.real_id(reply_to)) is None else real) if reply_to else ""
                 if i == 0 and files:
-                    sent = marina_share.upload_message(dc.base, token, chat_id, part, files, reply_to=ref)
+                    sent = marina_share.upload_message(dc.base, token, chat_id, part, files, reply_to=ref, nonce=nonce)
                 else:
                     body: dict[str, Any] = {"content": part, "allowed_mentions": {"parse": []}}
                     if nonce:
@@ -164,13 +165,18 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
                         body["message_reference"] = {"message_id": ref, "fail_if_not_exists": False}
                     sent = dc._req("POST", f"/channels/{chat_id}/messages", body)
                 ids.append(str((sent or {}).get("id") or ""))
+                mj.save_part(line, ids[-1])
         except (mst.SessionError, urllib.error.URLError, OSError) as exc:
             code = getattr(exc, "code", 0)
             never = isinstance(code, int) and 400 <= code < 500 and code not in (401, 429)   # 다시 해도 안 된다
-            if line is None or never:
-                mj.sent(line)                 # 실패라고 말한 답을 통이 나중에 올리지 않는다
-                raise mst.SessionError(f"reply 가 {len(chunks)}조각 중 {len(ids)}조각을 보낸 뒤 실패: {exc}")
-            mj.retry(line)
+            why = f"reply 가 {len(chunks)}조각 중 {len(ids)}조각을 보낸 뒤 실패: {exc}"
+            if line is None:
+                raise mst.SessionError(why)
+            if never:
+                dropped = why
+                mj.sent(line)                 # 다시 해도 안 된다 — 통에도 안 맡긴다
+            else:
+                mj.retry(line)
         else:
             mj.sent(line, ids[0])
     delivered = len(ids) == len(chunks)
@@ -182,6 +188,8 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
                 mhs.close_instruction(rec, sd, dc, mid)
             except Exception:
                 pass
+    if dropped:
+        return f"기록에는 남겼고 디코에는 못 올렸어: {dropped}. 다시 보내지 마"
     if not delivered:
         return "남겼어(디코에는 지금 못 보냈어 — 되는 대로 올라가). 다시 보내지 마"
     if line is None:

@@ -327,4 +327,6 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/o
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/outbox_checks.py" "$FD" || fail "outbox"
 # ── marina reply 도구와 훅
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/reply_checks.py" "$FD" || fail "reply"
+# ── 디코 전송 리뷰 지적(S21)
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/send_fix_checks.py" "$FD" || fail "send fix"
 echo "PASS test-session-say"

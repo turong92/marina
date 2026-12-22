@@ -140,11 +140,15 @@ env.write_text(token)
 drain()
 check(count("토큰 죽은 답", ch) == 1, f"401 뒤 복구: {count('토큰 죽은 답', ch)}")
 
-# ── 영영 못 가는 것(403)은 실패
+# ── 영영 못 가는 것(403)도 기록에 남았으면 성공(S21 I-3), 꺼진 방은 전처럼 실패
 (fd / "fail_post").write_text("403")
 out = send("금지된 답")
+check("기록에는 남겼고" in out, f"403: {out}")
+cfg_path.write_text(json.dumps(dict(cfg, modoriRooms=[])))
+out = send("금지된 답 2")
+check(out.startswith("ERR"), f"꺼진 방 403 은 실패: {out}")
+cfg_path.write_text(json.dumps(on))
 (fd / "fail_post").unlink()
-check(out.startswith("ERR"), f"403 은 실패: {out}")
 
 # ── 검사는 그대로 — 남의 채널·상태 폴더 파일
 check(send("x", files=[str(sd / "access.json")]).startswith("ERR"), "상태 폴더 파일")
