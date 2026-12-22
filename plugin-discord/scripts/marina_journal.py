@@ -101,11 +101,16 @@ def _blocked(rec: dict[str, Any]) -> str:
     people = list((projects.get("chat") or {}).get("allow") or [])
     try:
         g = json.loads((Path(str(rec.get("stateDir"))) / "access.json").read_text(encoding="utf-8"))["groups"]
-        people += (g.get(str(rec.get("channelId"))) or {}).get("allowFrom") or []
+        listed = (g.get(str(rec.get("channelId"))) or {}).get("allowFrom") or []
+        if not listed:                                  # 디코에서 빈 목록 = 채널에 있는 누구나
+            return "허용 목록이 비어 있어 누구나 쓸 수 있어"
+        people += listed
     except FileNotFoundError:
         pass                                            # 아직 안 만든 방
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return "access.json 을 못 읽었어"
+    if not people:
+        return "허용 목록이 비어 있어 누구나 쓸 수 있어"
     owners = owner_ids(projects)
     return "형이 아닌 사람이 허용돼 있어" if any(str(u) not in owners for u in people) else ""
 

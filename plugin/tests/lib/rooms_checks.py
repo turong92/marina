@@ -45,7 +45,7 @@ def room(ref, ch, kind="", allow=None, **extra):
 
 recs = [room("p/a", "7001", allow=[OWNER]), room("p/cx", "7002", "codex"), room("p/gm", "7003", "gemini"),
         room("p/arch", "7004", archived={"at": 1}), room("p/lobby", "7005", "dev-lobby"),
-        room("chat/mine", "7006", "chat"), room("chat/shared", "7007", "chat", allow=[OTHER]),
+        room("chat/mine", "7006", "chat", allow=[OWNER]), room("chat/open", "7010", "chat"), room("chat/shared", "7007", "chat", allow=[OTHER]),
         room("chat/lobby", "7008", "chat-lobby"), room("sec/daeun", "7009", "chat")]
 ms.save_sessions(recs)
 by = {f"{r['project']}/{r['task']}": r for r in recs}
@@ -71,13 +71,13 @@ check(on(["sec/*"]) == set(), f"sec/*: {on(['sec/*'])}")
 mj._refused.clear()
 err = io.StringIO()
 with contextlib.redirect_stderr(err):
-    got = on(["sec/daeun", "chat/shared", "chat/lobby", "p/lobby", "ghost/x", "p/arch"])
+    got = on(["sec/daeun", "chat/shared", "chat/open", "chat/lobby", "p/lobby", "ghost/x", "p/arch"])
 check(got == {"p/lobby", "ghost/x", "p/arch"}, f"정확한 이름: {got}")
 check(all(n in err.getvalue() for n in ("sec/daeun", "chat/shared", "chat/lobby")), f"거절 로그: {err.getvalue()!r}")
 
 # 저장 전 방
 enable(["chat/*"])
-check(mj.is_on("chat", "fresh") and not mj.is_on("sec", "fresh") and not mj.is_on("chat", "lobby") and not mj.is_on("p", "fresh"), "저장 전 chat")
+check(not mj.is_on("chat", "fresh") and not mj.is_on("sec", "fresh") and not mj.is_on("chat", "lobby") and not mj.is_on("p", "fresh"), "저장 전 chat")
 enable(["*"])
 check(mj.is_on("p", "fresh") and not mj.is_on("chat", "fresh") and not mj.is_on("p", "lobby"), "저장 전 개발")
 
