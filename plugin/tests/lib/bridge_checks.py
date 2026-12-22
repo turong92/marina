@@ -453,6 +453,19 @@ check(len(sent("/status", n)) == 1, f"M7 매번 보냄: {len(sent('/status', n))
 br.STATUS_AGAIN_S = 0.0
 b.out_step()
 check(len(sent("/status", n)) == 2, f"M7 다시 안 보냄: {len(sent('/status', n))}")
+# 금방 끝난 턴 — 일하는 중을 못 봤어도 '읽었어요' 를 한 번은 지운다
+mb._room_busy = lambda r: (True, False)
+b.out_step()
+real_handle, b._handle = b._handle, lambda e, ident: None
+n = len(hub.calls)
+b._take({"seq": 990001, "kind": "message", "id": "quick-1", "channelId": room, "text": "x"})
+b.out_step()
+check(len(sent("/status", n)) == 0, "받자마자 읽음 줄을 지움")
+b.read_at = {k: v - 60 for k, v in b.read_at.items()}
+b.out_step()
+b.out_step()
+check([c for c in sent("/status", n)] and len(sent("/status", n)) == 1, f"읽음 줄이 남음: {sent('/status', n)}")
+b.stopping.set()
 mb._room_busy, mb._hook_asking, br.STATUS_EVERY_S, br.STATUS_AGAIN_S = real_busy
 
 # C2 — 디코 글 자체에 전체 글 파일·첨부 경로가 남는다(갈아타기·깨우기가 디코를 다시 읽는다)

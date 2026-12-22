@@ -209,7 +209,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
         return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
     if answer == "deny":
         return {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
-                                       "decision": {"behavior": "deny", "message": "Discord 에서 거부함"}}}
+                                       "decision": {"behavior": "deny", "message": "형이 거부함"}}}
     return None
 
 

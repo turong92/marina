@@ -16,6 +16,7 @@ import json, subprocess, sys, time
 from pathlib import Path
 src, fd = Path(sys.argv[1]), Path(sys.argv[2])
 import marina_session as ms
+import marina_room_life as mrl
 import marina_lifecycle
 import marina_liveness as lv
 import marina_worktree_gc as gc
@@ -63,7 +64,18 @@ check(ms.reconcile_gone(t) == [], "b 사라짐 첫 관찰")
 tmp.rename(rb)
 check(ms.reconcile_gone(t + 30) == [], "돌아오면 기록 지움")
 rb.rename(tmp)
+real_mark = mrl.archive_mark_file
+def race(root):                 # 훑는 사이 다른 스레드가 새 방을 적는다
+    items = ms.load_sessions()
+    if not any(s.get("task") == "feat/race" for s in items):
+        ms.save_sessions(items + [{"project": "proj", "task": "feat/race", "root": str(tmp), "kind": "chat"}])
+    return real_mark(root)
+mrl.archive_mark_file = race
 check(ms.reconcile_gone(t + 200) == [], "다시 사라지면 처음부터 센다(이전 관찰 무효)")
+mrl.archive_mark_file = real_mark
+got = {s.get("task"): s for s in ms.load_sessions()}
+check("feat/race" in got and got["feat/b"].get("goneSince") == t + 200, f"훑는 사이 적힌 방이 덮였다: {got}")
+ms.save_sessions([s for s in ms.load_sessions() if s.get("task") != "feat/race"])
 tmp.rename(rb)
 ms.reconcile_gone(t + 210)
 

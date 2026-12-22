@@ -44,6 +44,7 @@ MAX_TEXT = 100000
 MAX_FILES = 10
 MAX_BODY = 110 * 1024 * 1024    # 첨부 합계 — 허브는 112MB 를 넘기면 연결을 끊는다
 STATUS_AGAIN_S = 240.0          # 허브는 진행 줄을 10분 뒤 지운다
+READ_GRACE_S = 8.0
 RETRY_S = 2.0                   # 기록 DB 를 못 읽고 못 쓸 때 다시 해 보는 간격(3번)
 
 
@@ -162,6 +163,7 @@ class Bridge:
         self.status: dict[str, str | None] = {}
         self.status_at: dict[str, float] = {}     # 화면 읽기(tmux)는 가끔만
         self.status_sent: dict[str, float] = {}
+        self.read_at: dict[str, float] = {}       # 앱 글을 받은 때 — 허브가 '읽었어요' 줄을 세운다
         self.queues: dict[str, queue.Queue] = {}   # 방마다 형 글 줄 — 한 방이 오래 걸려도 다른 일은 간다
         self.lock = threading.Lock()
         self.inflight: set[int] = set()
@@ -326,6 +328,8 @@ class Bridge:
         if alive and busy and not mb._hook_asking(rec):
             doing = str(mha._activity_state(Path(str(rec.get("stateDir") or "/nonexistent"))).get("doing") or "")
             text = "".join(c for c in " ".join(doing.split()) if c.isprintable())[:200] or "일하는 중"
+        if text is None and time.time() - self.read_at.get(ch, 0.0) < READ_GRACE_S:
+            return                                  # 방금 받은 글 — 턴이 막 시작하는 참이면 '읽었어요' 를 두고 본다
         if self.status.get(ch, False) == text and (text is None or time.time() - self.status_sent.get(ch, 0.0) < STATUS_AGAIN_S):
             return
         code = self.call("POST", f"/relay/rooms/room-{ch}/status", {"text": text})[0]
@@ -404,6 +408,9 @@ class Bridge:
             self._handle(e, ident)
             return
         self._mark(seq, "received")
+        room = str(e.get("channelId") or "")[len("room-"):]
+        self.read_at[room] = time.time()
+        self.status.pop(room, None)                 # 금방 끝난 턴은 '일하는 중' 을 못 본다 — 그래도 한 번은 지운다
         self._queue(str(e.get("channelId") or "")).put((e, ident))
 
     def _queue(self, name: str) -> queue.Queue:

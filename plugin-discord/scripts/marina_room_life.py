@@ -208,8 +208,22 @@ def reconcile_gone(now: float | None = None) -> list[str]:
         elif now - float(since) >= GONE_GRACE_S:
             done.append(f"{s.get('project')}/{s.get('task')}")
     if changed:
+        # 훑는 동안 새 방이 적혔을 수 있다 — 다시 읽어 이 함수가 정한 두 칸만 옮긴다
+        seen = {(s.get("project"), s.get("task"), s.get("root")): s for s in items if _dev(s)}
+        fresh = {id(s) for s in archived_now}
         try:
-            ms.save_sessions(items)
+            with mst.sessions_lock():
+                latest = ms.load_sessions()
+                for x in latest:
+                    s = seen.get((x.get("project"), x.get("task"), x.get("root")))
+                    if s is None:
+                        continue
+                    x.pop("goneSince", None)
+                    if "goneSince" in s:
+                        x["goneSince"] = s["goneSince"]
+                    if id(s) in fresh:
+                        x["archived"] = s["archived"]
+                ms.save_sessions(latest)
         except Exception:
             return []
     if archived_now:
@@ -559,11 +573,12 @@ def restore_archived_worktree(s: dict[str, Any]) -> None:
         except Exception as exc:
             print(f"marina session: 보관 해제 표시 실패: {exc}", file=sys.stderr)
     s.pop("archived", None)
-    items = ms.load_sessions()
-    for x in items:
-        if x.get("project") == s.get("project") and x.get("task") == s.get("task"):
-            x.pop("archived", None)
-    ms.save_sessions(items)
+    with mst.sessions_lock():
+        items = ms.load_sessions()
+        for x in items:
+            if x.get("project") == s.get("project") and x.get("task") == s.get("task"):
+                x.pop("archived", None)
+        ms.save_sessions(items)
 
 
 def cmd_start(ref: str = "", all_: bool = False, first: str = "", adopt: bool = True) -> tuple[list[str], list[str]]:
