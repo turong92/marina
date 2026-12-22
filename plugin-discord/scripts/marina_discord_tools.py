@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_engine
+import marina_journal as mj
 import marina_session as ms
 import marina_share
 import marina_room_tools as mrt
@@ -154,6 +155,7 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
             mhs.close_instruction(rec, sd, dc, reply_to)
         except Exception:
             pass
+    mj.record_reply(rec, chat_id, ids[0] if ids else "", text, [str(f) for f in files], reply_to, str(rec.get("sessionId") or ""))
     return f"sent (id: {ids[0]})" if len(ids) == 1 else f"sent {len(ids)} parts (ids: {', '.join(ids)})"
 
 

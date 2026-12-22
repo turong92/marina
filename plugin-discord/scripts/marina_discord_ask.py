@@ -19,6 +19,7 @@ from typing import Any
 import marina_session as ms
 import marina_forum as mfo
 import marina_hooks_stop as mhs
+import marina_journal as mj
 import marina_room_store as mst
 
 STATE = "question.json"
@@ -256,6 +257,10 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
         queued = bool(cur and cur.get("msg") and not dup and any(a is None for a in cur.get("answers") or []))
         if not (_done_after(sd, started) or dup or queued):
             mst._write_json(sd / STATE, st)
+            for i, q in enumerate(qs if st["msg"] else []):          # 잠금 안 — 답이 줄보다 먼저 오지 않게
+                mj.record(ch, "question", key=f"q:{st['msg']}:{i + 1}", text=str(q.get("question") or ""), discord_id=st["msg"],
+                          data={"card": st["msg"], "n": i + 1, "options": [str(o.get("label") or "") for o in _opts(q)],
+                                "multi": bool(q.get("multiSelect")), "other": True})
     finally:
         if lockf:
             lockf.close()
@@ -392,6 +397,7 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
         st["answers"][qi] = a
         complete = all(x is not None for x in st["answers"])
         mst._write_json(sd / STATE, st)
+        mj.update(f"q:{st['msg']}:{qi + 1}", data={"answer": _answer_label(q, a), "closed": True})
         try:
             dc._req("PATCH", f"/channels/{channel}/messages/{st['msg']}",
                     {"components": render(channel, st, "입력하는 중…" if complete else "")})
@@ -494,6 +500,8 @@ def done(sd: Path, ch: str, note: str = "답함") -> None:
     finally:
         if lockf:
             lockf.close()
+    for i in range(len(st.get("questions") or [])):
+        mj.update(f"q:{st.get('msg')}:{i + 1}", data={"closed": True})
     dc = _dc()
     try:
         dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})

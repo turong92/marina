@@ -7,6 +7,7 @@ import hashlib
 import json
 import marina_engine
 import marina_engine_claude
+import marina_journal as mj
 import marina_session as ms
 import os
 import re
@@ -116,6 +117,7 @@ def _pane_perm_close(f: Path, d: dict[str, Any], channel: str, note: str) -> Non
             x.unlink()
         except OSError:
             pass
+    mj.perm_close(str(d.get("token") or ""), "허용" if note.startswith("✅") else "거부" if note.startswith("⛔") else "")
     if d.get("msg"):
         try:
             mb._dc(ms.load_config())._req("PATCH", f"/channels/{channel}/messages/{d['msg']}",
@@ -170,6 +172,7 @@ def _pane_perm_one(rec: dict[str, Any], names: "set[str] | None") -> None:
     if msg:
         ms._write_json(sd / f"perm-{token}.json", {"token": token, "msg": msg, "pane": True, "sig": sig, "ok": ok,
                                                     "title": title, "at": time.time()})
+        mj.perm_open(ch, token, title, str(rec.get("sessionId") or ""), ("허용", "거부") if ok else ())
 
 
 PANE_PERM_NUDGE = 600.0     # 권한 창이 이만큼 안 풀리면 형을 한 번 부른다 — 카드만으론 몇 시간 몰랐다(실사용 11-19)

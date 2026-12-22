@@ -6,6 +6,7 @@ from pathlib import Path
 import marina_engine_claude_transcript as mect
 import marina_forum as mfo
 import marina_guards as mgd
+import marina_journal as mj
 import json
 import time
 import marina_hooks_turn as mht
@@ -219,6 +220,7 @@ def hook_reply_done(payload: dict[str, Any]) -> None:
         return
     # PostToolUse 의 tool_input 에 PreToolUse 가 채운 reply_to 가 안 올 수 있다 — 같은 규칙으로 다시 정한다
     mid = str(inp.get("reply_to") or "") or (mgd._inferred_reply_to(s, payload) if s.get("kind") not in mru.CHAT_KINDS else "")
+    mj.record_reply_hook(s, payload, mid)
     if not mid:
         return
     mfo.complete_post(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(s.get("project") or "")))),

@@ -314,4 +314,7 @@ out="$(msess answer proj/feat/a 1 Z 2>&1)" && fail "못 고르면 실패 코드�
 echo "$out" | grep -q "선택지: 1. A" || fail "거절 안내: $out"
 out="$(msess tell chat/shopping 해 2>&1)" && fail "채팅방 tell 이 성공함: $out"
 echo "$out" | grep -q "개발 방이 아니야" || fail "채팅방 안내: $out"
+
+# ── 모도리 대화 기록(journal)과 적는 자리 (시험 상한 때문에 여기 합침)
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/journal_checks.py" "$FD" || fail "journal"
 echo "PASS test-session-say"

@@ -7,6 +7,7 @@ import json
 import marina_discord_panes
 import marina_discord_restart
 import marina_engine
+import marina_journal as mj
 import marina_session as ms
 import os
 import re
@@ -185,6 +186,7 @@ def perm(channel: str, user: str, token: str, allow: bool, pick: int = 0) -> str
         return "이미 끝났거나 없는 요청이야"
     with os.fdopen(fd, "w") as fh:
         fh.write("allow" if allow else "deny")
+    mj.perm_close(token, "허용" if allow else "거부")
     return "허용했어" if allow else "거부했어"
 
 
@@ -193,6 +195,7 @@ def clear_perms(sd: Path, channel: str) -> None:
     import marina_discord_bot as mb
     dc = None
     for f in sd.glob("perm-*.json"):
+        mj.perm_close(f.stem[5:])
         try:
             msg = str(json.loads(f.read_text(encoding="utf-8")).get("msg") or "")
         except (OSError, ValueError):

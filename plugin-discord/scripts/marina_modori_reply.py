@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import marina_session as ms
+import marina_journal as mj
 import marina_room_store as mst
 from marina_discord_wake import MODORI_TELL_MARK as TELL_MARK      # Discord 줄 머리 — 깨우기·새 세션 갈아타기(wake._tag)가 이 봇 글을 형 글로 되돌린다
 
@@ -177,9 +178,9 @@ def _waiting_on_owner(rec: dict[str, Any]) -> str:
     return ""
 
 
-def tell(ref: str, message: str) -> str:
+def tell(ref: str, message: str, journal_id: int = 0) -> str:
     """형 글을 개발 방에 넣는다. Discord 채널에 '📱 형(모도리)' 한 줄을 올리고(방 봇 토큰 — 봇 글은 방 플러그인이 안 받아 두 번 안 간다)
-    그 글 id 를 <channel> 태그에 붙여 넣는다. 못 넣으면 그 줄을 '⚠️ 전달 못 함'으로 고친다. started | delivered | queued | typed."""
+    그 글 id 를 <channel> 태그에 붙여 넣는다. journal_id(모도리에서 온 기록 줄)에는 그 글 id 를 잇는다. 못 넣으면 그 줄을 '⚠️ 전달 못 함'으로 고친다. started | delivered | queued | typed."""
     import marina_discord_roomsend as mrs
     _guard()
     rec = _find(ref)
@@ -204,6 +205,8 @@ def tell(ref: str, message: str) -> str:
     mid = str((r or {}).get("id") or "") if isinstance(r, dict) else ""
     if not mid:
         raise mst.SessionError(f"{name}: Discord 에 글을 못 올렸어 — 방에 안 넣었어")
+    if journal_id:
+        mj.link(journal_id, discord_id=mid)
     try:
         how = _put(rec, name, _channel_tag(ch, mid, body))
     except Exception as exc:

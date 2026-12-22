@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import marina_engine
+import marina_journal as mj
 import marina_room_store as mst
 import marina_room_threads as mth
 
@@ -505,6 +506,8 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     if forum_post and not created and (_forum_posts().get(tid) or {}).get("tag") in ("완료", "끊김"):
         set_post_state(dc, tid, "진행중", archived=False)       # 완료로 닫힌 글·끊겼다 이어진 글은 다시 연다
     _progress_line(dc, sd, str(rec.get("project") or ""), tid, mid, text)       # 글 안 진행 메시지 하나를 고쳐 쓴다
+    mj.record(str(rec.get("channelId") or ""), "progress", key=f"p:{mid}/", text=text, reply_to=mid,
+              sid=str(rec.get("sessionId") or ""), data={"instruction": mid})
     if not created and not was_archived and not forum_post:      # 포럼 글 제목은 지시를 그대로 둔다
         _maybe_rename(dc, sd, mid, tid, rank, name)           # 종류가 올라갔을 때만 — 접힌 스레드는 건드리지 않는다
     af = tf.with_name("threads-archived.json")                 # 다시 열렸으니 턴이 끝나면 다시 접는다

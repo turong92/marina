@@ -5,6 +5,7 @@ from typing import Any
 from pathlib import Path
 import marina_guards as mgd
 import marina_hooks_activity as mha
+import marina_journal as mj
 import json
 import marina_engine
 import os
@@ -174,6 +175,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
         except mst.SessionError:
             return None
         mst._write_json(f, {"token": token, "msg": msg})
+        mj.perm_open(ch, token, text.split("\n")[0], str(payload.get("session_id") or ""))
         end = start + wait                            # 훅 시작부터 — 느린 Discord 때문에 훅 제한을 넘지 않게(리뷰 I4)
         while time.time() < end:
             try:
@@ -189,6 +191,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
                 x.unlink()
             except OSError:
                 pass
+        mj.perm_close(token, {"allow": "허용", "deny": "거부"}.get(answer, ""))
         if msg:
             note = {"allow": "✅ 허용함", "deny": "⛔ 거부함"}.get(answer, "⌛ 넘어감 — 터미널에서 결정")
             try:
@@ -400,7 +403,11 @@ def take_git_sync_note(sd: Path) -> str:
 def hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
     """사람의 입력이면 쉬는 동안 한 일(git 맞춤)을 추가 컨텍스트 한 줄로 알린다. 나머지는 _hook_prompt."""
     import marina_session as ms
-    blocked = _mention_gate(payload) or _renew_gate(payload)
+    blocked = _mention_gate(payload)
+    if not blocked:                          # 모도리 기록 — 새 세션에 넘기는 지시(renew)도 여기서 적는다(같은 글은 한 번)
+        import marina_session as ms
+        mj.record_prompt(ms._session_from_env() or {}, str(payload.get("prompt") or ""), str(payload.get("session_id") or ""))
+        blocked = _renew_gate(payload)
     if blocked:
         return blocked
     out = _hook_prompt(payload)

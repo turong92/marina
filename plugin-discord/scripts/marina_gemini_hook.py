@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import marina_journal as mj
 import marina_discord_tools as dt
 import marina_gemini as mg
 import marina_session as ms
@@ -90,6 +91,7 @@ def _pre_invocation(rec: "dict[str, Any]", payload: "dict[str, Any]") -> "dict[s
     conv = str(payload.get("conversationId") or "")
     if not _CONV.fullmatch(conv):
         return {}
+    mj.record_prompt(rec, str(payload.get("lastUserInput") or ""), conv)
     mark = Path(str(rec.get("stateDir"))) / _RULES_MARK
     try:
         done = mark.read_text(encoding="utf-8").split() if mark.is_file() else []
