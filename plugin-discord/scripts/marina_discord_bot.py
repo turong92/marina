@@ -753,6 +753,8 @@ def run_forever(stop: "Callable[[], bool] | None" = None, max_steps: "int | None
     except OSError:
         prev = 0.0                             # 첫 배포: 훑지 않는다(옛 글로 방들이 한꺼번에 깨지 않게)
     swept, last_beat, steps = False, 0.0, 0
+    bridge = None
+    import marina_modori_bridge     # 여기서 — 다리가 쓰는 모듈들이 거꾸로 이 모듈을 import 한다
     last_check = last_remind = time.time()
     while True:
         ok = loop.step(time.time())
@@ -775,13 +777,22 @@ def run_forever(stop: "Callable[[], bool] | None" = None, max_steps: "int | None
                 _spawn_reminders()
             except Exception as exc:        # 알림 때문에 데몬이 끝나면 안 된다(Loop.step 과 같은 범위)
                 _log(f"알림 띄우기 실패: {exc!r}")
+        if ok:                                  # 모도리 다리 — 켜진 방(modoriRooms)이 있을 때만 스레드가 뜬다
+            try:
+                bridge = marina_modori_bridge.ensure(bridge)
+            except Exception as exc:
+                _log(f"모도리 다리 실패: {exc!r}")
         steps += 1
         if max_steps is not None and steps >= max_steps:
+            if bridge:
+                bridge.stop()
             return
         time.sleep(4 if ok else 30)
         if stop and time.time() - last_check >= 60:
             last_check = time.time()
             if stop():
+                if bridge:
+                    bridge.stop()
                 loop.stop_bot()      # bun 봇도 기다려 끝낸다 — 새 데몬의 봇과 겹치지 않게(리뷰 M2)
                 loop.stop_view()     # 보기 서버 포트도 놓는다 — 새 데몬이 같은 포트를 잡게
                 return

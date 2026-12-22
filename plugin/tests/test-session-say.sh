@@ -317,4 +317,6 @@ echo "$out" | grep -q "개발 방이 아니야" || fail "채팅방 안내: $out"
 
 # ── 모도리 대화 기록(journal)과 적는 자리 (시험 상한 때문에 여기 합침)
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/journal_checks.py" "$FD" || fail "journal"
+# ── 모도리 다리(가짜 허브)
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/bridge_checks.py" "$FD" || fail "bridge"
 echo "PASS test-session-say"

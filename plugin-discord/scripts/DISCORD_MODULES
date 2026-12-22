@@ -2,6 +2,8 @@
 # runtime 은 PATH 의 `marina` 명령(CLI)으로만, dashboard 는 아예 안 부른다.
 marina_session
 marina_journal
+marina_modori_reply
+marina_modori_bridge
 marina_discord_bot
 marina_discord_ask
 marina_share

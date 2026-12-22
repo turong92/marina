@@ -178,19 +178,36 @@ def _waiting_on_owner(rec: dict[str, Any]) -> str:
     return ""
 
 
-def tell(ref: str, message: str, journal_id: int = 0) -> str:
+def _flat(message: str) -> str:
+    return "".join(c for c in " ".join(str(message).split()) if c.isprintable())
+
+
+def compose(sd: Path, name: str, text: str, tail: str = "") -> str:
+    """입력창에 칠 한 줄 — 줄바꿈이 전송이라, 여러 줄이거나 긴 글은 방 상태 폴더 inbox 파일에 두고 경로를 알린다."""
+    body = _flat(text)
+    if "\n" in str(text).strip() or len(body) > TELL_MAX:
+        f = sd / "inbox" / f"modori-{name}.txt"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.unlink(missing_ok=True)
+        f.write_text("".join(c for c in str(text) if c.isprintable() or c in "\n\t"), encoding="utf-8")
+        body = f"{body[:200]}… — 긴 글(여러 줄)이라 전체를 파일에 뒀어. 먼저 읽고 그대로 처리해: {f}"
+    return re.sub(r"(?i)<(/?channel)", "<\u200b\\1", body + tail)
+
+
+def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: str = "") -> str:
     """형 글을 개발 방에 넣는다. Discord 채널에 '📱 형(모도리)' 한 줄을 올리고(방 봇 토큰 — 봇 글은 방 플러그인이 안 받아 두 번 안 간다)
-    그 글 id 를 <channel> 태그에 붙여 넣는다. journal_id(모도리에서 온 기록 줄)에는 그 글 id 를 잇는다. 못 넣으면 그 줄을 '⚠️ 전달 못 함'으로 고친다. started | delivered | queued | typed."""
+    그 글 id 를 <channel> 태그에 붙여 넣는다. journal_id(모도리에서 온 기록 줄)에는 그 글 id 를 잇는다.
+    long(모도리 다리): 길이·줄바꿈 제한 없이 — compose 가 파일로 돌리고 Discord 줄은 2000자에서 자른다. tail 은 첨부 안내. 못 넣으면 그 줄을 '⚠️ 전달 못 함'으로 고친다. started | delivered | queued | typed."""
     import marina_discord_roomsend as mrs
     _guard()
     rec = _find(ref)
     name = _name(rec)
     if not mst._is_dev_room(rec):
         raise mst.SessionError(f"{name} 은 개발 방이 아니야 — tell 은 개발 방만(채팅방은 Discord 에서)")
-    body = "".join(c for c in " ".join(str(message).split()) if c.isprintable())
+    body = _flat(message)
     if not body:
         raise mst.SessionError("보낼 글이 비었어")
-    if len(body) > TELL_MAX:
+    if len(body) > TELL_MAX and not long:
         raise mst.SessionError(f"글이 너무 길어({len(body)}자 > {TELL_MAX}) — 나눠서 보내")
     ch = str(rec.get("channelId") or "")
     if not ch or not Path(str(rec.get("stateDir") or "/nonexistent")).is_dir():
@@ -201,6 +218,9 @@ def tell(ref: str, message: str, journal_id: int = 0) -> str:
             raise mst.SessionError(f"{name}: {busy}")
     dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or ""))))
     line = TELL_MARK + body
+    if long:
+        line = (TELL_MARK + str(message).strip())[:2000]
+        body = compose(Path(str(rec["stateDir"])), str(journal_id or int(time.time() * 1000)), str(message).strip(), tail)
     r = dc._req("POST", f"/channels/{ch}/messages", {"content": line, "allowed_mentions": {"parse": []}})
     mid = str((r or {}).get("id") or "") if isinstance(r, dict) else ""
     if not mid:

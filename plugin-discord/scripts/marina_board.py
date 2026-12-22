@@ -10,6 +10,7 @@ import marina_discord_boxes
 import marina_engine_claude
 import marina_engine
 import marina_session as ms
+import marina_journal as mj
 import os
 import re
 import shutil
@@ -495,7 +496,8 @@ def board_json(snap: dict[str, Any], guild: str = "", now: float | None = None) 
                     "steps": [doing] if doing else [], "startedAt": _iso(since),
                     # 쉬는 방은 '마지막으로 일한 때' — 앱이 이걸로 오래 쉼을 가른다. 낡음 판정은 progressAt
                     "updatedAt": _iso(r["lastWork"]) if state == "done" and "lastWork" in r else _iso(now), "turnStartedAt": _iso(since),
-                    "link": f"https://discord.com/channels/{guild}/{r.get('channelId')}" if guild and r.get("channelId") else None})
+                    "link": f"https://discord.com/channels/{guild}/{r.get('channelId')}" if guild and r.get("channelId") else None,
+                    **({"chat": f"room-{r.get('channelId')}"} if mj.enabled(str(r.get("channelId"))) else {})})
         if "company" in r:
             out[-1].update(_known({"company": r["company"], "model": r.get("model"), "effort": r.get("effort"),
                                    "role": "lead", "project": project, "room": room}))
