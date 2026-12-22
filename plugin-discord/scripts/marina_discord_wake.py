@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import marina_journal as mj
 import marina_session as ms
 import marina_board_agents
 import marina_discord_bot as mb
@@ -203,7 +204,8 @@ def missed(rec: dict[str, Any], dc: Any, since: float, trigger: str = "", thread
         if one.get("author"):
             rows.append(dict(one, channel_id=str(one.get("channel_id") or thread or ch)))
     bots = room_bots(rec, dc) if any(_tell_post(m) for m in rows) else set()
-    keep = sorted((m for m in rows if _ok(m, allow, seen, bots)), key=lambda m: int(m["id"]))
+    echo = mj.echo_ids()                              # 통이 올린 형의 글 — 이미 방에 넣었다
+    keep = sorted((m for m in rows if str(m.get("id")) not in echo and _ok(m, allow, seen, bots)), key=lambda m: int(m["id"]))
     fresh = [m for m in keep if snowflake_ts(str(m["id"])) >= since]
     return fresh, len(keep) - len(fresh)
 

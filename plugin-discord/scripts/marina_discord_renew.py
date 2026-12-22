@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import marina_journal as mj
 import marina_board_agents
 import marina_discord_bot as mb
 import marina_discord_roomsend as mrs
@@ -113,6 +114,10 @@ def _same_session_reason(rec: dict[str, Any], msg: dict[str, Any], awake: bool, 
         if mw.snowflake_ts(mid) < _num(sd, "stopped-at"):
             return "일하는 동안 쓴 글"
     reply = msg.get("reply")
+    if reply is None:
+        known = mj.mid_line(msg.get("id") or msg.get("message_id") or "")      # 모도리 지시 — 기록으로 판단, 디코를 안 읽는다
+        if known:
+            reply = bool(known.get("reply_to"))
     if reply is None and dc is not None:
         reply = _is_reply(dc, ch, mid)
     if reply is None:
@@ -167,6 +172,9 @@ def hook_gate(rec: dict[str, Any], prompt: str) -> "dict[str, Any] | None":
 _CHANNEL_OPEN = re.compile(r"(?i)<(/?channel)")
 
 
+BOOK = "journal"      # 기록에서 만든 이력의 작성자
+
+
 def handover_text(rec: dict[str, Any], dc: Any, before_mid: str, old_path: str = "") -> str:
     """새 세션 첫 지시의 머리 — 방 채널 최근 글 원문(요약 아님). 최근 것부터 HANDOVER_CHARS 까지 쌓아 오래된 것부터 늘어놓는다.
     허용 목록의 사람과 이 방의 봇 글만(남의 글이 지시처럼 들어가지 않게). 읽은 글 전부는 잘리지 않은 원문으로
@@ -174,11 +182,18 @@ def handover_text(rec: dict[str, Any], dc: Any, before_mid: str, old_path: str =
     Discord 를 못 읽으면 SessionError."""
     import marina_discord_wake as mw
     ch, sd = str(rec["channelId"]), Path(str(rec["stateDir"]))
-    rows = dc._req("GET", f"/channels/{ch}/messages?before={before_mid}&limit={HANDOVER_FETCH}") or []
+    try:
+        rows = dc._req("GET", f"/channels/{ch}/messages?before={before_mid}&limit={HANDOVER_FETCH}") or []
+    except mst.SessionError:
+        if not mj.enabled(ch):
+            raise
+        rows = mj.history(ch, before_mid, HANDOVER_FETCH)     # 디코 불통 — 기록의 형 글·방 답으로
     rows = sorted((r for r in rows if isinstance(r, dict) and str(r.get("id") or "").isdigit() and r.get("type") in (0, 19)),
                   key=lambda r: int(r["id"]))
     allow = mw.allow_list(rec)                          # None(멘션 필수 방) 이면 사람 글은 넣지 않는다 · 빈 목록은 채널을 보는 모두
-    bots = mw.room_bots(rec, dc)
+    bots = {BOOK} if rows and rows[0].get("book") else mw.room_bots(rec, dc)
+    if bots == {BOOK} and allow is not None:
+        allow = []
     full, short = [], []
     for r in rows:
         a = r.get("author") or {}
@@ -305,6 +320,10 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     ch = str(rec.get("channelId") or "")
     ids = [i for i in str(mid).split(",") if i.isdigit()]
+    if not first:                                     # 모도리 지시는 적어 둔 태그가 본문 — 디코에서 다시 안 읽는다
+        tags = [str((mj.mid_line(i) or {}).get("data", {}).get("tag") or "") for i in ids]
+        if tags and all(tags):
+            first = "\n".join(tags)
     plain = first or _pointer_line(ch, ",".join(ids))
     marked, dc = _marked_at(sd, time.time()), None
     try:

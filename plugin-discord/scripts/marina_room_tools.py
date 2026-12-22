@@ -475,11 +475,15 @@ def _ask_terminal(rec: dict[str, Any], args: dict[str, Any]) -> str:
     noted = mj.record(room, "terminal", key=f"term:{token}", text=f"{head}{fence}\n{command}\n{fence}\n터미널에서 열기: {url}",
                       sid=str(rec.get("sessionId") or ""), data={"url": url})          # 기록 먼저 — 꺼진 방은 None
     try:
-        mj.quick(ms.Discord(mst.read_token(cfg)), room)._req("POST", f"/channels/{rec['channelId']}/messages", {
-            "content": f"{head}{fence}\n{command}\n{fence}", "allowed_mentions": {"parse": []},
+        if not mj.claim(noted):
+            raise mst.SessionError("앞 글이 밀려 있어 순서대로 올릴게")
+        made = mj.quick(ms.Discord(mst.read_token(cfg)), room)._req("POST", f"/channels/{rec['channelId']}/messages", {
+            **mj.stamp(noted), "content": f"{head}{fence}\n{command}\n{fence}", "allowed_mentions": {"parse": []},
             "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "터미널에서 열기", "url": url}]}]})
+        mj.sent(noted, str((made or {}).get("id") or ""))
     except Exception as exc:        # 버튼을 못 보내도 세션이 막히지 않게 — 같은 안내로(떠 있던 터미널은 치운다)
         if noted is not None:
+            mj.retry(noted)
             return "디코에는 버튼을 못 보냈고 모도리에는 링크를 올렸어 — 명령이 끝나면 알림이 와. 결과는 형이 넘겨 줄 때까지 기다려."
         tb.revoke(token)
         raise mst.SessionError(f"터미널 버튼을 못 보냈어({str(exc)[:200]}) — {ask_human}")

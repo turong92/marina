@@ -4,8 +4,10 @@ discord.json 의 "modoriRooms": ["<project>/<task>"] 에 있는 방만 적는다
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
+import random
 import re
 import sqlite3
 import subprocess
@@ -186,6 +188,7 @@ def _prune(c: sqlite3.Connection, now: float) -> None:
         return
     c.execute("DELETE FROM lines WHERE at < ?", (now - KEEP_S,))
     c.execute("DELETE FROM outbox WHERE line NOT IN (SELECT id FROM lines)")
+    c.execute("DELETE FROM meta WHERE key LIKE 'mid:%' AND CAST(value AS INTEGER) NOT IN (SELECT id FROM lines)")
     c.execute("INSERT OR REPLACE INTO meta VALUES('pruned', ?)", (str(now),))
 
 
@@ -248,9 +251,13 @@ def pending(outlet: str, limit: int = 50, rooms: "set[str] | None" = None) -> li
             return out
         now = time.time()
         stuck: set[str] = set()
-        rows = c.execute(
-            "SELECT l.*, o.done_rev, o.next_at, o.remote_id FROM lines l LEFT JOIN outbox o ON o.outlet=? AND o.line=l.id "
-            "WHERE l.origin != ? AND l.rev > COALESCE(o.done_rev, 0) ORDER BY l.id", (outlet, outlet)).fetchall()
+        cols = "SELECT l.*, o.done_rev, o.next_at, o.remote_id, o.tries FROM lines l "
+        if outlet == "discord":          # 디코는 queue() 로 맡긴 줄만 한 번 — 옛 줄·직접 보낸 줄·고친 줄은 안 나간다
+            rows = c.execute(cols + "JOIN outbox o ON o.outlet=? AND o.line=l.id WHERE o.done_rev=0 ORDER BY l.id",
+                             (outlet,)).fetchall()
+        else:
+            rows = c.execute(cols + "LEFT JOIN outbox o ON o.outlet=? AND o.line=l.id "
+                             "WHERE l.origin != ? AND l.rev > COALESCE(o.done_rev, 0) ORDER BY l.id", (outlet, outlet)).fetchall()
         for r in rows:
             if len(out) >= limit:
                 break
@@ -310,6 +317,174 @@ def find(discord_id: str = "", modori_id: str = "", key: str = "") -> dict[str, 
             finally:
                 c.close()
     return None
+
+
+# ── 디코 내보내기 통(S13) — 적은 줄을 queue 하면 봇의 통(marina_discord_outbox)이 순서대로 한 번 올린다
+OUT_HOLD_S = 60.0          # 직접 보내는 동안 통이 손대지 않는 시간. 그 사이 프로세스가 죽으면 지난 뒤 통이 보낸다
+
+
+@_safe(None)
+def queue(line: int, wait: float = 0.0) -> None:
+    """S14 의 답도 이것: record(...) 한 뒤 queue(줄). 이미 나간 줄은 그대로."""
+    with _Tx() as c:
+        if c is None or line is None:
+            return
+        c.execute("INSERT OR IGNORE INTO outbox(outlet,line) VALUES('discord',?)", (line,))
+        c.execute("UPDATE outbox SET next_at=? WHERE outlet='discord' AND line=? AND done_rev=0",
+                  (time.time() + wait if wait else 0, line))
+
+
+def retry(line: int | None) -> None:
+    """직접 전송이 실패(또는 끝) — 통에 바로 넘긴다."""
+    if line is not None:
+        queue(line)
+
+
+@_safe(True)
+def claim(line: int | None) -> bool:
+    """직접 보내기 전에. False = 같은 방에 먼저 못 나간 줄이 있다 — 순서를 지켜 통에 맡겼으니 보내지 말 것.
+    line 이 None(꺼진 방)이면 그냥 True."""
+    if line is None:
+        return True
+    queue(line, OUT_HOLD_S)
+    with _Tx() as c:
+        if c is None:
+            return True
+        behind = c.execute(
+            "SELECT 1 FROM outbox o JOIN lines l ON l.id=o.line WHERE o.outlet='discord' AND o.done_rev=0 AND l.id<? "
+            "AND l.room=(SELECT room FROM lines WHERE id=?) LIMIT 1", (line, line)).fetchone()
+    if behind:
+        retry(line)
+    return not behind
+
+
+@_safe(False)
+def backlog(room: str) -> bool:
+    """이 방에 아직 디코에 못 나간 줄이 있나 — 있으면 새 글은 뒤에 세운다(줄을 적기 전에 보내는 카드용)."""
+    c = _open()
+    if c is None:
+        return False
+    try:
+        return bool(c.execute("SELECT 1 FROM outbox o JOIN lines l ON l.id=o.line WHERE o.outlet='discord' AND o.done_rev=0 "
+                              "AND l.room=? LIMIT 1", (str(room),)).fetchone())
+    finally:
+        c.close()
+
+
+def alias(msg: str) -> str:
+    """통이 올린 형의 글의 디코 id → 방이 받은 message_id(진행 스레드·완료 표시의 열쇠). 그 밖은 그대로."""
+    row = find(discord_id=msg) if msg else None
+    return str((row or {}).get("data", {}).get("mid") or msg)
+
+
+@_safe(None)
+def sent(line: int | None, discord_id: str = "") -> None:
+    if line is None:
+        return
+    with _Tx() as c:
+        if c is None:
+            return
+        c.execute("INSERT OR IGNORE INTO outbox(outlet,line) VALUES('discord',?)", (line,))
+        c.execute("UPDATE outbox SET ok=1, next_at=0, done_rev=(SELECT rev FROM lines WHERE id=?) "
+                  "WHERE outlet='discord' AND line=?", (line, line))
+        c.execute("UPDATE lines SET discord_id=COALESCE(NULLIF(?,''), discord_id) WHERE id=?", (str(discord_id or ""), line))
+
+
+@_safe(dict)
+def stamp(line: int | None) -> dict[str, Any]:
+    """메시지 만들기 본문에 섞는 nonce — 늦게 성공한 첫 전송과 다시 보내기를 디코가 하나로 본다. 꺼진 방은 빈 dict."""
+    if line is None:
+        return {}
+    c = _open()
+    if c is None:
+        return {}
+    try:
+        r = c.execute("SELECT room,key,data FROM lines WHERE id=?", (line,)).fetchone()
+    finally:
+        c.close()
+    if not r:
+        return {}
+    own = json.loads(r["data"] or "{}").get("nonce")      # 카드는 줄보다 먼저 올라가서 nonce 를 미리 정해 둔다
+    return {"nonce": own or "m" + hashlib.sha1(f"{r['room']}:{r['key']}".encode()).hexdigest()[:22], "enforce_nonce": True}
+
+
+@_safe(None)
+def annotate(line: int, **data: Any) -> None:
+    """data 에 덧적는다 — rev 를 올리지 않는다(모도리에 고침으로 안 나간다)."""
+    with _Tx() as c:
+        if c is None:
+            return
+        r = c.execute("SELECT data FROM lines WHERE id=?", (line,)).fetchone()
+        if r:
+            c.execute("UPDATE lines SET data=? WHERE id=?",
+                      (json.dumps(dict(json.loads(r[0] or "{}"), **_scrub(data)), ensure_ascii=False), line))
+
+
+def new_mid() -> str:
+    """디코 글이 아직 없는 지시의 message_id — snowflake 꼴(시각이 읽히고, 아래 22비트는 난수)."""
+    return str(((int(time.time() * 1000) - 1420070400000) << 22) | random.getrandbits(22))
+
+
+def bind_mid(mid: str, line: int) -> None:
+    meta_set(f"mid:{mid}", str(line))
+
+
+@_safe(None)
+def mid_line(mid: Any) -> dict[str, Any] | None:
+    """new_mid 로 만든 id 의 줄. 디코 id 면 None."""
+    n = meta_get(f"mid:{mid}")
+    if not n:
+        return None
+    c = _open()
+    if c is None:
+        return None
+    try:
+        r = c.execute("SELECT * FROM lines WHERE id=?", (int(n),)).fetchone()
+        return _row(r) if r else None
+    finally:
+        c.close()
+
+
+def real_id(mid: Any) -> str | None:
+    """None = 디코 id 그대로 써라. "" = 아직 디코 글이 없다(답장 표시를 빼라). 그 밖 = 바꿔 쓸 디코 id."""
+    line = mid_line(mid)
+    return None if line is None else str(line.get("discord_id") or "")
+
+
+@_safe(list)
+def history(room: str, before_mid: str, limit: int) -> list[dict[str, Any]]:
+    """디코를 못 읽을 때의 이력 — 형의 글·방 답을 디코 메시지 모양으로. before_mid 는 snowflake 꼴."""
+    c = _open()
+    if c is None:
+        return []
+    try:
+        before = (int(before_mid) >> 22) / 1000 + 1420070400
+        got = c.execute("SELECT kind,at,text,origin FROM lines WHERE room=? AND kind IN ('owner','reply') AND at<? "
+                        "ORDER BY id DESC LIMIT ?", (str(room), before - 0.5, int(limit))).fetchall()
+    finally:
+        c.close()
+    return [{"id": str((int(r["at"] * 1000) - 1420070400000) << 22), "type": 0, "book": True,
+             "content": r["text"], "author": {"id": "journal" if r["kind"] == "reply" else "owner", "bot": r["kind"] == "reply"}}
+            for r in got]
+
+
+@_safe(set)
+def echo_ids() -> set[str]:
+    """통이 올린 '📱 형(모도리)' 글 — 이미 방에 넣었으니 놓친 글로 다시 넣지 않는다."""
+    c = _open()
+    if c is None:
+        return set()
+    try:
+        return {r[0] for r in c.execute("SELECT discord_id FROM lines WHERE kind='owner' AND origin='modori' AND discord_id!=''")}
+    finally:
+        c.close()
+
+
+def post_id(msg: Any, key: str) -> str:
+    """카드의 디코 글 id. 'L' 카드면 통이 늦게 올린 글의 id(없으면 "")."""
+    if not is_local(msg):
+        return str(msg or "")
+    return str((find(key=key) or {}).get("discord_id") or "")
 
 
 @_safe(None)
@@ -385,7 +560,7 @@ def record_reply_hook(rec: dict[str, Any], payload: dict[str, Any], reply_to: st
 # ── 권한 요청·결정(perm:<token>) — 훅·화면 권한 창·버튼이 같이 쓴다
 def perm_open(room: str, token: str, text: str, sid: str = "", options: tuple[str, ...] = ("허용", "거부")) -> int | None:
     return record(room, "perm", key=f"perm:{token}", text=text, sid=sid,
-           data={"token": token, "options": list(options), "multi": False, "other": False})
+           data={"token": token, "options": list(options), "multi": False, "other": False, "nonce": f"p{token}"})
 
 
 def perm_close(token: str, answer: str = "") -> None:

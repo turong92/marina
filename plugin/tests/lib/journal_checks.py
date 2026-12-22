@@ -262,6 +262,8 @@ import marina_discord_roomsend as mrs
 mrs._deliver = lambda *a, **k: "started"
 mr.tell("proj/feat/a", "모도리 지시", journal_id=line)
 ms.tmux_alive = real_alive
+import marina_discord_outbox as mo
+mo.drain()                                          # 디코에는 통이 올린다
 check(len(rows()) == n0 and mj.find(key="m:tell")["discord_id"] == "m-sent", f"tell 연결: {mj.find(key='m:tell')}")
 os.environ["DISCORD_STATE_DIR"] = str(sd)
 

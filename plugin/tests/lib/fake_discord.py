@@ -10,6 +10,7 @@
 import json
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +19,7 @@ TOKEN = "Bot test-token"
 channels = {}
 next_id = [1000]
 lock = threading.Lock()
+posted, nonces = {}, {}          # <dir>/unique_ids: 채널 글에 시간순 고유 id, posted.json 에 남김, enforce_nonce 흉내
 
 
 def log(entry):
@@ -64,6 +66,8 @@ class H(BaseHTTPRequestHandler):
         u = urlsplit(self.path); p = u.path.strip("/").split("/"); q = parse_qs(u.query)
         mf = state / "messages.json"            # {채널ID: [메시지…]} — 테스트가 심는다
         seeded = json.loads(mf.read_text()) if mf.exists() else {}
+        for k, v in posted.items():
+            seeded[k] = seeded.get(k, []) + v
         if len(p) == 3 and p[0] == "guilds" and p[2] == "channels":
             with lock:
                 self._send(200, list(channels.values()))
@@ -166,6 +170,23 @@ class H(BaseHTTPRequestHandler):
             self._send(201, ch); return
         if len(p) == 3 and p[0] == "channels" and p[2] == "typing":
             self._send(204); return
+        if len(p) == 3 and p[0] == "channels" and p[2] == "messages" and (state / "unique_ids").exists():
+            src = body.get("payload") or body
+            key = src.get("nonce") if src.get("enforce_nonce") and not (state / "no_nonce").exists() else None
+            with lock:
+                msg = nonces.get(key) if key else None
+                if not msg:
+                    next_id[0] += 1
+                    msg = {"id": str(((int(time.time() * 1000) - 1420070400000) << 22) + next_id[0]),
+                           "content": src.get("content"), "components": src.get("components"),
+                           "message_reference": src.get("message_reference"), "author": {"id": "BOT1", "bot": True}}
+                    posted.setdefault(p[1], []).append(msg)
+                    (state / "posted.json").write_text(json.dumps(posted))
+                    if key:
+                        nonces[key] = msg
+            if (state / "lose_reply").exists():          # 글은 올라갔는데 응답을 못 받음
+                self._send(500, {"message": "lost"}); return
+            self._send(200, msg); return
         if len(p) == 3 and p[0] == "channels" and p[2] == "messages":
             with lock:
                 is_thread = (channels.get(p[1]) or {}).get("type") == 11

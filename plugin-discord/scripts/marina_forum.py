@@ -402,7 +402,7 @@ def _progress_patch(dc: "Discord", e: dict[str, Any], content: str) -> str:
     return "error"
 
 
-def _progress_line(dc: "Discord", sd: Path, project: str, tid: str, mid: str, text: str) -> None:
+def _progress_line(dc: "Discord", sd: Path, project: str, tid: str, mid: str, text: str, strict: bool = False) -> None:
     """지시 하나의 진행 메시지에 한 줄을 더한다 — 처음만 POST(알림 없이), 그 뒤는 그 메시지를 PATCH.
     404(지워짐)일 때만 새로 쓴다. 그 밖의 일시 오류는 줄만 기록한다(새 글을 만들어 도배하지 않게).
     MCP(방)·봇 데몬(서브에이전트 줄)·Stop 훅이 겹치니 progress.lock 안에서 읽고-고치고-쓴다.
@@ -419,6 +419,8 @@ def _progress_line(dc: "Discord", sd: Path, project: str, tid: str, mid: str, te
             e["lines"] = (list(e.get("lines") or []) + [text[:PROGRESS_LINE_MAX]])[-(PROGRESS_PREV + 1):]
             e.pop("done", None)                       # 끝난 글에 늦게 온 줄 — ⏳ 로 되살린다(닫을 때 다시 ✅)
             res = _progress_patch(dc, e, _progress_text(e))
+            if res == "error" and strict:          # 켜진 방 — 줄을 남기지 않고 통이 다시 보낸다
+                raise mst.SessionError("진행 메시지를 못 고쳤어")
         else:
             e = {"msg": "", "tid": tid, "lines": [text[:PROGRESS_LINE_MAX]], "t0": time.time(), "project": project}
             res = "gone"
@@ -474,15 +476,21 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     room = str(rec.get("channelId") or "")
     noted = mj.record(room, "progress", key=f"p:{mid}/", text=text, reply_to=mid,     # 기록 먼저 — 꺼진 방은 None
                       sid=str(rec.get("sessionId") or ""), data={"instruction": mid})
+    later = "진행은 남겼어(디코에는 지금 못 보냈어) — 그대로 계속해"
+    if not mj.claim(noted):
+        return later
     try:
-        return _progress_discord(rec, mid, text)
+        out = _progress_discord(rec, mid, text, strict=noted is not None)
     except mst.SessionError:
         if noted is None:
             raise
-        return "진행은 남겼어(디코에는 지금 못 보냈어) — 그대로 계속해"
+        mj.retry(noted)
+        return later
+    mj.sent(noted)
+    return out
 
 
-def _progress_discord(rec: dict[str, Any], mid: str, text: str) -> str:
+def _progress_discord(rec: dict[str, Any], mid: str, text: str, strict: bool = False) -> str:
     import marina_session as ms
     cfg = ms.load_config()
     dc = ms.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
@@ -495,14 +503,15 @@ def _progress_discord(rec: dict[str, Any], mid: str, text: str) -> str:
     tid = str(threads.get(mid) or "")
     sd = Path(str(rec["stateDir"]))
     rank, name = _thread_kind(sd, mid, text)
+    dmid = mj.real_id(mid) or mid          # 모도리 지시의 id 는 통이 올린 글의 id 로 바꿔 디코를 부른다
     created = not tid
     forum_post = bool(tid) and tid in _forum_posts()
     if created:
-        tid = _create_forum_post(dc, cfg, rec, mid, text)        # 포럼을 못 쓰면 "" — 옛 스레드로
+        tid = _create_forum_post(dc, cfg, rec, dmid, text)        # 포럼을 못 쓰면 "" — 옛 스레드로
         forum_post = bool(tid)
         if not tid:
             try:
-                tid = str(dc._req("POST", f"/channels/{rec['channelId']}/messages/{mid}/threads",
+                tid = str(dc._req("POST", f"/channels/{rec['channelId']}/messages/{dmid}/threads",
                                   {"name": name, "auto_archive_duration": 60})["id"])
             except mst.DiscordError as exc:
                 if exc.code == 403:
@@ -519,7 +528,7 @@ def _progress_discord(rec: dict[str, Any], mid: str, text: str) -> str:
     was_archived = mid in _json_list(af)
     if forum_post and not created and (_forum_posts().get(tid) or {}).get("tag") in ("완료", "끊김"):
         set_post_state(dc, tid, "진행중", archived=False)       # 완료로 닫힌 글·끊겼다 이어진 글은 다시 연다
-    _progress_line(dc, sd, str(rec.get("project") or ""), tid, mid, text)       # 글 안 진행 메시지 하나를 고쳐 쓴다
+    _progress_line(dc, sd, str(rec.get("project") or ""), tid, mid, text, strict)       # 글 안 진행 메시지 하나를 고쳐 쓴다
     if not created and not was_archived and not forum_post:      # 포럼 글 제목은 지시를 그대로 둔다
         _maybe_rename(dc, sd, mid, tid, rank, name)           # 종류가 올라갔을 때만 — 접힌 스레드는 건드리지 않는다
     af = tf.with_name("threads-archived.json")                 # 다시 열렸으니 턴이 끝나면 다시 접는다

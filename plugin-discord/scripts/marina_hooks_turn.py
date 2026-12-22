@@ -168,14 +168,18 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     try:
         noted = mj.perm_open(ch, token, text.split("\n")[0], str(payload.get("session_id") or ""))    # 기록 먼저
         try:
+            if not mj.claim(noted):                   # 앞 줄이 밀려 있다 — 통이 순서대로 올린다
+                raise mst.SessionError("backlog")
             msg = str(dc._req("POST", f"/channels/{ch}/messages", {
-                "content": text, "allowed_mentions": {"parse": []},
+                **mj.stamp(noted), "content": text, "allowed_mentions": {"parse": []},
                 "components": [{"type": 1, "components": [
                     {"type": 2, "style": 3, "label": "허용", "custom_id": f"mperm:a:{ch}:{token}"},
                     {"type": 2, "style": 4, "label": "거부", "custom_id": f"mperm:d:{ch}:{token}"}]}]}).get("id") or "")
+            mj.sent(noted, msg)
         except mst.SessionError:
             if noted is None:                         # 디코에도 기록에도 없으면 터미널 권한 창
                 return None
+            mj.retry(noted)
         mst._write_json(f, {"token": token, "msg": msg})
         end = start + wait                            # 훅 시작부터 — 느린 Discord 때문에 훅 제한을 넘지 않게(리뷰 I4)
         while time.time() < end:
@@ -193,6 +197,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
             except OSError:
                 pass
         mj.perm_close(token, {"allow": "허용", "deny": "거부"}.get(answer, ""))
+        msg = msg or mj.post_id("L", f"perm:{token}")      # 통이 늦게 올린 카드
         if msg:
             note = {"allow": "✅ 허용함", "deny": "⛔ 거부함"}.get(answer, "⌛ 넘어감 — 터미널에서 결정")
             try:

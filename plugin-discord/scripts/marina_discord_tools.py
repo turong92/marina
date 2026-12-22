@@ -137,7 +137,7 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
     ids: list[str] = []
     try:
         for i, part in enumerate(chunks):
-            ref = reply_to if i == 0 else ""
+            ref = ("" if i else reply_to if (real := mj.real_id(reply_to)) is None else real) if reply_to else ""
             if i == 0 and files:
                 sent = marina_share.upload_message(dc.base, token, chat_id, part, files, reply_to=ref)
             else:

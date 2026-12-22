@@ -234,6 +234,11 @@ def _route_answer(sd: Path, ch: str, ref: str, st: dict[str, Any], qi: int, pick
     return "코덱스로 넘기는 중…"
 
 
+def _posted(st: dict[str, Any]) -> str:
+    """질문 카드의 디코 글 id — 통이 늦게 올렸으면 그 id, 아직 없으면 ""."""
+    return mj.post_id(st.get("msg"), f"q:{st.get('msg')}:1")
+
+
 def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float | None = None,
                   hook_pid: int | None = None) -> bool:
     """질문 카드를 올린다. 상태를 새로 썼으면 True(이 카드가 지금 질문을 맡음). hook_pid = 답을 기다리는 훅(있으면 키를 치지 않는다)."""
@@ -244,14 +249,18 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
         return False
     st = {"questions": qs, "answers": [None] * len(qs), "msg": "", "tid": mfo.current_post(sd), "hookPid": hook_pid}   # tid = 답 필요를 단 포럼 글
     dc = mj.quick(_dc(), ch)
+    lid = mj.local_id() if mj.enabled(ch) else ""          # 켜진 방의 nonce — 통이 다시 보낼 때도 같은 값
     try:
+        if lid and mj.backlog(ch):
+            raise mst.SessionError("backlog")
         r = dc._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st),
-                                                          "allowed_mentions": {"parse": []}})
+                                                          "allowed_mentions": {"parse": []},
+                                                          **({"nonce": lid, "enforce_nonce": True} if lid else {})})
         st["msg"] = str(r.get("id") or "")
     except mst.SessionError:
         if not mj.enabled(ch):
             raise
-        st["msg"] = mj.local_id()           # 디코 카드가 없어도 모도리에서 답할 수 있게
+        st["msg"] = lid                     # 디코 카드가 없어도 모도리에서 답할 수 있게
     local, lost = mj.is_local(st["msg"]), False
     lockf = mhs._wait_lock(sd / "question.lock", timeout=5.0)
     try:
@@ -267,8 +276,12 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
                 line = mj.record(ch, "question", key=f"q:{st['msg']}:{i + 1}", text=str(q.get("question") or ""),
                           discord_id="" if local else st["msg"], data={"card": st["msg"], "n": i + 1, "options": [str(o.get("label") or "") for o in _opts(q)],
                                 "details": [str(o.get("description") or "") for o in _opts(q)],
-                                "multi": bool(q.get("multiSelect")), "other": True})
+                                "multi": bool(q.get("multiSelect")), "other": True, "nonce": lid})
                 lost = lost or (local and line is None)
+                if local:
+                    mj.retry(line)
+                else:
+                    mj.sent(line, st["msg"])
             if lost:                                  # 디코에도 기록에도 없다 — 아무도 못 답하니 선택창으로
                 (sd / STATE).unlink(missing_ok=True)
     finally:
@@ -389,7 +402,7 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
         st = _load(sd)
         if not st:
             return "지금 답할 질문이 없어"
-        if message and str(st.get("msg")) != str(message):
+        if message and str(message) not in (str(st.get("msg")), _posted(st)):
             return "지난 질문이야 — 지금 질문 메시지에서 골라 줘"          # 리뷰 C1
         if all(x is not None for x in st["answers"]):
             return "이미 다 답했어"                                        # 리뷰 I1
@@ -415,8 +428,8 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
         mst._write_json(sd / STATE, st)
         mj.update(f"q:{st['msg']}:{qi + 1}", data={"answer": _answer_label(q, a), "closed": True})
         try:
-            if not mj.is_local(st["msg"]):
-                dc._req("PATCH", f"/channels/{channel}/messages/{st['msg']}",
+            if _posted(st):
+                dc._req("PATCH", f"/channels/{channel}/messages/{_posted(st)}",
                         {"components": render(channel, st, "입력하는 중…" if complete else "")})
         except mst.SessionError:
             pass
@@ -521,8 +534,8 @@ def done(sd: Path, ch: str, note: str = "답함") -> None:
         mj.update(f"q:{st.get('msg')}:{i + 1}", data={"closed": True})
     dc = mj.quick(_dc(), ch)
     try:
-        if not mj.is_local(st["msg"]):
-            dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
+        if _posted(st):
+            dc._req("PATCH", f"/channels/{ch}/messages/{_posted(st)}", {"components": render(ch, st, note)})
     except mst.SessionError:
         pass
     if st.get("tid"):

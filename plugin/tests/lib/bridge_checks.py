@@ -458,8 +458,11 @@ def spy_req(self, method, path, body=None, *a, **k):
     return real_req(self, method, path, body, *a, **k)
 
 
+import marina_discord_outbox
+marina_discord_outbox.drain()                       # 앞에서 맡긴 글을 먼저 비운다
 ms.Discord._req = spy_req
 mr.tell("proj/feat/a", "긴 지시 " + "나" * 3000, long=True, tail=" [첨부: /x/att.png]")
+marina_discord_outbox.drain()                       # 디코에는 통이 올린다
 ms.Discord._req = real_req
 lines = [x for x in posted if x.startswith(mw.MODORI_TELL_MARK)]
 check(len(lines) == 1 and len(lines[0]) <= 2000 and "/x/att.png" in lines[0] and "inbox/modori-" in lines[0], f"C2 디코 줄: {[x[-300:] for x in lines]}")

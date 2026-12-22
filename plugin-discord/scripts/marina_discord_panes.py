@@ -166,7 +166,10 @@ def _pane_perm_one(rec: dict[str, Any], names: "set[str] | None") -> None:
             {"type": 2, "style": 3, "label": "한 번만 허용", "custom_id": f"mperm:a:{ch}:{token}"},
             {"type": 2, "style": 4, "label": "거부", "custom_id": f"mperm:d:{ch}:{token}"}]}]
     try:
-        msg = str(mj.quick(mb._dc(ms.load_config()), ch)._req("POST", f"/channels/{ch}/messages", body).get("id") or "")
+        if mj.backlog(ch):                            # 앞 줄이 밀려 있다 — 줄만 적고 통이 순서대로 올린다
+            raise ms.SessionError("backlog")
+        msg = str(mj.quick(mb._dc(ms.load_config()), ch)._req("POST", f"/channels/{ch}/messages", (
+            dict(body, nonce=f"p{token}", enforce_nonce=True) if mj.enabled(ch) else body)).get("id") or "")
     except ms.SessionError:
         if not mj.enabled(ch):
             return                                    # 파일을 안 남겨 다음 판에 다시 올린다(리뷰 I6)
@@ -177,6 +180,10 @@ def _pane_perm_one(rec: dict[str, Any], names: "set[str] | None") -> None:
         line = mj.perm_open(ch, token, title, str(rec.get("sessionId") or ""), ("허용", "거부") if ok else ())
         if line is None and mj.is_local(msg):         # 기록도 안 됐으면 다음 판에 다시
             (sd / f"perm-{token}.json").unlink(missing_ok=True)
+        if mj.is_local(msg):
+            mj.retry(line)
+        else:
+            mj.sent(line, msg)
 
 
 PANE_PERM_NUDGE = 600.0     # 권한 창이 이만큼 안 풀리면 형을 한 번 부른다 — 카드만으론 몇 시간 몰랐다(실사용 11-19)

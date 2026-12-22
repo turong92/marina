@@ -216,7 +216,6 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
         busy = _waiting_on_owner(rec)
         if busy:
             raise mst.SessionError(f"{name}: {busy}")
-    dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or ""))))
     line = TELL_MARK + body
     if long:
         sd, stem = Path(str(rec["stateDir"])), str(journal_id or int(time.time() * 1000))
@@ -225,19 +224,36 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
         full = sd / "inbox" / f"modori-{stem}.txt"
         extra = (f"\n[전체 글 파일 — 먼저 읽어: {full}]" if str(full) in body else "") + (f"\n{tail.strip()}" if tail.strip() else "")
         line = ((TELL_MARK + str(message).strip())[:max(0, 2000 - len(extra))] + extra)[:2000]
-    r = dc._req("POST", f"/channels/{ch}/messages", {"content": line, "allowed_mentions": {"parse": []}})
-    mid = str((r or {}).get("id") or "") if isinstance(r, dict) else ""
-    if not mid:
-        raise mst.SessionError(f"{name}: Discord 에 글을 못 올렸어 — 방에 안 넣었어")
-    if journal_id:
-        mj.link(journal_id, discord_id=mid)
+    row = None
+    if mj.enabled(ch):      # 켜진 방 — 기록 먼저, 디코에는 통이 올린다. 방에는 시간순 숫자 id 로 넣는다
+        mid = mj.new_mid()
+        row = journal_id or mj.record(ch, "owner", key=f"t:{mid}", text=str(message).strip(), origin="modori")
+    if row is None:         # 꺼진 방(또는 기록 고장) — 디코에 먼저
+        dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or ""))))
+        r = dc._req("POST", f"/channels/{ch}/messages", {"content": line, "allowed_mentions": {"parse": []}})
+        mid = str((r or {}).get("id") or "") if isinstance(r, dict) else ""
+        if not mid:
+            raise mst.SessionError(f"{name}: Discord 에 글을 못 올렸어 — 방에 안 넣었어")
+        if journal_id:
+            mj.link(journal_id, discord_id=mid)
+    tag = _channel_tag(ch, mid, body)
+    if row is not None:
+        mj.annotate(row, mid=mid, tag=tag, post=line)
+        mj.bind_mid(mid, row)
+        mj.queue(row)
     try:
-        how = _put(rec, name, _channel_tag(ch, mid, body))
+        how = _put(rec, name, tag)
     except Exception as exc:
-        try:
-            dc._req("PATCH", f"/channels/{ch}/messages/{mid}", {"content": f"⚠️ 전달 못 함 — {line}"[:2000]})
-        except mst.SessionError:
-            pass
+        failed = f"⚠️ 전달 못 함 — {line}"[:2000]
+        posted = mid if row is None else mj.real_id(mid)
+        if not posted:
+            mj.annotate(row, post=failed)           # 아직 안 올라갔다 — 통이 실패 표시로 올린다
+        else:
+            try:
+                dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or ""))))
+                mj.quick(dc, ch)._req("PATCH", f"/channels/{ch}/messages/{posted}", {"content": failed})
+            except mst.SessionError:
+                pass
         raise mst.SessionError(f"{name}: 방에 못 넣었어 — {exc}") if not isinstance(exc, mst.SessionError) else exc
     import marina_discord_wake as mw
     import marina_engine

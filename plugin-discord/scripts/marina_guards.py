@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 from pathlib import Path
 import marina_engine_claude_transcript as mect
+import marina_journal as mj
 import marina_room_tools as mrt
 import ipaddress
 import json
@@ -163,6 +164,11 @@ def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
         mid = _inferred_reply_to(s, payload)
         if mid:
             new["reply_to"] = mid
+    real = mj.real_id(new["reply_to"]) if new.get("reply_to") else None      # 모도리 지시의 id → 디코 글(아직 없으면 답장 표시 없이)
+    if real:
+        new["reply_to"] = real
+    elif real == "":
+        new.pop("reply_to")
     # share_file 이 내준 첨부가 빠졌으면 붙인다(최대 10개) — 모델이 잊어도 방에 그림이 간다(2026-11-09)
     have = [str(x) for x in inp.get("files") or []] if isinstance(inp.get("files"), list) else []
     # 합계 한도까지만 — 10MB×5 를 다 붙이면 업로드가 60초에 끊기고 discord.js 재시도로 같은 글이 4번 올라갔다
