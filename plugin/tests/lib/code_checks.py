@@ -1,6 +1,7 @@
 """marina_code 읽기 함수 — 약속: 2026-12-23-modori-code-view-contract.md."""
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -699,6 +700,7 @@ class Story(unittest.TestCase):
         got = self.story()
         self.assertEqual({k: got[k] for k in ("repo", "summary", "groups")}, story_input())
         self.assertEqual((got["head"], got["behind"]), (self.c1, 0))
+        self.assertNotIn("dirty", got)
         self.assertRegex(got["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
         self.assertEqual(self.story("card")["head"], self.c1)
         self.assertIsNone(self.story("wip"))
@@ -709,10 +711,16 @@ class Story(unittest.TestCase):
     def test_one_per_repo_and_a_new_one_replaces(self):
         path = str(HOME / "s.json")
         self.assertEqual(self.write(story_input(), path).returncode, 0)
-        self.assertEqual(self.write(story_input(repo="api", summary="api 쪽", groups=[])).returncode, 0)
-        self.assertEqual(self.write(story_input(summary="새 요약"), path).returncode, 0)
-        self.assertEqual(self.story()["summary"], "새 요약")
-        self.assertEqual(self.story(repo="api")["summary"], "api 쪽")
+        put(self.wt / "api", "server.py", "s = 2\n")
+        try:
+            api = story_input(repo="api", summary="api 쪽",
+                              groups=[{"title": "t", "text": "x", "must": False, "files": ["server.py"]}])
+            self.assertEqual(self.write(api).returncode, 0)
+            self.assertEqual(self.write(story_input(summary="새 요약"), path).returncode, 0)
+            self.assertEqual(self.story()["summary"], "새 요약")
+            self.assertEqual(self.story(repo="api")["summary"], "api 쪽")
+        finally:
+            git(self.wt / "api", "checkout", "-q", "server.py")
 
     def test_behind_and_not_an_ancestor(self):
         main, wt = project("story-behind")
@@ -731,6 +739,73 @@ class Story(unittest.TestCase):
         put(wt, "a.txt", "other\n")
         commit(wt, "다른 줄기")
         self.assertIsNone(self.story(c=c))
+
+    def room(self, name: str) -> "tuple[Path, Path, Path]":
+        """방 하나 더 — (main, 방 폴더, 상태 폴더)."""
+        main, wt = project(name)
+        sd = HOME / ("st-" + name)
+        sd.mkdir()
+        self.rooms(("story", self.wt, self.sd), (name, wt, sd))
+        return main, wt, sd
+
+    def test_story_of_an_earlier_session_is_not_this_one(self):
+        main, wt, sd = self.room("story-session")
+        put(wt, "a.txt", "1\n")
+        commit(wt, "지난 일", at="2026-02-01T00:00:00+09:00")
+        self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)
+        later = datetime.datetime.now().astimezone() + datetime.timedelta(hours=1)
+        put(wt, "a.txt", "2\n")
+        commit(wt, "새 일", at=(later + datetime.timedelta(hours=1)).isoformat(timespec="seconds"))
+        c = ctx(main, wt, state=str(sd), since=later.isoformat(timespec="seconds"))
+        self.assertIsNone(self.story("card", c=c))
+        self.assertIsNotNone(self.story("branch", c=c))
+
+    def test_story_of_merged_work_is_gone(self):
+        main, wt, sd = self.room("story-merged")
+        put(wt, "a.txt", "1\n")
+        commit(wt, "하나")
+        self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)
+        put(wt, "a.txt", "2\n")
+        commit(wt, "둘")
+        git(main, "merge", "-q", "--no-ff", "-m", "합침", "feat")
+        put(wt, "a.txt", "3\n")
+        commit(wt, "새 일")
+        self.assertIsNone(self.story("branch", c=ctx(main, wt, state=str(sd))))
+
+    def test_story_written_without_a_commit(self):
+        main, wt, sd = self.room("story-dirty")
+        put(wt, "a.txt", "1\n")
+        self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)
+        c = ctx(main, wt, state=str(sd), since="2026-01-15T00:00:00+09:00")
+        self.assertEqual(self.story("wip", c=c)["behind"], 0)
+        self.assertIsNotNone(self.story("branch", c=c))
+        self.assertIsNone(self.story("card", c=c))             # 커밋이 없으면 이번 일의 변경도 없다
+        commit(wt, "시켜서 커밋")
+        self.assertIsNone(self.story("wip", c=c))
+        self.assertIsNotNone(self.story("card", c=c))
+        put(wt, "a.txt", "2\n")                               # 다음 일의 저장 전 — 설명은 그 앞 것
+        self.assertIsNone(self.story("wip", c=c))
+
+    def test_no_story_when_none_of_its_files_changed_or_it_was_saved_clean(self):
+        main, wt, sd = self.room("story-files")
+        c = ctx(main, wt, state=str(sd))
+        put(wt, "src/app.py", "print(2)\n")
+        commit(wt, "다른 파일")
+        self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)     # a.txt·.env 만 적힌 설명
+        self.assertIsNone(self.story("branch", c=c))
+        put(wt, "a.txt", "1\n")
+        self.assertIsNone(self.story("wip", c=c))              # 남길 때 저장 전 변경이 없었다
+        self.assertIsNotNone(self.story("branch", c=c))
+
+    def test_oversized_file_on_disk_is_null(self):
+        self.assertEqual(self.write(story_input()).returncode, 0)
+        good = json.loads(self.file.read_text())["."]
+        big = {**good, "groups": [{"title": "t", "text": "x", "must": False,
+                                   "files": ["a.txt"] + ["f" * 300 + str(i) for i in range(120)]}]}
+        self.file.write_text(json.dumps({".": big}))
+        self.assertIsNone(self.story())
+        self.file.write_text(json.dumps({".": good, "pad": "x" * (3 * 1024 * 1024)}))
+        self.assertIsNone(self.story())
 
     def test_wrong_input_says_what_and_saves_nothing(self):
         def group(**over):
@@ -815,6 +890,10 @@ class LogCounts(unittest.TestCase):
         with fake_git('case "$*" in *numstat*) sleep 3;; esac'), patch.object(mc, "TOTAL_TIMEOUT", 1.5):
             status, b = call("log", ctx(main, wt), repo=".")
         self.assertEqual(status, 200, b)
+        for cut in ("1\\t", "\\0011234567\\0001\\t1\\t\\000"):        # 잘린 출력
+            with fake_git(f'case "$*" in *numstat*) printf "{cut}"; exit 0;; esac'):
+                got = call("log", ctx(main, wt), repo=".")
+            self.assertEqual((got[0], got[1]["commits"][0]["add"]), (200, None), cut)
         self.assertEqual([(r["subject"], r["add"], r["del"], r["files"]) for r in b["commits"]],
                          [("일", None, None, None), ("처음", None, None, None)])
 

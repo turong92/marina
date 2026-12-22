@@ -48,7 +48,8 @@ COUNT_TIMEOUT = 5.0              # 커밋 크기 — 늦으면 null 로 두고 �
 STORY_FILE = "code-story.json"
 STORY_GROUPS = 8
 STORY_TEXT = 400
-STORY_BYTES = 32 * 1024
+STORY_BYTES = 32 * 1024          # 설명 하나
+STORY_FILE_BYTES = 2 * 1024 * 1024   # 레포 수만큼 쌓인 파일 전체
 WARM_TIMEOUT = 600.0             # 뒤에서 도는 index 갱신
 CACHE_DAYS = 7
 
@@ -593,21 +594,21 @@ def _sizes(repo: Repo, hashes: "list[str]") -> "dict[str, dict[str, int]]":
         out = repo.git("log", "--no-walk=unsorted", "-z", "--root", "--diff-merges=first-parent", "--numstat",
                        "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "-M", "-l20000",
                        "--format=%x01%H", *hashes, "--", limit=COUNT_TIMEOUT)
-    except Refused:
+        sizes: "dict[str, dict[str, int]]" = {}
+        tokens = iter(out.split("\0"))
+        for tok in tokens:
+            tok = tok.lstrip("\n")
+            if tok.startswith("\x01"):
+                row = sizes[tok[1:].strip()] = {"add": 0, "del": 0, "files": 0}
+            elif tok:
+                add, dele, path = tok.split("\t", 2)
+                names = [path] if path else [next(tokens), next(tokens)]      # 이름 바꿈 — 옛 이름, 새 이름
+                row["files"] += 1
+                if add != "-" and not any(is_secret(n) for n in names):
+                    row["add"] += int(add)
+                    row["del"] += int(dele)
+    except (Refused, ValueError, StopIteration, NameError):     # 늦거나 잘린 출력
         return {}
-    sizes: "dict[str, dict[str, int]]" = {}
-    tokens = iter(out.split("\0"))
-    for tok in tokens:
-        tok = tok.lstrip("\n")
-        if tok.startswith("\x01"):
-            row = sizes[tok[1:].strip()] = {"add": 0, "del": 0, "files": 0}
-        elif tok:
-            add, dele, path = tok.split("\t", 2)
-            names = [path] if path else [next(tokens), next(tokens)]      # 이름 바꿈 — 옛 이름, 새 이름
-            row["files"] += 1
-            if add != "-" and not any(is_secret(n) for n in names):
-                row["add"] += int(add)
-                row["del"] += int(dele)
     return sizes
 
 
@@ -803,6 +804,10 @@ def _story_check(data: Any) -> "dict[str, Any]":
             _keys(change, "changes", ("after",), ("before",))
             for key, value in change.items():
                 _text(value, key, lines=True)
+    # repo 를 뺀 빽빽한 꼴로 잰다 — 입력 크기 안이던 것이 저장하며 붙은 것 때문에 넘지 않게
+    body = {k: v for k, v in story.items() if k != "repo"}
+    if len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > STORY_BYTES:
+        raise _bad("설명이 32KB 를 넘어")
     return story
 
 
@@ -810,28 +815,49 @@ def _stories(state: str) -> "dict[str, Any]":
     """상태 폴더의 {레포: 설명}. 없거나 깨졌으면 {}."""
     top = Path(state)
     try:
-        data = json.loads(_read(top, top / STORY_FILE)[1])
+        size, raw = _read(top, top / STORY_FILE)
+        data = json.loads(raw) if size <= STORY_FILE_BYTES else None
     except (Refused, OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
-def _story(repo: Repo, state: str) -> "dict[str, Any] | None":
-    """changes 답에 실을 설명. 쓴 뒤 그 커밋이 브랜치에서 빠졌거나(리베이스·리셋) 무엇이든 이상하면 None."""
+def _names(rows: "list[dict[str, Any]]") -> "set[str]":
+    return {unicodedata.normalize("NFC", r[k]) for r in rows for k in ("path", "oldPath") if k in r}
+
+
+def _before(repo: Repo, old: str, new: str) -> bool:
+    return repo.run("merge-base", "--is-ancestor", old, new, ok=(0, 1))[0] == 0
+
+
+def _story(repo: Repo, ctx: "dict[str, Any]", scope: str, start: str,
+           rows: "list[dict[str, Any]]") -> "dict[str, Any] | None":
+    """changes 답에 실을 설명 — 이 범위(start 부터, rows)의 일을 말하는 것만. 지난 일의 것이거나 무엇이든 이상하면 None."""
+    state = str(ctx.get("state") or "")
     saved = _stories(state).get(repo.name) if state else None
     if not isinstance(saved, dict):
         return None
     try:
-        story = _story_check({k: v for k, v in saved.items() if k not in ("at", "head")})
-        at = datetime.datetime.fromisoformat(saved["at"]).isoformat()
+        story = _story_check({k: v for k, v in saved.items() if k not in ("at", "head", "dirty")})
+        at = datetime.datetime.fromisoformat(saved["at"])
         head = saved["head"]
-        if not _HASH_RE.fullmatch(head) or not repo.verify(head) \
-                or repo.run("merge-base", "--is-ancestor", head, repo.tip, ok=(0, 1))[0] != 0:
+        known = _names(rows)
+        if not any(unicodedata.normalize("NFC", p) in known for g in story["groups"] for p in g["files"]):
+            return None
+        if scope == "card" and not at.timestamp() > _since(ctx):
+            return None
+        if scope == "wip" and saved.get("dirty") is not True:
+            return None
+        # head 는 지금 브랜치 안에 있고, 범위의 시작보다 앞(진짜 조상)이 아니어야 한다
+        if not _HASH_RE.fullmatch(head) or not repo.verify(head) or not _before(repo, head, repo.tip):
+            return None
+        first = repo.verify(start)                  # 커밋이 없는 시작(빈 나무)은 앞설 것이 없다
+        if first and repo.verify(head) != first and _before(repo, head, first):
             return None
         behind = int(repo.git("rev-list", "--count", f"{head}..{repo.tip}", "--").strip())
     except (Refused, KeyError, TypeError, ValueError):
         return None
-    return {**story, "at": at, "head": head, "behind": behind}
+    return {**story, "at": at.isoformat(), "head": head, "behind": behind}
 
 
 def _save_story(raw: bytes) -> "list[str]":
@@ -855,8 +881,11 @@ def _save_story(raw: bytes) -> "list[str]":
         if not head:
             raise _bad("아직 커밋이 없는 레포야")
         try:
-            rows = _changes(repo, repo.base()[1], "", counts=False)
-            known = {unicodedata.normalize("NFC", r[k]) for r in rows for k in ("path", "oldPath") if k in r}
+            dirty = bool(_changes(repo, head, "", counts=False))     # 커밋 안 하고 남긴 설명은 '저장 전'에도 보인다
+        except Refused:
+            dirty = True                          # 못 셌으면 보이는 쪽 — 파일이 안 맞으면 어차피 안 실린다
+        try:
+            known = _names(_changes(repo, repo.base()[1], "", counts=False))
             unknown = sorted({p for g in story["groups"] for p in g["files"]
                               if unicodedata.normalize("NFC", p) not in known})
         except Refused:
@@ -868,7 +897,7 @@ def _save_story(raw: bytes) -> "list[str]":
     at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     with open(str(state / "code-story.lock"), "w") as lock:        # 하위 에이전트가 나란히 써도 남의 레포 것을 안 지우게
         fcntl.flock(lock, fcntl.LOCK_EX)
-        stories = {**_stories(str(state)), story["repo"]: {**story, "at": at, "head": head}}
+        stories = {**_stories(str(state)), story["repo"]: {**story, "at": at, "head": head, "dirty": dirty}}
         fd, tmp = tempfile.mkstemp(prefix=STORY_FILE + ".", dir=str(state))      # 600
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(stories, f, ensure_ascii=False)
@@ -973,8 +1002,10 @@ def _answer(op: str, query: "dict[str, str]", ctx: "dict[str, Any]", repos_out: 
         raise _bad()
     path = query.get("path") or ""
     if op == "changes":
-        out = _file_list(repo, _changes(repo, *_range(repo, scope, _since(ctx))))
-        out["story"] = None if scope == "wip" else _story(repo, str(ctx.get("state") or ""))
+        start, end = _range(repo, scope, _since(ctx))
+        rows = _changes(repo, start, end)
+        out = _file_list(repo, rows)
+        out["story"] = _story(repo, ctx, scope, start, rows)
         return out
     if op == "diff":
         if "commit" in query:
