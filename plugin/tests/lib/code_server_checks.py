@@ -82,6 +82,9 @@ class Serving(unittest.TestCase):
         status, b = request(url("log", session="srv/old"))
         self.assertEqual((status, b["commits"][0]["subject"]), (200, "일"))
 
+    def test_story_is_read_from_the_record_state_dir(self):
+        self.assertEqual(cs.context_of("srv/feature/x")["state"], str(HOME / "st"))
+
     def test_folder_in_query_is_ignored(self):
         status, b = request(url("file", session="srv/feature/x", path="a.txt", root="/etc", main="/etc"))
         self.assertEqual((status, b["lines"]), (200, ["changed"]))

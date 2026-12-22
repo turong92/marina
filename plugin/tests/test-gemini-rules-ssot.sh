@@ -22,6 +22,9 @@ check("번호 목록" in g and "(추천)" in g, "제미나이: 선택지 질문�
 check("쉬는 중에 다시 보내" not in g and "마리나가 처리한다" in g, "제미나이: /compact 류는 마리나가 처리(다시 보내 달라고 안 함)")
 for claude_must in ("AskUserQuestion", "Skill 도구", "discord reply 도구"):
     check(claude_must in ms.CHANNEL_RULES, f"클로드 규칙은 그대로 '{claude_must}'")
+import marina_codex as mc
+for name, rules in (("클로드", ms.CHANNEL_RULES), ("제미나이", g), ("코덱스", mc.CODEX_RULES)):
+    check(rules.count("marina code story") == 1, f"{name} 방 규칙에 코드 설명 남기기 한 줄")
 try:
     ms.channel_rules("nope"); fails.append("모르는 엔진은 오류")
 except ValueError:

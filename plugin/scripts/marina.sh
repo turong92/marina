@@ -65,7 +65,9 @@ case "${1:-}" in
     MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_slices.py" "$@" ;;
   code)
     # 모도리 코드 보기(읽기만) — stdin 의 요청 JSON 하나에 답 JSON 하나. 부르는 곳: discord 의 marina_code_server
-    MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_code.py" ;;
+    # `code story <파일|->` 는 방 안에서 바뀐 코드 설명을 남긴다
+    shift
+    MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_code.py" "$@" ;;
 esac
 
 ROOT="$(resolve_root)"
@@ -115,6 +117,7 @@ usage (marina.sh = 내부 launcher; 평소엔 `marina <명령>` 래퍼로 — �
     marina.sh session new <project> <task> [--base B] [--no-start] | ls | attach | start | stop | rm   # Discord 채널 = 워크트리 세션(tmux + claude --channels)
     marina.sh worktree gc [--dry-run] [--days K] [--json]      # 유휴(세션·프로세스 0 + 커밋·파일 K일↑) 워크트리 판정 + 삭제 전 백업 가드. 삭제는 대시보드에서
   slice (조각 장부, 방 안에서만): marina.sh slice add "<제목>" | set <키> <todo|working|review|done|cancelled> [--note <파일>] | list [--open]
+  code story <파일.json|->  (바뀐 코드 설명 남기기, 방 안에서만)
   plane (Plane 일감 연동, 위치 무관 — ~/.marina/plane.json):
     marina.sh plane setup | sync [--dry-run] | status | key-save   # key-save 는 환경 변수 PLANE_API_KEY 를 ~/.marina/plane/api-key(600)로 옮긴다
   project (~/.marina/projects.json, 위치 무관):

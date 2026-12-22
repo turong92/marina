@@ -70,7 +70,7 @@ def session_start(transcript: "str | Path | None", created: Any) -> "float | Non
 
 
 def context_of(ref: str) -> "dict[str, Any] | None":
-    """marina code 에 넘길 {root, main, refs, head, since}. 모르는 방이면 None."""
+    """marina code 에 넘길 {root, main, refs, head, since, state}. 모르는 방이면 None."""
     records = [s for s in mst.load_sessions() if f"{s.get('project')}/{s.get('task')}" == ref and s.get("root")]
     if not records:
         return None
@@ -97,7 +97,8 @@ def context_of(ref: str) -> "dict[str, Any] | None":
         started = None
     if started is not None:
         since = datetime.datetime.fromtimestamp(started, datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
-    return {"root": root, "main": str(main), "refs": refs, "head": head, "since": since}
+    return {"root": root, "main": str(main), "refs": refs, "head": head, "since": since,
+            "state": str(rec.get("stateDir") or "")}      # 방이 쓴 설명(code-story.json)이 있는 곳
 
 
 def run_code(op: str, query: "dict[str, str]", ctx: "dict[str, Any]") -> "tuple[int, dict[str, Any]]":

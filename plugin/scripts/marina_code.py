@@ -1,5 +1,6 @@
 """marina_code.py — 모도리 카드에서 코드 보기(읽기만). 약속: docs/handoff/2026-12-23-modori-code-view-contract.md.
 
+방이 쓴 설명(story)도 여기 — `marina code story <파일|->` 가 방 상태 폴더의 code-story.json 에 레포별로 남기고 changes 답에 싣는다.
 `marina code` 가 stdin 으로 {"op","query","root","main","refs","head","since"} 를 받아 {"status","body"} 를 낸다.
 폴더(root·main)는 부르는 쪽(marina_code_server)이 방 기록에서 찾아 주고, query 에서는 repo·path·commit 만 고른다.
 
@@ -30,6 +31,8 @@ from pathlib import Path
 from typing import Any
 
 from marina_git import _HASH_RE, _checkout_of, repo_names_for
+from marina_registry import load_projects
+from marina_slices import NotRoom, room_from_env
 
 GIT_TIMEOUT = 10.0
 TOTAL_TIMEOUT = 12.0             # 허브는 15초에 끊는다
@@ -41,6 +44,11 @@ LINE_CHARS = 2000
 MAX_FILES = 500
 MAX_ENTRIES = 3000
 LOG_PAGE = 50
+COUNT_TIMEOUT = 5.0              # 커밋 크기 — 늦으면 null 로 두고 목록은 낸다
+STORY_FILE = "code-story.json"
+STORY_GROUPS = 8
+STORY_TEXT = 400
+STORY_BYTES = 32 * 1024
 WARM_TIMEOUT = 600.0             # 뒤에서 도는 index 갱신
 CACHE_DAYS = 7
 
@@ -75,8 +83,9 @@ def is_secret(path: str) -> bool:
 
 
 # ── git ──
-def _run(args: "list[str]", env: "dict[str, str]", stdin: bytes = b"", ok: "tuple[int, ...]" = (0,)) -> "tuple[int, bytes]":
-    left = min(GIT_TIMEOUT, _deadline - time.monotonic())
+def _run(args: "list[str]", env: "dict[str, str]", stdin: bytes = b"", ok: "tuple[int, ...]" = (0,),
+         limit: float = GIT_TIMEOUT) -> "tuple[int, bytes]":
+    left = min(limit, _deadline - time.monotonic())
     if left <= 0:
         raise Refused(504, "timeout", "시간이 너무 오래 걸려")
     with tempfile.TemporaryFile() as out:        # 큰 diff 가 메모리를 먹지 않게
@@ -157,14 +166,14 @@ class Repo:
         self._cache: "Path | None" = None
         self._fresh, self._stamp, self._copied = False, "", 0
 
-    def git(self, *args: str, ok: "tuple[int, ...]" = (0,), stdin: bytes = b"") -> str:
-        return self.run(*args, ok=ok, stdin=stdin)[1].decode("utf-8", "replace")
+    def git(self, *args: str, ok: "tuple[int, ...]" = (0,), stdin: bytes = b"", limit: float = GIT_TIMEOUT) -> str:
+        return self.run(*args, ok=ok, stdin=stdin, limit=limit)[1].decode("utf-8", "replace")
 
     def run(self, *args: str, ok: "tuple[int, ...]" = (0,), stdin: bytes = b"",
-            literal: bool = True) -> "tuple[int, bytes]":
+            literal: bool = True, limit: float = GIT_TIMEOUT) -> "tuple[int, bytes]":
         return _run(["git", "-C", str(self.co), *(["--literal-pathspecs"] if literal else []), "-c", "core.quotepath=off",
                      "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
-                     "-c", "diff.suppressBlankEmpty=false", *args], self.env, stdin, ok)
+                     "-c", "diff.suppressBlankEmpty=false", *args], self.env, stdin, ok, limit)
 
     def verify(self, ref: str) -> str:
         code, out = self.run("rev-parse", "--verify", "-q", "--end-of-options", ref + "^{commit}", ok=(0, 1, 128))
@@ -578,6 +587,30 @@ def _parent(repo: Repo, commit: str) -> str:
     return row[1] if len(row) > 1 else repo.empty_tree()
 
 
+def _sizes(repo: Repo, hashes: "list[str]") -> "dict[str, dict[str, int]]":
+    """커밋별 {add,del,files} — git 한 번. commit op 과 같은 셈(머지는 첫 부모, 비밀값 파일은 줄 수 제외). 늦으면 빈 dict."""
+    try:
+        out = repo.git("log", "--no-walk=unsorted", "-z", "--root", "--diff-merges=first-parent", "--numstat",
+                       "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "-M", "-l20000",
+                       "--format=%x01%H", *hashes, "--", limit=COUNT_TIMEOUT)
+    except Refused:
+        return {}
+    sizes: "dict[str, dict[str, int]]" = {}
+    tokens = iter(out.split("\0"))
+    for tok in tokens:
+        tok = tok.lstrip("\n")
+        if tok.startswith("\x01"):
+            row = sizes[tok[1:].strip()] = {"add": 0, "del": 0, "files": 0}
+        elif tok:
+            add, dele, path = tok.split("\t", 2)
+            names = [path] if path else [next(tokens), next(tokens)]      # 이름 바꿈 — 옛 이름, 새 이름
+            row["files"] += 1
+            if add != "-" and not any(is_secret(n) for n in names):
+                row["add"] += int(add)
+                row["del"] += int(dele)
+    return sizes
+
+
 def _log_op(repo: Repo, before: str) -> "dict[str, Any]":
     before = _commit_of(repo, before) if before else ""
     if not repo.verify(repo.tip):
@@ -596,11 +629,13 @@ def _log_op(repo: Repo, before: str) -> "dict[str, Any]":
     if page:
         fields = repo.git("log", "--no-walk=unsorted", "-z", "--decorate=short",
                           "--format=%H%x00%s%x00%an%x00%aI%x00%D", *page, "--").split("\0")
+        sizes = _sizes(repo, page)
         for i in range(0, len(page) * 5, 5):
             h, subject, author, at, deco = fields[i:i + 5]
             refs = [r.replace("HEAD -> ", "").replace("tag: ", "") for r in deco.split(", ") if r and r != "HEAD"]
             commits.append({"hash": h, "subject": subject[:LINE_CHARS], "author": author, "at": at, "refs": refs,
-                            "mine": h in mine, **({"base": True} if base and h == fork else {})})
+                            "mine": h in mine, **({"base": True} if base and h == fork else {}),
+                            **sizes.get(h, {"add": None, "del": None, "files": None})})
     return {"commits": commits, "next": page[-1] if start + LOG_PAGE < len(revs) else None}
 
 
@@ -715,6 +750,153 @@ def _file_op(repo: Repo, path: str, offset: int) -> "dict[str, Any]":
     return out
 
 
+# ── 방이 쓴 설명 ──
+# 형 앱에 그대로 보이는 글이다 — 남길 때와 읽을 때 같은 검사를 거친다.
+def _text(value: Any, name: str, lines: bool = False) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise _bad(f"{name} 칸은 빈칸이 아닌 글이어야 해")
+    if len(value) > STORY_TEXT:
+        raise _bad(f"{name} 칸이 {STORY_TEXT}자를 넘어")
+    if any(unicodedata.category(c) in ("Cc", "Cs") and not (lines and c in "\n\t") for c in value):
+        raise _bad(f"{name} 칸에 제어문자가 있어")
+
+
+def _keys(value: Any, name: str, required: "tuple[str, ...]", optional: "tuple[str, ...]" = ()) -> None:
+    if not isinstance(value, dict):
+        raise _bad(f"{name}: 객체({{…}})여야 해")
+    for key in value:
+        if key not in required + optional:
+            raise _bad(f"{name}: 모르는 칸 {key[:40]!r}")
+    for key in required:
+        if key not in value:
+            raise _bad(f"{name}: {key} 칸이 없어")
+
+
+def _items(value: Any, name: str) -> "list[Any]":
+    if not isinstance(value, list):
+        raise _bad(f"{name} 칸은 목록([…])이어야 해")
+    return value
+
+
+def _story_check(data: Any) -> "dict[str, Any]":
+    _keys(data, "설명", ("summary", "groups"), ("repo",))
+    story = {"repo": ".", **data}
+    _text(story["repo"], "repo")
+    _text(story["summary"], "summary", lines=True)
+    if len(_items(story["groups"], "groups")) > STORY_GROUPS:
+        raise _bad(f"groups 묶음은 {STORY_GROUPS}개까지야")
+    for group in story["groups"]:
+        _keys(group, "묶음", ("title", "text", "must", "files"), ("watch", "changes"))
+        _text(group["title"], "title")
+        _text(group["text"], "text", lines=True)
+        if not isinstance(group["must"], bool):
+            raise _bad("must 칸은 true 나 false 여야 해")
+        if "watch" in group:
+            _text(group["watch"], "watch")
+        for path in _items(group["files"], "files"):
+            _text(path, "files")
+            try:
+                _parts(path)
+            except Refused:
+                raise _bad(f"files 에 레포 기준 상대 경로가 아닌 것이 있어: {path!r}")
+        for change in _items(group.get("changes", []), "changes"):
+            _keys(change, "changes", ("after",), ("before",))
+            for key, value in change.items():
+                _text(value, key, lines=True)
+    return story
+
+
+def _stories(state: str) -> "dict[str, Any]":
+    """상태 폴더의 {레포: 설명}. 없거나 깨졌으면 {}."""
+    top = Path(state)
+    try:
+        data = json.loads(_read(top, top / STORY_FILE)[1])
+    except (Refused, OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _story(repo: Repo, state: str) -> "dict[str, Any] | None":
+    """changes 답에 실을 설명. 쓴 뒤 그 커밋이 브랜치에서 빠졌거나(리베이스·리셋) 무엇이든 이상하면 None."""
+    saved = _stories(state).get(repo.name) if state else None
+    if not isinstance(saved, dict):
+        return None
+    try:
+        story = _story_check({k: v for k, v in saved.items() if k not in ("at", "head")})
+        at = datetime.datetime.fromisoformat(saved["at"]).isoformat()
+        head = saved["head"]
+        if not _HASH_RE.fullmatch(head) or not repo.verify(head) \
+                or repo.run("merge-base", "--is-ancestor", head, repo.tip, ok=(0, 1))[0] != 0:
+            return None
+        behind = int(repo.git("rev-list", "--count", f"{head}..{repo.tip}", "--").strip())
+    except (Refused, KeyError, TypeError, ValueError):
+        return None
+    return {**story, "at": at, "head": head, "behind": behind}
+
+
+def _save_story(raw: bytes) -> "list[str]":
+    """방 안에서 — 설명을 검사해 남기고, 이 브랜치의 변경에 없는 경로를 돌려준다. 레포 안에는 아무것도 안 쓴다."""
+    if len(raw) > STORY_BYTES:
+        raise _bad("설명이 32KB 를 넘어")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise _bad("JSON(UTF-8)이 아니야")
+    story = _story_check(data)
+    room = room_from_env()
+    main = next((p.get("root") for p in load_projects() if str(p.get("id")) == str(room.get("project"))), None)
+    if not main or not room.get("root"):
+        raise _bad("이 방의 프로젝트 폴더를 몰라")
+    repo = _repos({"root": room["root"], "main": str(Path(main).expanduser())})[2].get(story["repo"])
+    if repo is None or not repo.live:
+        raise _bad(f"이 방에 그런 레포가 없어: {story['repo']!r}")
+    try:
+        head = repo.verify("HEAD")
+        if not head:
+            raise _bad("아직 커밋이 없는 레포야")
+        try:
+            rows = _changes(repo, repo.base()[1], "", counts=False)
+            known = {unicodedata.normalize("NFC", r[k]) for r in rows for k in ("path", "oldPath") if k in r}
+            unknown = sorted({p for g in story["groups"] for p in g["files"]
+                              if unicodedata.normalize("NFC", p) not in known})
+        except Refused:
+            unknown = []                          # 경고용이다 — 못 셌어도 남긴다
+    finally:
+        repo.close()
+    state = Path(str(room["stateDir"]))
+    state.mkdir(parents=True, exist_ok=True)
+    at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    with open(str(state / "code-story.lock"), "w") as lock:        # 하위 에이전트가 나란히 써도 남의 레포 것을 안 지우게
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        stories = {**_stories(str(state)), story["repo"]: {**story, "at": at, "head": head}}
+        fd, tmp = tempfile.mkstemp(prefix=STORY_FILE + ".", dir=str(state))      # 600
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(stories, f, ensure_ascii=False)
+        os.replace(tmp, str(state / STORY_FILE))
+    return unknown
+
+
+def _story_cli(args: "list[str]") -> int:
+    global _deadline
+    _deadline = time.monotonic() + TOTAL_TIMEOUT
+    try:
+        if len(args) != 1:
+            raise _bad("사용: marina code story <파일.json|->")
+        if args[0] == "-":
+            raw = sys.stdin.buffer.read(STORY_BYTES + 1)
+        else:
+            with open(args[0], "rb") as f:
+                raw = f.read(STORY_BYTES + 1)
+        unknown = _save_story(raw)
+    except (Refused, NotRoom, OSError) as exc:
+        sys.stderr.write(f"설명을 못 남겼어: {exc}\n")
+        return 1
+    if unknown:
+        sys.stderr.write(f"경고: 이 브랜치의 변경에 없는 경로야(오타인지 봐): {', '.join(map(repr, unknown))}\n")
+    print("설명을 남겼어")
+    return 0
+
+
 # ── 요청 ──
 def _repos(ctx: "dict[str, Any]") -> "tuple[Path, list[str], dict[str, Repo]]":
     """(방 폴더, 등록된 레포 이름, 지금 읽을 수 있는 레포)."""
@@ -791,7 +973,9 @@ def _answer(op: str, query: "dict[str, str]", ctx: "dict[str, Any]", repos_out: 
         raise _bad()
     path = query.get("path") or ""
     if op == "changes":
-        return _file_list(repo, _changes(repo, *_range(repo, scope, _since(ctx))))
+        out = _file_list(repo, _changes(repo, *_range(repo, scope, _since(ctx))))
+        out["story"] = None if scope == "wip" else _story(repo, str(ctx.get("state") or ""))
+        return out
     if op == "diff":
         if "commit" in query:
             full = _commit_of(repo, query["commit"])
@@ -829,6 +1013,8 @@ def main() -> int:
     if sys.argv[1:2] == ["--warm"]:
         _warm(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
         return 0
+    if sys.argv[1:2] == ["story"]:
+        return _story_cli(sys.argv[2:])
     req = json.load(sys.stdin)
     status, body = handle(str(req.get("op") or ""), dict(req.get("query") or {}), req)
     # 깃의 이름이 UTF-8 이 아니면 대체 글자가 된다 — 출력에서 죽지 않게 ascii 로

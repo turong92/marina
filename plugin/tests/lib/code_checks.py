@@ -651,5 +651,173 @@ class ReviewMinor(unittest.TestCase):
         self.assertIn({"t": " ", "a": 2, "b": 2, "s": ""}, lines)
 
 
+def story_input(**over) -> dict:
+    return {"repo": ".", "summary": "요약 한 줄", "groups": [
+        {"title": "꼭 볼 것", "text": "글", "must": True, "watch": "여기", "files": ["a.txt", ".env"],
+         "changes": [{"before": "two", "after": "TWO"}, {"after": "새것"}]}], **over}
+
+
+class Story(unittest.TestCase):
+    """방이 쓴 설명 — `marina code story` 로 남기고 changes 답에 싣는다."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.main, cls.wt = project("story")
+        put(cls.wt, "a.txt", "one\nTWO\n")
+        cls.c1 = commit(cls.wt, "작업", at="2026-02-01T00:00:00+09:00")
+        cls.sd = HOME / "st-story"
+        cls.sd.mkdir()
+        cls.rooms(("story", cls.wt, cls.sd))
+        cls.c = ctx(cls.main, cls.wt, state=str(cls.sd), since="2026-01-15T00:00:00+09:00")
+        cls.file = cls.sd / "code-story.json"
+
+    @staticmethod
+    def rooms(*rows) -> None:
+        (HOME / "sessions.json").write_text(json.dumps({"sessions": [
+            {"project": p, "task": "room", "root": str(root), "stateDir": str(sd)} for p, root, sd in rows]}))
+
+    def setUp(self):
+        self.file.unlink(missing_ok=True)
+
+    def write(self, data, arg: str = "-", sdir=None) -> "subprocess.CompletedProcess[str]":
+        text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        if arg != "-":
+            Path(arg).write_text(text, encoding="utf-8")
+            text = ""
+        return subprocess.run([os.environ["MARINA_BIN"], "code", "story", arg], input=text, capture_output=True,
+                              encoding="utf-8", timeout=60, env={**os.environ, "DISCORD_STATE_DIR": str(sdir or self.sd)})
+
+    def story(self, scope: str = "branch", c: "dict | None" = None, repo: str = "."):
+        status, body = call("changes", c or self.c, repo=repo, scope=scope)
+        self.assertEqual(status, 200)
+        return body["story"]
+
+    def test_saved_story_comes_with_changes(self):
+        out = self.write(story_input())
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
+        got = self.story()
+        self.assertEqual({k: got[k] for k in ("repo", "summary", "groups")}, story_input())
+        self.assertEqual((got["head"], got["behind"]), (self.c1, 0))
+        self.assertRegex(got["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertEqual(self.story("card")["head"], self.c1)
+        self.assertIsNone(self.story("wip"))
+        self.assertEqual(sorted(p.name for p in self.sd.iterdir() if p.name.startswith("code-story")),
+                         ["code-story.json", "code-story.lock"])
+        self.assertEqual(git(self.wt, "status", "--porcelain"), "")
+
+    def test_one_per_repo_and_a_new_one_replaces(self):
+        path = str(HOME / "s.json")
+        self.assertEqual(self.write(story_input(), path).returncode, 0)
+        self.assertEqual(self.write(story_input(repo="api", summary="api 쪽", groups=[])).returncode, 0)
+        self.assertEqual(self.write(story_input(summary="새 요약"), path).returncode, 0)
+        self.assertEqual(self.story()["summary"], "새 요약")
+        self.assertEqual(self.story(repo="api")["summary"], "api 쪽")
+
+    def test_behind_and_not_an_ancestor(self):
+        main, wt = project("story-behind")
+        sd = HOME / "st-behind"
+        sd.mkdir()
+        self.rooms(("story", self.wt, self.sd), ("story-behind", wt, sd))
+        put(wt, "a.txt", "1\n")
+        commit(wt, "하나")
+        self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)
+        c = ctx(main, wt, state=str(sd))
+        for n in "23":
+            put(wt, "a.txt", n + "\n")
+            commit(wt, n)
+        self.assertEqual(self.story(c=c)["behind"], 2)
+        git(wt, "reset", "-q", "--hard", "HEAD~3")
+        put(wt, "a.txt", "other\n")
+        commit(wt, "다른 줄기")
+        self.assertIsNone(self.story(c=c))
+
+    def test_wrong_input_says_what_and_saves_nothing(self):
+        def group(**over):
+            return {"title": "t", "text": "x", "must": False, "files": [], **over}
+        cases = {
+            "JSON": "{", "객체": [1], "summary": story_input(summary=3), "400": story_input(summary="가" * 401),
+            "제어": story_input(summary="a\u001b[31m"), "8개": story_input(groups=[group()] * 9),
+            "must": story_input(groups=[group(must="yes")]), "files": story_input(groups=[group(files=["/etc/passwd"])]),
+            "text": story_input(groups=[{"title": "t", "must": True, "files": []}]),
+            "after": story_input(groups=[group(changes=[{"before": "b"}])]),
+            "wach": story_input(groups=[group(wach="오타")]), "레포": story_input(repo="nope"),
+            "32KB": story_input(groups=[group(files=["f" * 300 + str(i) for i in range(120)])]),
+        }
+        for word, data in cases.items():
+            out = self.write(data)
+            self.assertEqual(out.returncode, 1, word)
+            self.assertIn(word, out.stderr)
+            self.assertEqual(len(out.stderr.strip().splitlines()), 1, out.stderr)
+            self.assertFalse(self.file.exists(), word)
+        out = self.write(story_input(), sdir=HOME / "no-room")
+        self.assertEqual((out.returncode, "방" in out.stderr), (1, True), out.stderr)
+
+    def test_path_outside_the_change_only_warns(self):
+        out = self.write(story_input(groups=[{"title": "t", "text": "x", "must": False, "files": ["a.txt", "a.tx"]}]))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        warn = [ln for ln in out.stderr.splitlines() if "a.tx" in ln]
+        self.assertEqual(len(warn), 1, out.stderr)
+        self.assertNotIn("a.txt", warn[0])
+        self.assertTrue(self.file.exists())
+
+    def test_missing_or_broken_file_is_null_and_changes_still_answer(self):
+        self.assertIsNone(self.story())
+        other = HOME / "other-story.json"
+        self.assertEqual(self.write(story_input()).returncode, 0)
+        good = json.loads(self.file.read_text())
+        bad_head = {".": {**good["."], "head": "--all"}}
+        ctrl = {".": {**good["."], "summary": "\u0007"}}
+        for text in ("{", "[]", '{".": 1}', json.dumps(bad_head), json.dumps(ctrl)):
+            self.file.write_text(text)
+            self.assertIsNone(self.story(), text)
+        self.file.unlink()
+        other.write_text(json.dumps(good))
+        self.file.symlink_to(other)
+        self.assertIsNone(self.story())
+        self.file.unlink()
+        self.assertIsNone(self.story(c=ctx(self.main, self.wt)))       # 상태 폴더를 모르는 요청
+
+
+class LogCounts(unittest.TestCase):
+    """log 의 커밋 크기."""
+
+    def test_sizes_match_the_commit_view(self):
+        main, wt = project("sizes")
+        put(wt, "a.txt", "one\nTWO\nthree\nfour\n")
+        put(wt, "bin", "\0\1")
+        put(wt, ".env", "A=1\n")
+        git(wt, "add", "-f", ".env")
+        git(wt, "mv", "old name.txt", "moved.txt")
+        commit(wt, "섞은 것")
+        git(wt, "commit", "-qm", "빈 것", "--allow-empty")
+        git(wt, "checkout", "-q", "-b", "side", "HEAD~1")
+        put(wt, "side.txt", "s\n")
+        commit(wt, "옆")
+        git(wt, "checkout", "-q", "feat")
+        git(wt, "merge", "-q", "--no-ff", "-m", "합침", "side")
+        c = ctx(main, wt)
+        rows = call("log", c, repo=".")[1]["commits"]
+        got = {r["subject"]: (r["add"], r["del"], r["files"]) for r in rows}
+        self.assertEqual(got["섞은 것"], (2, 1, 4))
+        self.assertEqual(got["빈 것"], (0, 0, 0))
+        self.assertEqual(got["합침"], (1, 0, 1))
+        self.assertEqual(got["처음"][2], 4)
+        for r in rows:
+            seen = call("commit", c, repo=".", commit=r["hash"])[1]["files"]
+            self.assertEqual((r["add"], r["del"], r["files"]),
+                             (sum(f["add"] or 0 for f in seen), sum(f["del"] or 0 for f in seen), len(seen)), r["subject"])
+
+    def test_slow_count_still_lists_commits(self):
+        main, wt = project("slowcount")
+        put(wt, "a.txt", "x\n")
+        commit(wt, "일")
+        with fake_git('case "$*" in *numstat*) sleep 3;; esac'), patch.object(mc, "TOTAL_TIMEOUT", 1.5):
+            status, b = call("log", ctx(main, wt), repo=".")
+        self.assertEqual(status, 200, b)
+        self.assertEqual([(r["subject"], r["add"], r["del"], r["files"]) for r in b["commits"]],
+                         [("일", None, None, None), ("처음", None, None, None)])
+
+
 if __name__ == "__main__":
     unittest.main()
