@@ -696,8 +696,16 @@ def teardown(s: dict[str, Any]) -> list[str]:
         warnings.append(f"방 폴더 정리 실패: {exc}")
     if s.get("stateDir"):
         mst.remove_state_dir(Path(str(s["stateDir"])))
-    ms.save_sessions([x for x in ms.load_sessions()
-                   if not (x.get("project") == s.get("project") and x.get("task") == s.get("task"))])
+    with mst.sessions_lock():
+        ms.save_sessions([x for x in ms.load_sessions()
+                          if not (x.get("project") == s.get("project") and x.get("task") == s.get("task"))])
+    ref = f"{s.get('project')}/{s.get('task')}"
+    try:          # 지운 방 이름은 modoriRooms 에서도 뺀다(키가 없는 맥에 새로 만들지 않게 있을 때만)
+        if ref in (json.loads(mst.config_path().read_text(encoding="utf-8")).get("modoriRooms") or []):
+            mst.set_modori_room(ref, False)
+    except (OSError, ValueError, AttributeError, mst.SessionError) as exc:
+        if not isinstance(exc, FileNotFoundError):
+            warnings.append(f"모도리 설정 정리 실패: {exc}")
     return warnings
 
 

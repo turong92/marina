@@ -7,6 +7,7 @@ import marina_room_rules as mru
 import contextlib
 import fcntl
 import json
+import threading
 import marina_engine
 import os
 import re
@@ -114,6 +115,7 @@ def _config_lock() -> Iterator[None]:
 
 
 def _write_config(cfg: dict[str, Any]) -> None:
+    cfg = {k: x for k, x in cfg.items() if (k, x) not in (("guildId", ""), ("tokenFile", os.devnull))}   # load_config 가 채운 값은 저장 안 한다
     p = config_path()
     tmp = p.with_name(f".{p.name}.{os.getpid()}")      # 여럿이 한 tmp 를 쓰면 반쯤 쓴 파일이 rename 된다
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -266,10 +268,23 @@ def _write_json(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
+_SESSIONS_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def sessions_lock() -> Any:
+    """sessions.json 을 읽고 고쳐 쓰는 동안 — 스레드와 다른 프로세스가 끼지 않게."""
+    p = sessions_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with _SESSIONS_LOCK, open(p.with_name(p.name + ".lock"), "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def save_sessions(items: list[dict[str, Any]]) -> None:
     p = sessions_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f".{p.name}.{os.getpid()}")      # 여럿이 한 tmp 를 쓰면 반쯤 쓴 파일이 rename 된다(_write_json 과 같은 결)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}")      # 여럿이 한 tmp 를 쓰면 반쯤 쓴 파일이 rename 된다(_write_json 과 같은 결)
     tmp.write_text(json.dumps({"sessions": items}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, p)
 

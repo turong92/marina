@@ -108,7 +108,7 @@ def _picks(q: dict[str, Any], pick: str) -> list[int]:
     return out
 
 
-def answer(ref: str, n: int, pick: str = "", text: "str | None" = None, msg: str = "") -> str:
+def answer(ref: str, n: int, pick: str = "", text: "str | None" = None, msg: str = "", verified: bool = False) -> str:
     """질문 카드 n번(1부터)에 답한다 — Discord 버튼과 같은 ask.answer 를 형의 id 로 부른다. msg(asks 가 준 카드 id)를 주면
     그 사이 카드가 바뀌었을 때 옛 번호가 새 질문에 들어가지 않는다. 성공 문구가 아니면 SessionError."""
     import marina_discord_ask as ask
@@ -126,7 +126,13 @@ def answer(ref: str, n: int, pick: str = "", text: "str | None" = None, msg: str
     if text is None and not pick.strip():
         raise mst.SessionError("고를 것(번호·이름)이나 --text 를 줘")
     picks = None if text is not None else _picks(st["questions"][n - 1], pick)
-    out = ask.answer(str(rec.get("channelId")), _owner(rec), n - 1, picks=picks, text=text, message=str(msg or st["msg"]))
+    try:
+        user = _owner(rec)
+    except mst.SessionError:
+        if not verified:
+            raise
+        user = ""
+    out = ask.answer(str(rec.get("channelId")), user, n - 1, picks=picks, text=text, message=str(msg or st["msg"]), verified=verified)
     if not out.startswith(DONE_WORDS):
         raise mst.SessionError(f"{_name(rec)}: {out}")
     return out
@@ -196,11 +202,13 @@ def compose(sd: Path, name: str, text: str, tail: str = "") -> str:
     return re.sub(r"(?i)<(/?channel)", "<\u200b\\1", body + tail)
 
 
-def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: str = "") -> str:
+def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: str = "",
+         origin: str = "modori", files: "list[str] | None" = None) -> str:
     """형 글을 개발 방에 넣는다. Discord 채널에 '📱 형(모도리)' 한 줄을 올리고(방 봇 토큰 — 봇 글은 방 플러그인이 안 받아 두 번 안 간다)
     그 글 id 를 <channel> 태그에 붙여 넣는다. journal_id(모도리에서 온 기록 줄)에는 그 글 id 를 잇는다.
     long(모도리 다리): 길이·줄바꿈 제한 없이 — compose 가 파일로 돌리고 Discord 줄은 2000자에서 자른다. tail 은 첨부 안내. 못 넣으면 그 줄을 '⚠️ 전달 못 함'으로 고친다. started | delivered | queued | typed."""
     import marina_discord_renew as mrn
+    import marina_hooks_turn as mht
     import marina_discord_roomsend as mrs
     _guard()
     rec = _find(ref)
@@ -230,7 +238,7 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
     row = None
     if mj.enabled(ch):      # 켜진 방 — 기록 먼저, 디코에는 통이 올린다. 방에는 시간순 숫자 id 로 넣는다
         mid = mj.new_mid()
-        row = journal_id or mj.record(ch, "owner", key=f"t:{mid}", text=str(message).strip(), origin="modori")
+        row = journal_id or mj.record(ch, "owner", key=f"t:{mid}", text=str(message).strip(), origin=origin, files=files or [])
     if row is None:         # 꺼진 방(또는 기록 고장) — 디코에 먼저
         dc = ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or ""))))
         r = dc._req("POST", f"/channels/{ch}/messages", {"content": line, "allowed_mentions": {"parse": []}})
@@ -244,7 +252,8 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
         mj.annotate(row, mid=mid, tag=tag, post=line)
         mj.bind_mid(mid, row)
         mj.queue(row, TELL_WAIT_S + 60)       # 넣기가 끝날 때까지 통은 기다린다 — 실패 표시로 올릴 수 있게
-        mrn.keep_raw(Path(str(rec["stateDir"])), mid, tag)
+        if mht.session_per_task_on(rec):          # 원문 파일은 새 세션으로 갈아타는 방만 쓴다
+            mrn.keep_raw(Path(str(rec["stateDir"])), mid, tag)
     try:
         how = _put(rec, name, tag)
     except Exception as exc:

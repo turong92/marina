@@ -219,8 +219,10 @@ def _put_in_room(rec: dict[str, Any], rows: list[dict[str, Any]]) -> set[str]:
         return set()
     left = {mid for mid in want.values() if mid} - set(_woke(rec).get("delivered") or [])
     missing = set(left)
-    tr = mb._session_transcript(rec) if left else None
-    if tr:
+    past = [ms.find_transcript(str(x.get("sessionId") or "")) for x in (rec.get("pastSessions") or [])[-3:] if isinstance(x, dict)]
+    for tr in ([mb._session_transcript(rec), *past] if left else []):
+        if not tr:
+            continue
         try:
             with open(tr, "rb") as fh:
                 for line in fh:
@@ -586,10 +588,10 @@ def interrupted(rec: dict[str, Any], now: float) -> bool:
 
 def wake_after_idle(channel: str) -> str:
     """쉰 방을 내린 직후의 확인 — 밀린 글이 없는데(nothing) 내리는 순간 턴이 시작돼 끊겼다면(interrupted) 다시 켜서 이어받는다."""
-    r = wake(channel)
+    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
+    r = "nothing" if (rec or {}).get("noChannel") else wake(channel)
     if r != "nothing":
         return r
-    rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
     now = time.time()
     if rec and not ms.tmux_alive(str(rec.get("tmux") or "")) and interrupted(rec, now) and _resume_interrupted(rec, now):
         return "woke"

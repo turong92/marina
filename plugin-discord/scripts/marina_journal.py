@@ -107,13 +107,31 @@ def local_id() -> str:
     return "L" + uuid.uuid4().hex[:16]
 
 
+APP = "app"          # 앱이 시킨 글 중 허브에 아직 없는 것(새 할 일·방 폴더로 보낸 것) — 'modori' 줄과 달리 허브로도 내보낸다
+
+
+def socket_path() -> str:
+    return (os.environ.get("MARINA_MODORI_SOCKET") or os.environ.get("MODORI_SOCKET")
+            or str(Path.home() / ".local" / "share" / "modori" / "engine.sock"))
+
+
+def in_use() -> bool:
+    """모도리를 쓰는 설정인가 — modoriRooms 키가 있거나(비었어도) 허브 소켓이 있다. 켜진 방이 0개여도 첫 task.new 는 받아야 한다."""
+    if os.path.exists(socket_path()):
+        return True
+    try:
+        return "modoriRooms" in json.loads(mst.config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def is_local(msg: Any) -> bool:
     return str(msg).startswith("L")
 
 
 def _open(create: bool = False) -> sqlite3.Connection | None:
     """켜져 있을 때만 연결. create=False 면 없는 DB 를 만들지 않는다. 호출자가 닫는다."""
-    if not enabled_rooms():
+    if not enabled_rooms() and not in_use():
         return None
     path = db_path()
     if not path.exists():
@@ -429,6 +447,7 @@ def annotate(line: int, **data: Any) -> None:
                       (json.dumps(dict(json.loads(r[0] or "{}"), **_scrub(data)), ensure_ascii=False), line))
 
 
+@_safe(list)
 def parts(line: int | None) -> list[str]:
     """여러 조각 답에서 이미 올라간 조각의 디코 id — 다시 보낼 때 그다음부터."""
     if line is None:
@@ -514,7 +533,7 @@ def echo_ids() -> dict[str, str]:
         return {}
     try:
         return {r[0]: str(json.loads(r[1] or "{}").get("mid") or "") for r in
-                c.execute("SELECT discord_id,data FROM lines WHERE kind='owner' AND origin='modori' AND discord_id!=''")}
+                c.execute("SELECT discord_id,data FROM lines WHERE kind='owner' AND origin IN ('modori','app') AND discord_id!=''")}
     finally:
         c.close()
 

@@ -382,13 +382,13 @@ def _spawn_drive(tmux: str, channel: str) -> None:
 
 
 def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, text: str | None = None,
-           message: str = "") -> str:
+           message: str = "", verified: bool = False) -> str:
     import marina_discord_bot as mb
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
     if not rec:
         return "모르는 채널이야"
     dc = mj.quick(_dc(), channel)
-    if not mb._allowed(rec, channel, user, dc):
+    if not verified and not mb._allowed(rec, channel, user, dc):
         return "답할 권한이 없어"
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     try:

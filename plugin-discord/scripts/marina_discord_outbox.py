@@ -156,6 +156,8 @@ def _send(line: dict[str, Any]) -> str:
         ref = str((body.pop("message_reference", None) or {}).get("message_id") or "")
         made = marina_share.upload_message(dc.base, token, chat, body["content"], files, reply_to=ref, nonce=nonce)
         first = str((made or {}).get("id") or "")
+        data["attached"] = [str(f) for f in files]
+        mj.annotate(line["id"], attached=data["attached"])
     else:
         first = str((dc._req("POST", path, {**nonce, **body}) or {}).get("id") or "")
     if kind == "reply":
@@ -177,7 +179,8 @@ def _send(line: dict[str, Any]) -> str:
 
 def _full_text(line: dict[str, Any]) -> str:
     """답 글 — 올리기 전에 사라진 첨부는 이름을 적어 알린다."""
-    gone = [Path(f).name for f in line["files"] if not Path(f).is_file()]
+    sent = line["data"].get("attached") or []
+    gone = [Path(f).name for f in line["files"] if f not in sent and not Path(f).is_file()]
     return line["text"] + (f"\n-# 첨부를 못 올렸어(파일이 사라짐): {', '.join(gone)}" if gone else "")
 
 

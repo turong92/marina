@@ -388,6 +388,8 @@ def secret():
     real_put, real_locked = mr._put, mrn._renew_locked
     mr._put = lambda r, n, text: tags.append(text) or "delivered"
     os.environ.pop("DISCORD_STATE_DIR")
+    switch = home / "session-per-task.json"        # 원문 파일은 새 세션 설정이 켜진 방만
+    switch.write_text('{"rooms": ["proj/feat/a"]}', encoding="utf-8")
     try:
         mr.tell("proj/feat/a", f"이 키 써 {key}")
         mid = tags[-1].split('message_id="', 1)[1].split('"', 1)[0]
@@ -407,6 +409,7 @@ def secret():
             mrn._decide = real_decide
         check(not list((sd / "inbox").glob("tag-*")), "같은 세션인데 파일이 남음")
     finally:
+        switch.unlink()
         mr._put, mrn._renew_locked = real_put, real_locked
         os.environ["DISCORD_STATE_DIR"] = str(sd)
 

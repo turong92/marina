@@ -67,7 +67,7 @@ def rec_of(result):
 
 
 ms.suggest_slug = lambda text: "new-job"
-mc._cache["claude"] = (time.time(), {"models": [{"id": "opus"}, {"id": "sonnet"}], "efforts": ["low", "high"]})   # 가짜 claude 는 --help 를 모른다
+mc._cache["claude"] = (time.time(), {"models": [{"id": "opus"}, {"id": "sonnet"}], "efforts": [{"id": "low"}, {"id": "high"}]})   # 가짜 claude 는 --help 를 모른다
 original = mst.config_path().read_text(encoding="utf-8")
 api = os.environ["MARINA_DISCORD_API"]
 
@@ -199,6 +199,8 @@ rec = next((s for s in ms.load_sessions() if s.get("task") == "cli-job"), {})
 check(r.returncode == 0 and rec.get("noChannel") and rec.get("model") == "sonnet" and rec.get("effort") == "low",
       f"CLI: {r.returncode} {r.stdout} {r.stderr} {rec}")
 
+mst.config_path().write_text(original, encoding="utf-8")
+exec((Path(__file__).parent / "review2_checks.py").read_text(encoding="utf-8"))
 mst.config_path().write_text(original, encoding="utf-8")
 if fails:
     print("\n".join("FAIL tasknew: " + f for f in fails))

@@ -8,6 +8,7 @@ import marina_engine_claude as mec
 import marina_engine_claude_transcript as mect
 import marina_room_tools as mrt
 import marina_tmux as mtx
+import contextlib
 import json
 import os
 import re
@@ -431,7 +432,8 @@ def new_task_first_prompt(text: str, who: str = "형", channel: str = "", mid: s
 
 def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id: str = "",
             title: str = "", first: Any = "", codex: bool = False, gemini: bool = False,
-            discord: str = "need", model: str = "", effort: str = "") -> dict[str, Any]:
+            discord: str = "need", model: str = "", effort: str = "",
+            scope: Any = contextlib.nullcontext) -> dict[str, Any]:
     """first = 첫 지시 글, 또는 채널 ID 를 받아 글을 돌려주는 함수(채널을 만든 뒤 조립 — 세션이 자기 채널·메시지를 알게).
     codex = 코덱스 방: 채널은 chat-bot 카테고리, tmux 안에서 claude 대신 codex.
     discord = need|auto|off(_discord). need 가 아니면 방을 모도리에 켠다."""
@@ -444,7 +446,7 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
     if codex or gemini:
         if from_id or mth.is_chat_project(project):
             raise mst.SessionError("--codex·--gemini 는 개발 방(워크트리)만 — --from·채팅 프로젝트와 같이 못 써")
-        return (_cmd_new_codex if codex else _cmd_new_gemini)(project, task, base, start, title, first, discord, extra)
+        return (_cmd_new_codex if codex else _cmd_new_gemini)(project, task, base, start, title, first, discord, extra, scope)
     if mth.is_chat_project(project):
         return cmd_new_chat(task, from_id, title=title, project=project)
     if from_id:
@@ -485,14 +487,16 @@ def cmd_new(project: str, task: str, base: str = "", start: bool = True, from_id
         else:
             route_why, undo_route = "", (lambda: None)
         try:
-            ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
-                       notify_ref=f"{project}/{task}")
+            with scope():
+                ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
+                           notify_ref=f"{project}/{task}")
         except Exception as exc:
             if route_why != "headroom":
                 raise
             undo_route()                                               # 고른 계정으로 못 떴다 — 지금 규칙으로 한 번 더
-            ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
-                       notify_ref=f"{project}/{task}")
+            with scope():
+                ms.tmux_start(plan["tmux"], wt, mec.claude_argv(project, task, first=first), mla.session_env(sdir),
+                           notify_ref=f"{project}/{task}")
         if route_why == "all-busy" and not record.get("noChannel"):                                     # 클로드 계정이 다 찼을 수 있다 — 코덱스로 할지 묻기(진짜 다 찼을 때만, 실패는 로그)
             import marina_discord_ask as mda
             mda.route_ask(sdir, channel_id, f"{project}/{task}", first=first)
@@ -545,18 +549,24 @@ def _channel(dc: "ms.Discord | None", discord: str, record: dict[str, Any], make
 
 def _register(record: dict[str, Any], modori: bool) -> None:
     import marina_session as ms
-    items = ms.load_sessions()
-    items.append(record)
-    ms.save_sessions(items)
+    with mst.sessions_lock():
+        items = ms.load_sessions()
+        items.append(record)
+        ms.save_sessions(items)
     if modori:
-        mst.set_modori_room(f"{record['project']}/{record['task']}", True)
+        try:
+            mst.set_modori_room(f"{record['project']}/{record['task']}", True)
+        except Exception:
+            _unregister(record)          # 켜지 못한 방의 기록을 남기지 않는다
+            raise
 
 
 def _unregister(record: dict[str, Any]) -> None:
     """모도리 방은 띄우기 전에 적어 두므로 실패하면 지운다."""
     import marina_session as ms
     ref = (record["project"], record["task"])
-    ms.save_sessions([x for x in ms.load_sessions() if (x.get("project"), x.get("task")) != ref])
+    with mst.sessions_lock():
+        ms.save_sessions([x for x in ms.load_sessions() if (x.get("project"), x.get("task")) != ref])
     try:
         mst.set_modori_room("/".join(ref), False)
     except mst.SessionError:
@@ -573,7 +583,7 @@ def _url(cfg: dict[str, Any], record: dict[str, Any]) -> str:
 
 
 def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str, first: Any = "",
-                    discord: str = "need", extra: "dict[str, str] | None" = None) -> dict[str, Any]:
+                    discord: str = "need", extra: "dict[str, str] | None" = None, scope: Any = contextlib.nullcontext) -> dict[str, Any]:
     """제미나이 방 만들기 — _cmd_new_codex 와 같은 순서·같은 되돌리기. 달라지는 곳: 채널은 프로젝트 카테고리(코덱스는 chat-bot),
     tmux 안에서 agy, 첫 안내는 @제미나이 봇 이름으로."""
     import marina_session as ms
@@ -610,8 +620,9 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
                 first = first(channel_id)
             except Exception:
                 first = ""
-        ms.tmux_start(plan["tmux"], wt, mod.argv(record, first=first), mod.env(record),
-                   notify_ref=f"{project}/{task}", account=mod.KIND)
+        with scope():
+            ms.tmux_start(plan["tmux"], wt, mod.argv(record, first=first), mod.env(record),
+                       notify_ref=f"{project}/{task}", account=mod.KIND)
     except Exception as exc:
         mst.remove_state_dir(sdir)
         if registered:
@@ -637,7 +648,7 @@ def _cmd_new_gemini(project: str, task: str, base: str, start: bool, title: str,
 
 
 def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, first: Any,
-                   discord: str = "need", extra: "dict[str, str] | None" = None) -> dict[str, Any]:
+                   discord: str = "need", extra: "dict[str, str] | None" = None, scope: Any = contextlib.nullcontext) -> dict[str, Any]:
     """코덱스 방 만들기 — cmd_new 와 같은 순서·같은 되돌리기. 달라지는 곳: 카테고리·자료실(chat-bot 의 것)·claude 설정 파일 없음."""
     import marina_session as ms
     import marina_codex
@@ -671,8 +682,9 @@ def _cmd_new_codex(project: str, task: str, base: str, start: bool, title: str, 
                 first = first(channel_id)
             except Exception:
                 first = ""
-        ms.tmux_start(plan["tmux"], wt, eng.argv(record, first=first), eng.env(record),
-                   notify_ref=f"{project}/{task}", account=account)
+        with scope():
+            ms.tmux_start(plan["tmux"], wt, eng.argv(record, first=first), eng.env(record),
+                       notify_ref=f"{project}/{task}", account=account)
     except Exception as exc:
         mst.remove_state_dir(sdir)
         if registered:
@@ -778,6 +790,13 @@ def cli_lobby(a: Any) -> None:
         print("  ⚠ " + r["warning"], file=sys.stderr)
 
 
+def _remote_control() -> bool:
+    try:
+        return mst.load_config().get("remoteControl") is not False
+    except mst.SessionError:          # 디코 설정이 반쯤(--no-discord)
+        return True
+
+
 def cli_new(a: Any) -> None:
     import marina_session as ms
     first = ""
@@ -786,6 +805,10 @@ def cli_new(a: Any) -> None:
             first = Path(a.first_file).expanduser().read_text(encoding="utf-8")
         except (OSError, ValueError) as exc:
             raise mst.SessionError(f"--first-file 을 못 읽었어: {exc}")
+    if first.startswith("-"):
+        first = " " + first          # claude 가 옵션으로 읽지 않게
+    if (a.model or a.effort or a.first_file) and (a.from_id or mth.is_chat_project(a.project)):
+        raise mst.SessionError("채팅 프로젝트·--from 은 --model·--effort·--first-file 을 못 받아")
     r = ms.cmd_new(a.project, a.task, a.base, start=not a.no_start, from_id=a.from_id, title=a.title, codex=a.codex,
                    gemini=a.gemini, first=first, discord="off" if a.no_discord else "need", model=a.model, effort=a.effort)
     print(f"✓ 세션: {r['project']}/{r['task']}")
@@ -795,7 +818,7 @@ def cli_new(a: Any) -> None:
         if not r["warning"]:
             print(f"  {r['project'].upper()} 카테고리는 {r['project']} 역할에게만 보여 — "
                   f"여기에 들일 사람에게 Discord 에서 {r['project']} 역할만 붙이면 돼")
-    elif r.get("rcName") and mst.load_config().get("remoteControl") is not False:
+    elif r.get("rcName") and _remote_control():
         print(f"  Remote Control: {r['rcName']}  (claude.ai/code · 모바일 앱)")
     if r.get("tmux"):
         print(f"  들여다보기: marina session attach {r['project']}/{r['task']}  (나오기: Ctrl-b d)")

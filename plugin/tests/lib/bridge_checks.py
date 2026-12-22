@@ -151,9 +151,9 @@ def fake_tell(ref, message, journal_id=0, long=False, tail=""):
 
 
 mr.tell = fake_tell
-mr.answer = lambda ref, n, pick="", text=None, msg="": done.append(("answer", ref, n, pick, text, msg)) or "골랐어"
-br.mds.perm = lambda c, u, token, allow, pick=0: done.append(("perm", c, u, token, allow)) or "허용했어"
-br.mdi.interrupt = lambda c, u, m: done.append(("stop", c, u)) or "멈췄어"
+mr.answer = lambda ref, n, pick="", text=None, msg="", **kw: done.append(("answer", ref, n, pick, text, msg)) or "골랐어"
+br.mds.perm = lambda c, u, token, allow, pick=0, **kw: done.append(("perm", c, u, token, allow)) or "허용했어"
+br.mdi.interrupt = lambda c, u, m, **kw: done.append(("stop", c, u)) or "멈췄어"
 
 # ── 모도리를 안 쓰면 스레드도 DB 도 없다
 unuse()

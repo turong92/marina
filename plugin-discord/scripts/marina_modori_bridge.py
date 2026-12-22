@@ -49,9 +49,15 @@ class Unavailable(Exception):
     """허브가 없거나 relay 를 모른다 — 간격을 늘려 다시."""
 
 
-def socket_path() -> str:
-    return (os.environ.get("MARINA_MODORI_SOCKET") or os.environ.get("MODORI_SOCKET")
-            or str(Path.home() / ".local" / "share" / "modori" / "engine.sock"))
+def _verified_user(rec: dict[str, Any]) -> str:
+    """허브가 이미 확인한 형 — 디코 설정이 있으면 그 id, 없으면 빈 값."""
+    try:
+        return mr._owner(rec)
+    except mst.SessionError:
+        return ""
+
+
+socket_path = mj.socket_path
 
 
 def _log(msg: str) -> None:
@@ -426,7 +432,7 @@ class Bridge:
                     self._message(e, ident, ch, rec)
                     self._mark(seq, "delivered")
                 elif kind == "stop":
-                    out = mdi.interrupt(ch, mr._owner(rec), "")
+                    out = mdi.interrupt(ch, _verified_user(rec), "", verified=True)
                     if out not in ("멈췄어", "이미 멈췄어"):
                         self._note(ch, ident, f"멈추기: {out}")
                 else:
@@ -477,7 +483,7 @@ class Bridge:
         st = ask._load(sd)
         answers = list(st.get("answers") or []) if st and st.get("msg") else []
         if None in answers:                         # 질문 카드가 떠 있으면 첫 미답 질문의 글 답
-            mr.answer(_name(rec), answers.index(None) + 1, text=mr.compose(sd, _ext(ident), text, tail), msg=str(st["msg"]))
+            mr.answer(_name(rec), answers.index(None) + 1, text=mr.compose(sd, _ext(ident), text, tail), msg=str(st["msg"]), verified=True)
             return
         if mr.tell(_name(rec), text, journal_id=line, long=True, tail=tail) == "typed":
             self._note(ch, ident + ":t", "⚠️ 입력창에 쳤지만 들어갔는지 확인 못 했어")
@@ -491,11 +497,11 @@ class Bridge:
         if q:
             sd = Path(str(rec.get("stateDir") or "/nonexistent"))
             if typed:
-                mr.answer(_name(rec), int(q.group(2)), text=mr.compose(sd, _ext(f"{key}-a"), typed), msg=q.group(1))
+                mr.answer(_name(rec), int(q.group(2)), text=mr.compose(sd, _ext(f"{key}-a"), typed), msg=q.group(1), verified=True)
             else:
-                mr.answer(_name(rec), int(q.group(2)), pick=",".join(str(i + 1) for i in picks), msg=q.group(1))
+                mr.answer(_name(rec), int(q.group(2)), pick=",".join(str(i + 1) for i in picks), msg=q.group(1), verified=True)
         elif p and len(picks) == 1:
-            out = mds.perm(ch, mr._owner(rec), p.group(1), picks[0] == 0)
+            out = mds.perm(ch, _verified_user(rec), p.group(1), picks[0] == 0, verified=True)
             if out not in ("허용했어", "거부했어"):
                 raise mst.SessionError(out)
         else:
@@ -539,18 +545,11 @@ class Bridge:
         """넣는 중인 글은 끝까지 기다린다 — 그 안에 못 끝나면 daemon 스레드라 프로세스와 함께 끝나고, 다음에 '확인 못 했어'로 알린다."""
         self.stopping.set()
         deadline = time.time() + mr.TELL_WAIT_S + 10
-        for t in list(self.threads):
+        for t in list(self.threads) + list(mc._threads):
             t.join(max(0.1, deadline - time.time()))
 
 
-def _in_use() -> bool:
-    """모도리를 쓰는 설정인가 — modoriRooms 키가 있거나(비었어도) 허브 소켓이 있다. 켜진 방이 0개여도 첫 task.new 는 받아야 한다."""
-    if os.path.exists(socket_path()):
-        return True
-    try:
-        return "modoriRooms" in json.loads(mst.config_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return False
+_in_use = mj.in_use
 
 
 def ensure(bridge: "Bridge | None") -> "Bridge | None":

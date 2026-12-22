@@ -150,7 +150,7 @@ def slash(channel: str, user: str, name: str, value: str = "", args: str = "", m
     return f"⌨️ `{shown[:300]}` — 쉬는 순간 입력할게"
 
 
-def perm(channel: str, user: str, token: str, allow: bool, pick: int = 0) -> str:
+def perm(channel: str, user: str, token: str, allow: bool, pick: int = 0, verified: bool = False) -> str:
     """권한 요청 [허용]/[거부] — 기다리는 훅이 읽어 결정한다. 먼저 누른 것만(O_EXCL, 리뷰 I1).
     허용 목록이 빈 채널(역할로 보이는 누구나)은 승인 못 한다 — 메시지와 달리 실행 권한이다(리뷰 I6)."""
     import marina_discord_bot as mb
@@ -162,7 +162,7 @@ def perm(channel: str, user: str, token: str, allow: bool, pick: int = 0) -> str
         allow_from = json.loads((sd / "access.json").read_text(encoding="utf-8"))["groups"][str(channel)].get("allowFrom") or []
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         allow_from = []
-    if not allow_from or not mb._allowed(rec, channel, user, mj.quick(mb._dc(ms.load_config()), channel)):
+    if not verified and (not allow_from or not mb._allowed(rec, channel, user, mj.quick(mb._dc(ms.load_config()), channel))):
         return "누를 권한이 없어"
     if pick:                                          # 번호 선택창 버튼(menu-*.json) — 같은 권한 확인을 거친 뒤 화면을 다시 보고 친다
         try:

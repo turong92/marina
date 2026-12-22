@@ -289,20 +289,21 @@ def _open_slices_line(sd: Path) -> str:
 
 def _update_session(rec: dict[str, Any], **fields: Any) -> None:
     """기록에 값을 적는다(None = 키 지움). 방은 상태 폴더로 가린다."""
-    items = ms.load_sessions()
-    hit = next((x for x in items if x.get("stateDir") == rec.get("stateDir")), None)
-    if hit is None:
-        return
-    for k, v in fields.items():
-        if v is None:
-            hit.pop(k, None)
-        else:
-            hit[k] = v
-        if v is None:
-            rec.pop(k, None)
-        else:
-            rec[k] = v
-    ms.save_sessions(items)
+    with mst.sessions_lock():
+        items = ms.load_sessions()
+        hit = next((x for x in items if x.get("stateDir") == rec.get("stateDir")), None)
+        if hit is None:
+            return
+        for k, v in fields.items():
+            if v is None:
+                hit.pop(k, None)
+            else:
+                hit[k] = v
+            if v is None:
+                rec.pop(k, None)
+            else:
+                rec[k] = v
+        ms.save_sessions(items)
 
 
 def _pointer_line(ch: str, mid: str) -> str:

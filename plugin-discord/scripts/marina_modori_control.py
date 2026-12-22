@@ -154,7 +154,7 @@ def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
         if not rec:
             raise Refused(f"모르는 방이야(또는 모도리 대화가 꺼져 있어): {folder}")
         paths, lost = bridge._files(Path(str(rec.get("stateDir") or "/nonexistent")), e)
-        reply.tell(br._name(rec), text or "(첨부를 보냈어)", long=True, tail=f" [첨부: {', '.join(paths)}]" if paths else "")
+        reply.tell(br._name(rec), text or "(첨부를 보냈어)", long=True, origin=mj.APP, files=paths, tail=f" [첨부: {', '.join(paths)}]" if paths else "")
         e["channelId"] = folder
         return "그 방에 보냈어" + (f" (첨부를 못 받았어: {', '.join(lost)})" if lost else "")
     project, engine = str(e.get("project") or ""), str(e.get("engine") or "auto")
@@ -168,7 +168,7 @@ def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
     picked = {k: str(e.get(k) or "") for k in ("model", "effort")}
     cat = _catalog(engine, wait=20.0) if any(picked.values()) else {}
     for k, v in picked.items():
-        allowed = [m["id"] for m in cat.get("models", [])] if k == "model" else cat.get("efforts", [])
+        allowed = [x["id"] for x in cat.get("models" if k == "model" else "efforts", [])]
         if v and v not in allowed:
             raise Refused(f"모르는 {'모델' if k == 'model' else '에포트'}야: {v}")
     lost: list[str] = []
@@ -179,17 +179,18 @@ def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
         lost.extend(missing)
         body = (text or "(첨부를 보냈어)") + (f" [첨부: {', '.join(paths)}]" if paths else "")
         mid = mj.new_mid()
-        row = mj.record(channel, "owner", key=br._ext(f"m:{ident}"), text=text, files=paths, modori_id=ident, origin="modori")
+        row = mj.record(channel, "owner", key=br._ext(f"m:{ident}"), text=text, files=paths, modori_id=ident, origin=mj.APP)
         if row is not None:          # 채널이 있으면 디코에도 올린다(채널 없는 방은 queue 가 거른다)
             mj.annotate(row, mid=mid, post=(reply.TELL_MARK + body)[:2000])
             mj.bind_mid(mid, row)
             mj.queue(row)
         return ms.new_task_first_prompt(body, channel=channel, mid=mid)
 
-    with _new_lock, ms.launch_env_scope(None):
+    with _new_lock:
         slug = ms.unique_slug(project, ms.suggest_slug(text))
         r = ms.cmd_new(project, slug, ms.extract_base(project, text), start=False, title=ms.task_title(text),
-                       first=first, codex=engine == "codex", gemini=engine == "gemini", discord="auto", **picked)
+                       first=first, codex=engine == "codex", gemini=engine == "gemini", discord="auto",
+                       scope=lambda: ms.launch_env_scope(None), **picked)
     e["channelId"] = f"room-{r['channelId']}"
     notes = [f"{project}/{slug} 방을 만들었어"]
     if r.get("noChannel"):

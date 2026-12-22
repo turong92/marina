@@ -80,7 +80,7 @@ def view(channel: str, user: str) -> str:
     return out + f"\n… 외 {len(tasks) - shown}개"
 
 
-def interrupt(channel: str, user: str, message: str) -> str:
+def interrupt(channel: str, user: str, message: str, verified: bool = False) -> str:
     """🛑 → 그 세션에 Esc. 대상 지시 = 기록의 마지막 메시지(누른 메시지가 스레드 상태 줄·옛 메시지여도, 리뷰 I3).
     진행 훅과 같은 잠금 안에서 한다 — 떼자마자 진행 훅이 다시 달거나, 두 번 눌려 Esc 가 두 번 가지 않게(리뷰 I2·I4)."""
     import marina_discord_bot as mb
@@ -89,7 +89,7 @@ def interrupt(channel: str, user: str, message: str) -> str:
         return "모르는 채널이야"
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     dc = mj.quick(mb._dc(ms.load_config()), channel)
-    if not mb._allowed(rec, channel, user, dc):
+    if not verified and not mb._allowed(rec, channel, user, dc):
         return "멈출 권한이 없어"
     lockf = ms._wait_lock(sd / "activity.lock", timeout=3.0)
     try:
