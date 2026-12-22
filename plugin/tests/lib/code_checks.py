@@ -772,6 +772,18 @@ class Story(unittest.TestCase):
         commit(wt, "새 일")
         self.assertIsNone(self.story("branch", c=ctx(main, wt, state=str(sd))))
 
+    def test_story_of_the_very_commit_that_was_merged_is_gone(self):
+        main, wt, sd = self.room("story-merged-tip")
+        c = ctx(main, wt, state=str(sd))
+        put(wt, "a.txt", "1\n")
+        commit(wt, "하나")
+        self.assertEqual(self.write(story_input(), sdir=sd).returncode, 0)
+        self.assertIsNotNone(self.story("branch", c=c))
+        git(main, "merge", "-q", "--no-ff", "-m", "합침", "feat")
+        put(wt, "a.txt", "2\n")
+        self.assertIsNone(self.story("branch", c=c))
+        self.assertIsNone(self.story("wip", c=c))
+
     def test_story_written_without_a_commit(self):
         main, wt, sd = self.room("story-dirty")
         put(wt, "a.txt", "1\n")

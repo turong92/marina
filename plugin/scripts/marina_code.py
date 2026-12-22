@@ -852,8 +852,8 @@ def _story(repo: Repo, ctx: "dict[str, Any]", scope: str, start: str,
         if not _HASH_RE.fullmatch(head) or not repo.verify(head) or not _before(repo, head, repo.tip):
             return None
         first = repo.verify(start)                  # 커밋이 없는 시작(빈 나무)은 앞설 것이 없다
-        if first and repo.verify(head) != first and _before(repo, head, first):
-            return None
+        if first and _before(repo, head, first) and (repo.verify(head) != first or saved.get("dirty") is not True):
+            return None                             # 시작과 같아도 커밋을 말한 설명이면 그 커밋은 범위 밖이다(그대로 머지한 뒤 새 일)
         behind = int(repo.git("rev-list", "--count", f"{head}..{repo.tip}", "--").strip())
     except (Refused, KeyError, TypeError, ValueError):
         return None
