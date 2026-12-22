@@ -1008,8 +1008,12 @@ def _answer(op: str, query: "dict[str, str]", ctx: "dict[str, Any]", repos_out: 
     if op == "changes":
         start, end = _range(repo, scope, _since(ctx))
         rows = _changes(repo, start, end)
+        story = _story(repo, ctx, scope, start, rows)
+        if story and len(rows) > MAX_FILES:         # 잘려도 설명에 적힌 파일은 남는다 — 아니면 묶음이 '파일 0개'가 된다
+            told = {unicodedata.normalize("NFC", p) for g in story["groups"] for p in g["files"]}
+            rows.sort(key=lambda r: unicodedata.normalize("NFC", r["path"]) not in told)
         out = _file_list(repo, rows)
-        out["story"] = _story(repo, ctx, scope, start, rows)
+        out["story"] = story
         return out
     if op == "diff":
         if "commit" in query:

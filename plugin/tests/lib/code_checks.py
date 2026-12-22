@@ -748,6 +748,17 @@ class Story(unittest.TestCase):
         self.rooms(("story", self.wt, self.sd), (name, wt, sd))
         return main, wt, sd
 
+    def test_told_files_stay_when_the_list_is_cut(self):
+        main, wt, sd = self.room("story-many")
+        for i in range(501):
+            put(wt, f"a/{i:03}.txt", "x\n")
+        put(wt, "zz.txt", "끝\n")
+        data = story_input(groups=[{"title": "t", "text": "x", "must": True, "files": ["zz.txt"]}])
+        self.assertEqual(self.write(data, sdir=sd).returncode, 0)
+        body = call("changes", ctx(main, wt, state=str(sd)), repo=".", scope="wip")[1]
+        self.assertEqual((len(body["files"]), body["more"]), (500, True))
+        self.assertEqual((body["files"][0]["path"], body["files"][0]["add"]), ("zz.txt", 1))
+
     def test_story_of_an_earlier_session_is_not_this_one(self):
         main, wt, sd = self.room("story-session")
         put(wt, "a.txt", "1\n")
