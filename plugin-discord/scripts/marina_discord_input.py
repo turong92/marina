@@ -10,6 +10,7 @@ import marina_discord_roles
 import marina_discord_slash
 import marina_engine
 import marina_engine_claude
+import marina_journal as mj
 import marina_session as ms
 import os
 import re
@@ -87,7 +88,7 @@ def interrupt(channel: str, user: str, message: str) -> str:
     if not rec:
         return "모르는 채널이야"
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-    dc = mb._dc(ms.load_config())
+    dc = mj.quick(mb._dc(ms.load_config()), channel)
     if not mb._allowed(rec, channel, user, dc):
         return "멈출 권한이 없어"
     lockf = ms._wait_lock(sd / "activity.lock", timeout=3.0)

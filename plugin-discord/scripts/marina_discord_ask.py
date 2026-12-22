@@ -243,10 +243,16 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
     if not qs:
         return False
     st = {"questions": qs, "answers": [None] * len(qs), "msg": "", "tid": mfo.current_post(sd), "hookPid": hook_pid}   # tid = 답 필요를 단 포럼 글
-    dc = _dc()
-    r = dc._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st),
-                                                      "allowed_mentions": {"parse": []}})
-    st["msg"] = str(r.get("id") or "")
+    dc = mj.quick(_dc(), ch)
+    try:
+        r = dc._req("POST", f"/channels/{ch}/messages", {"flags": 1 << 15, "components": render(ch, st),
+                                                          "allowed_mentions": {"parse": []}})
+        st["msg"] = str(r.get("id") or "")
+    except mst.SessionError:
+        if not mj.enabled(ch):
+            raise
+        st["msg"] = mj.local_id()           # 디코 카드가 없어도 모도리에서 답할 수 있게
+    local, lost = mj.is_local(st["msg"]), False
     lockf = mhs._wait_lock(sd / "question.lock", timeout=5.0)
     try:
         cur = _load(sd)
@@ -258,19 +264,25 @@ def post_question(sdir: str, ch: str, tool_input: dict[str, Any], started: float
         if not (_done_after(sd, started) or dup or queued):
             mst._write_json(sd / STATE, st)
             for i, q in enumerate(qs if st["msg"] else []):          # 잠금 안 — 답이 줄보다 먼저 오지 않게
-                mj.record(ch, "question", key=f"q:{st['msg']}:{i + 1}", text=str(q.get("question") or ""), discord_id=st["msg"],
-                          data={"card": st["msg"], "n": i + 1, "options": [str(o.get("label") or "") for o in _opts(q)],
+                line = mj.record(ch, "question", key=f"q:{st['msg']}:{i + 1}", text=str(q.get("question") or ""),
+                          discord_id="" if local else st["msg"], data={"card": st["msg"], "n": i + 1, "options": [str(o.get("label") or "") for o in _opts(q)],
                                 "details": [str(o.get("description") or "") for o in _opts(q)],
                                 "multi": bool(q.get("multiSelect")), "other": True})
+                lost = lost or (local and line is None)
+            if lost:                                  # 디코에도 기록에도 없다 — 아무도 못 답하니 선택창으로
+                (sd / STATE).unlink(missing_ok=True)
     finally:
         if lockf:
             lockf.close()
     if _done_after(sd, started) or dup or queued:
         note = "중복 — 위 카드에서 골라 줘" if dup else "답함" if _done_after(sd, started) else "앞 질문에 답하면 이어서 다시 올릴게"
         try:
-            dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
+            if not local:
+                dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
         except mst.SessionError:
             pass
+        return False
+    if lost:
         return False
     if st["tid"]:
         mfo.set_post_state(dc, st["tid"], "답 필요")
@@ -362,7 +374,7 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
     if not rec:
         return "모르는 채널이야"
-    dc = _dc()
+    dc = mj.quick(_dc(), channel)
     if not mb._allowed(rec, channel, user, dc):
         return "답할 권한이 없어"
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
@@ -403,8 +415,9 @@ def answer(channel: str, user: str, qi: int, picks: list[int] | None = None, tex
         mst._write_json(sd / STATE, st)
         mj.update(f"q:{st['msg']}:{qi + 1}", data={"answer": _answer_label(q, a), "closed": True})
         try:
-            dc._req("PATCH", f"/channels/{channel}/messages/{st['msg']}",
-                    {"components": render(channel, st, "입력하는 중…" if complete else "")})
+            if not mj.is_local(st["msg"]):
+                dc._req("PATCH", f"/channels/{channel}/messages/{st['msg']}",
+                        {"components": render(channel, st, "입력하는 중…" if complete else "")})
         except mst.SessionError:
             pass
     finally:
@@ -506,9 +519,10 @@ def done(sd: Path, ch: str, note: str = "답함") -> None:
             lockf.close()
     for i in range(len(st.get("questions") or [])):
         mj.update(f"q:{st.get('msg')}:{i + 1}", data={"closed": True})
-    dc = _dc()
+    dc = mj.quick(_dc(), ch)
     try:
-        dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
+        if not mj.is_local(st["msg"]):
+            dc._req("PATCH", f"/channels/{ch}/messages/{st['msg']}", {"components": render(ch, st, note)})
     except mst.SessionError:
         pass
     if st.get("tid"):

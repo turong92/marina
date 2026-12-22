@@ -21,12 +21,19 @@ class Discord:
     def __init__(self, token: str, base: str | None = None):
         import marina_session as ms
         self.token = token
+        self.quick = 0.0     # >0 이면 이 초 안에 한 번, 못 닿으면 이 객체의 다음 호출은 바로 실패(marina_journal.quick)
+        self.down = ""
         self.base = (base or os.environ.get("MARINA_DISCORD_API") or mru.API_DEFAULT).rstrip("/")
 
     def _req(self, method: str, path: str, body: Any = None) -> Any:
         import marina_room_store as mst
         import marina_session as ms
+        if self.down:
+            raise mst.SessionError(self.down)
         data = None if body is None else json.dumps(body).encode()
+        limit = float(os.environ.get("MARINA_DISCORD_TIMEOUT") or 15)
+        if self.quick:
+            limit = min(limit, self.quick)
         for attempt in range(4):
             req = urllib.request.Request(self.base + path, data=data, method=method, headers={
                 "Authorization": f"Bot {self.token}",
@@ -34,7 +41,7 @@ class Discord:
                 "User-Agent": "DiscordBot (https://github.com/sumin/marina, 1)",
             })
             try:
-                with urllib.request.urlopen(req, timeout=float(os.environ.get("MARINA_DISCORD_TIMEOUT") or 15)) as resp:
+                with urllib.request.urlopen(req, timeout=limit) as resp:
                     raw = resp.read()
                     return json.loads(raw) if raw else {}
             except urllib.error.HTTPError as exc:
@@ -44,12 +51,15 @@ class Discord:
                         wait = float(json.loads(raw).get("retry_after", 1))
                     except (ValueError, AttributeError):
                         wait = 1.0
-                    time.sleep(min(max(wait, 0.0), 10.0))
-                    continue
+                    if not self.quick or wait <= self.quick:
+                        time.sleep(min(max(wait, 0.0), 10.0))
+                        continue
                 raise mst.DiscordError(exc.code, mst._explain(exc.code, method, path))
             except urllib.error.URLError as exc:
+                self.down = f"Discord 에 연결하지 못했어: {exc.reason}" if self.quick else ""
                 raise mst.SessionError(f"Discord 에 연결하지 못했어: {exc.reason}")
             except OSError as exc:      # 응답 대기 중 타임아웃·연결 끊김은 URLError 가 아니다
+                self.down = f"Discord 응답을 받지 못했어: {exc}" if self.quick else ""
                 raise mst.SessionError(f"Discord 응답을 받지 못했어: {exc}")
         raise mst.DiscordError(429, "Discord 가 계속 요청을 늦추라고 해(429) — 잠시 뒤 다시 해")
 

@@ -155,7 +155,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     f, ans = sd / f"perm-{token}.json", sd / f"perm-{token}.answer"
     text = (f"🔐 **권한 요청** — `{tool}` {label}" + (f": {what}" if what else "")
             + f"\n-# {int(wait // 60) or 1}분 안에 안 누르면 터미널 권한 창으로 넘어가")
-    dc = ms.Discord(mst.read_token(ms.load_config()))
+    dc = mj.quick(ms.Discord(mst.read_token(ms.load_config())), ch)
     mst._write_json(f, {"token": token, "msg": ""})      # 버튼보다 먼저 — 빨리 눌러도 '없는 요청'이 안 되게(리뷰 I3)
     msg, answer = "", ""
     import signal
@@ -166,6 +166,7 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
     except ValueError:
         pass                                          # 메인 스레드가 아니면(테스트) 생략
     try:
+        noted = mj.perm_open(ch, token, text.split("\n")[0], str(payload.get("session_id") or ""))    # 기록 먼저
         try:
             msg = str(dc._req("POST", f"/channels/{ch}/messages", {
                 "content": text, "allowed_mentions": {"parse": []},
@@ -173,9 +174,9 @@ def hook_permission(payload: dict[str, Any], wait: float = PERM_WAIT, poll: floa
                     {"type": 2, "style": 3, "label": "허용", "custom_id": f"mperm:a:{ch}:{token}"},
                     {"type": 2, "style": 4, "label": "거부", "custom_id": f"mperm:d:{ch}:{token}"}]}]}).get("id") or "")
         except mst.SessionError:
-            return None
+            if noted is None:                         # 디코에도 기록에도 없으면 터미널 권한 창
+                return None
         mst._write_json(f, {"token": token, "msg": msg})
-        mj.perm_open(ch, token, text.split("\n")[0], str(payload.get("session_id") or ""))
         end = start + wait                            # 훅 시작부터 — 느린 Discord 때문에 훅 제한을 넘지 않게(리뷰 I4)
         while time.time() < end:
             try:

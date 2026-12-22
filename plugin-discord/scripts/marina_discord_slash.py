@@ -162,7 +162,7 @@ def perm(channel: str, user: str, token: str, allow: bool, pick: int = 0) -> str
         allow_from = json.loads((sd / "access.json").read_text(encoding="utf-8"))["groups"][str(channel)].get("allowFrom") or []
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         allow_from = []
-    if not allow_from or not mb._allowed(rec, channel, user, mb._dc(ms.load_config())):
+    if not allow_from or not mb._allowed(rec, channel, user, mj.quick(mb._dc(ms.load_config()), channel)):
         return "누를 권한이 없어"
     if pick:                                          # 번호 선택창 버튼(menu-*.json) — 같은 권한 확인을 거친 뒤 화면을 다시 보고 친다
         try:
@@ -206,7 +206,7 @@ def clear_perms(sd: Path, channel: str) -> None:
             except OSError:
                 pass
         if msg:
-            dc = dc or mb._dc(ms.load_config())
+            dc = dc or mj.quick(mb._dc(ms.load_config()), channel)
             try:
                 dc._req("PATCH", f"/channels/{channel}/messages/{msg}", {"components": []})
             except mst.SessionError:

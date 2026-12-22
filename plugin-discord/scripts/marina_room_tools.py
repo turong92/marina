@@ -470,11 +470,17 @@ def _ask_terminal(rec: dict[str, Any], args: dict[str, Any]) -> str:
     why = "".join(c for c in re.sub(r"\s+", " ", why) if unicodedata.category(c) not in ("Cc", "Cf"))   # 한 줄·보이지 않는 문자 제거
     esc_why = re.sub(r"([\\`*_~|>#\[\]()])", r"\\\1", why.replace("@", ""))[:300]   # 마크다운 링크·서식이 렌더되지 않게
     head = ("🖥 " + esc_why + "\n") if why else "🖥 터미널에서 직접 실행해 줘\n"
+    import marina_journal as mj
+    room = str(rec.get("channelId") or "")
+    noted = mj.record(room, "terminal", key=f"term:{token}", text=f"{head}{fence}\n{command}\n{fence}\n터미널에서 열기: {url}",
+                      sid=str(rec.get("sessionId") or ""), data={"url": url})          # 기록 먼저 — 꺼진 방은 None
     try:
-        ms.Discord(mst.read_token(cfg))._req("POST", f"/channels/{rec['channelId']}/messages", {
+        mj.quick(ms.Discord(mst.read_token(cfg)), room)._req("POST", f"/channels/{rec['channelId']}/messages", {
             "content": f"{head}{fence}\n{command}\n{fence}", "allowed_mentions": {"parse": []},
             "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "터미널에서 열기", "url": url}]}]})
     except Exception as exc:        # 버튼을 못 보내도 세션이 막히지 않게 — 같은 안내로(떠 있던 터미널은 치운다)
+        if noted is not None:
+            return "디코에는 버튼을 못 보냈고 모도리에는 링크를 올렸어 — 명령이 끝나면 알림이 와. 결과는 형이 넘겨 줄 때까지 기다려."
         tb.revoke(token)
         raise mst.SessionError(f"터미널 버튼을 못 보냈어({str(exc)[:200]}) — {ask_human}")
     return "버튼 보냈어 — 명령이 끝나면 알림이 와. 결과는 형이 넘겨 줄 때까지 기다려."

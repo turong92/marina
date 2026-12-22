@@ -319,4 +319,6 @@ echo "$out" | grep -q "개발 방이 아니야" || fail "채팅방 안내: $out"
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/journal_checks.py" "$FD" || fail "journal"
 # ── 모도리 다리(가짜 허브)
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/bridge_checks.py" "$FD" || fail "bridge"
+# ── 디코가 죽었을 때(기록 먼저)
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/offline_checks.py" || fail "offline"
 echo "PASS test-session-say"

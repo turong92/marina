@@ -471,8 +471,22 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
         raise mst.SessionError("message_id 는 지시 메시지의 숫자 ID 여야 해")
     if not text:
         raise mst.SessionError("text 가 비었어")
+    room = str(rec.get("channelId") or "")
+    noted = mj.record(room, "progress", key=f"p:{mid}/", text=text, reply_to=mid,     # 기록 먼저 — 꺼진 방은 None
+                      sid=str(rec.get("sessionId") or ""), data={"instruction": mid})
+    try:
+        return _progress_discord(rec, mid, text)
+    except mst.SessionError:
+        if noted is None:
+            raise
+        return "진행은 남겼어(디코에는 지금 못 보냈어) — 그대로 계속해"
+
+
+def _progress_discord(rec: dict[str, Any], mid: str, text: str) -> str:
+    import marina_session as ms
     cfg = ms.load_config()
     dc = ms.Discord(ms.read_token_file(ms.token_file(cfg, str(rec.get("project") or ""))))   # 세션 자신이 부르는 도구 — 세션과 같은 봇
+    mj.quick(dc, str(rec.get("channelId") or ""))
     tf = Path(str(rec["stateDir"])) / "threads.json"
     try:
         threads = json.loads(tf.read_text(encoding="utf-8"))
@@ -506,8 +520,6 @@ def _progress(rec: dict[str, Any], args: dict[str, Any]) -> str:
     if forum_post and not created and (_forum_posts().get(tid) or {}).get("tag") in ("완료", "끊김"):
         set_post_state(dc, tid, "진행중", archived=False)       # 완료로 닫힌 글·끊겼다 이어진 글은 다시 연다
     _progress_line(dc, sd, str(rec.get("project") or ""), tid, mid, text)       # 글 안 진행 메시지 하나를 고쳐 쓴다
-    mj.record(str(rec.get("channelId") or ""), "progress", key=f"p:{mid}/", text=text, reply_to=mid,
-              sid=str(rec.get("sessionId") or ""), data={"instruction": mid})
     if not created and not was_archived and not forum_post:      # 포럼 글 제목은 지시를 그대로 둔다
         _maybe_rename(dc, sd, mid, tid, rank, name)           # 종류가 올라갔을 때만 — 접힌 스레드는 건드리지 않는다
     af = tf.with_name("threads-archived.json")                 # 다시 열렸으니 턴이 끝나면 다시 접는다

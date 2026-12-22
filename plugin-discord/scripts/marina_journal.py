@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ HOLD_S = 120.0               # 첨부를 받는 동안 내보내기를 미루는
 FETCH_S = 90.0               # 뒤에서 받는 프로세스의 전체 기한(HOLD_S 보다 짧게)
 KEEP_S = 30 * 86400
 BACKOFF_MAX = 300
+QUICK_S = 5.0                # 켜진 방의 훅·도구가 디코를 기다리는 한도(훅 제한 10~15초 안)
 MAX_ATTACH = 25 * 1024 * 1024
 
 SCHEMA = """
@@ -89,6 +91,22 @@ def _channels() -> set[str]:
 def enabled(room: str) -> bool:
     """이 채널(방)이 켜져 있나 — 적는 자리가 값을 만들기 전에 먼저 본다."""
     return str(room) in _channels()
+
+
+def quick(dc: Any, room: str) -> Any:
+    """켜진 방의 훅·도구·버튼이 쓰는 디코 객체 — 짧은 제한. 꺼진 방은 그대로."""
+    if enabled(room):
+        dc.quick = QUICK_S
+    return dc
+
+
+def local_id() -> str:
+    """디코 글 id 를 못 받은 카드의 마리나 id — 'L' + 16진수(':' 없음: key q:<id>:<n> 모양 유지)."""
+    return "L" + uuid.uuid4().hex[:16]
+
+
+def is_local(msg: Any) -> bool:
+    return str(msg).startswith("L")
 
 
 def _open(create: bool = False) -> sqlite3.Connection | None:
@@ -365,8 +383,8 @@ def record_reply_hook(rec: dict[str, Any], payload: dict[str, Any], reply_to: st
 
 
 # ── 권한 요청·결정(perm:<token>) — 훅·화면 권한 창·버튼이 같이 쓴다
-def perm_open(room: str, token: str, text: str, sid: str = "", options: tuple[str, ...] = ("허용", "거부")) -> None:
-    record(room, "perm", key=f"perm:{token}", text=text, sid=sid,
+def perm_open(room: str, token: str, text: str, sid: str = "", options: tuple[str, ...] = ("허용", "거부")) -> int | None:
+    return record(room, "perm", key=f"perm:{token}", text=text, sid=sid,
            data={"token": token, "options": list(options), "multi": False, "other": False})
 
 

@@ -118,9 +118,9 @@ def _pane_perm_close(f: Path, d: dict[str, Any], channel: str, note: str) -> Non
         except OSError:
             pass
     mj.perm_close(str(d.get("token") or ""), "허용" if note.startswith("✅") else "거부" if note.startswith("⛔") else "")
-    if d.get("msg"):
+    if d.get("msg") and not mj.is_local(d["msg"]):
         try:
-            mb._dc(ms.load_config())._req("PATCH", f"/channels/{channel}/messages/{d['msg']}",
+            mj.quick(mb._dc(ms.load_config()), channel)._req("PATCH", f"/channels/{channel}/messages/{d['msg']}",
                                        {"content": str(d.get("title") or "🔐 권한 요청") + f"\n-# {note}", "components": []})
         except ms.SessionError:
             pass
@@ -166,13 +166,17 @@ def _pane_perm_one(rec: dict[str, Any], names: "set[str] | None") -> None:
             {"type": 2, "style": 3, "label": "한 번만 허용", "custom_id": f"mperm:a:{ch}:{token}"},
             {"type": 2, "style": 4, "label": "거부", "custom_id": f"mperm:d:{ch}:{token}"}]}]
     try:
-        msg = str(mb._dc(ms.load_config())._req("POST", f"/channels/{ch}/messages", body).get("id") or "")
+        msg = str(mj.quick(mb._dc(ms.load_config()), ch)._req("POST", f"/channels/{ch}/messages", body).get("id") or "")
     except ms.SessionError:
-        return                                        # 파일을 안 남겨 다음 판에 다시 올린다(리뷰 I6)
+        if not mj.enabled(ch):
+            return                                    # 파일을 안 남겨 다음 판에 다시 올린다(리뷰 I6)
+        msg = mj.local_id()
     if msg:
         ms._write_json(sd / f"perm-{token}.json", {"token": token, "msg": msg, "pane": True, "sig": sig, "ok": ok,
                                                     "title": title, "at": time.time()})
-        mj.perm_open(ch, token, title, str(rec.get("sessionId") or ""), ("허용", "거부") if ok else ())
+        line = mj.perm_open(ch, token, title, str(rec.get("sessionId") or ""), ("허용", "거부") if ok else ())
+        if line is None and mj.is_local(msg):         # 기록도 안 됐으면 다음 판에 다시
+            (sd / f"perm-{token}.json").unlink(missing_ok=True)
 
 
 PANE_PERM_NUDGE = 600.0     # 권한 창이 이만큼 안 풀리면 형을 한 번 부른다 — 카드만으론 몇 시간 몰랐다(실사용 11-19)

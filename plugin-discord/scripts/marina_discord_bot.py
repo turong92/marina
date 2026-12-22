@@ -6,6 +6,7 @@ discord.json 이 있을 때만 마리나 데몬이 run_forever 를 돌린다(선
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import json
 import re
@@ -388,7 +389,26 @@ def _allowed(rec: dict[str, Any], channel: str, user: str, dc: ms.Discord) -> bo
         allow = json.loads((sd / "access.json").read_text(encoding="utf-8"))["groups"][str(channel)].get("allowFrom") or []
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    return not (allow and str(user) not in [str(a) for a in allow]) and str(user) != dc.me()
+    if allow and str(user) not in [str(a) for a in allow]:
+        return False
+    me = _bot_id(dc)
+    return bool(me) and str(user) != me
+
+
+def _bot_id(dc: ms.Discord) -> str:
+    """봇 자신의 id — 토큰 앞마디가 id 라 디코 없이 안다. 못 읽으면 물어보고, 그것도 안 되면 ""(= 거절)."""
+    head = str(getattr(dc, "token", "")).split(".")
+    if len(head) == 3:
+        try:
+            uid = base64.urlsafe_b64decode(head[0] + "=" * (-len(head[0]) % 4)).decode("ascii")
+        except ValueError:
+            uid = ""
+        if uid.isdigit():
+            return uid
+    try:
+        return dc.me()
+    except ms.SessionError:
+        return ""
 
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
