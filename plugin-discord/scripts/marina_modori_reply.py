@@ -242,8 +242,11 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
     import marina_discord_wake as mw
     import marina_engine
     if how == "started" or marina_engine.engine_name(rec) != "claude":   # 확실히 넣은 글 — 깨우기 뒤 살피기·코덱스 전달이 또 넣지 않게
-        done = list(mw._woke(rec).get("delivered") or [])
-        mw._save_woke(Path(str(rec["stateDir"])), delivered=(done + [mid])[-50:])
+        try:
+            done = list(mw._woke(rec).get("delivered") or [])
+            mw._save_woke(Path(str(rec["stateDir"])), delivered=(done + [mid])[-50:])
+        except OSError:        # 이미 들어간 글이다 — '전달 못 함'으로 알리면 형이 두 번 시킨다
+            pass
     mrs.append_room_event(mst.marina_home(), {"ts": time.time(), "type": "modori-tell", "to": name, "body": body, "how": how, "mid": mid})
     return how
 

@@ -383,7 +383,7 @@ class Bridge:
                 return
             if state == "doing":                    # 지난번에 넣는 도중 죽었다 — 두 번 시키느니 알린다
                 if ch:
-                    self._note(ch, ident, "⚠️ 전달됐는지 확인 못 했어 — 넣는 도중에 마리나 봇이 다시 켜졌어. 다시 넣지 않았으니 필요하면 다시 보내 줘")
+                    self._note(ch, ident, "⚠️ 전달됐는지 확인 못 했어 — 넣는 도중에 마리나 봇이 다시 켜졌어. 방이 답하지 않으면 다시 보내 줘")
                 return
             for _ in range(3 if state != "" else 0):     # 못 적으면 넣지 않는다(두 번 넣기를 막는 자리)
                 mj.meta_set(key, "doing")
@@ -391,7 +391,7 @@ class Bridge:
                     break
                 if self.stopping.wait(RETRY_S):
                     return
-            if mj.meta_get(key) != "doing":
+            if state == "" or mj.meta_get(key) != "doing":     # 못 읽었던 표식이 이제 'doing' 이어도 처음 보는 글로 치지 않는다
                 if ch:
                     self._note(ch, ident, "⚠️ 기록 DB 를 못 써서 방에 못 넣었어 — 잠시 뒤 다시 보내 줘")
                 return

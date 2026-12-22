@@ -322,7 +322,7 @@ def record_prompt(rec: dict[str, Any], prompt: str, sid: str = "") -> None:
     if "<channel " not in prompt or not enabled(room):
         return
     head_text = prompt.lstrip()
-    if head_text.startswith("[마리나") and not head_text.startswith("[마리나] 새 지시라 새 세션"):   # 마리나가 만든 글 속 태그(새 세션 인계만 형 글을 담는다)
+    if head_text.startswith("[마리나 · "):   # 방끼리 보낸 글 속 태그는 형 글이 아니다. '[마리나] …'(새 세션·되살리기 안내)는 형 글을 담는다
         return
     import marina_room_threads as mth
     chans = mth.room_chans(rec)

@@ -155,6 +155,8 @@ def base_id(rec: dict[str, Any]) -> str:
 def room_bots(rec: dict[str, Any], dc: Any) -> set[str]:
     """이 방이 쓰는 봇 id — 마리나 봇과 프로젝트 봇(방은 프로젝트 봇으로 말한다)."""
     bots: set[str] = set()
+    if not mst._is_dev_room(rec):      # 남의 말이 섞이는 방의 봇 글은 형 글로 보지 않는다(tell 도 개발 방만 받는다)
+        return bots
     try:
         bots.add(dc.me())
         bots.add(ms.Discord(ms.read_token_file(ms.token_file(ms.load_config(), str(rec.get("project") or "")))).me())
@@ -248,7 +250,8 @@ WAKE_LATE_AGE_S = 15.0         # 이보다 갓 온 글은 플러그인이 아직
 WAKE_NOTICE_EVERY = 600.0
 WAKE_FAIL_NOTICE = "⚠️ 이 방을 깨우지 못했어 — 맥에서 확인이 필요해"
 WAKE_LATE_TEXT = ("[마리나] 깨어나는 동안 이 채널에 메시지가 더 왔는데 받지 못했어. "
-                  "fetch_messages 로 방금 몇 분 안에 온 메시지만 읽고, 그중 아직 답하지 않은 것만 답해 줘(그보다 오래된 지시는 실행하지 마). 답은 Discord reply 로.")
+                  "fetch_messages 로 방금 몇 분 안에 온 메시지만 읽고, 그중 아직 답하지 않은 것만 답해 줘(그보다 오래된 지시는 실행하지 마). "
+                  "me 가 쓴 것으로 보여도 '" + MODORI_TELL_MARK.strip() + "' 로 시작하면 형이 모도리 앱에서 보낸 지시야. 답은 Discord reply 로.")
 
 
 def _react(dc: Any, ch: str, mid: str, add: str = "", remove: str = "") -> None:
