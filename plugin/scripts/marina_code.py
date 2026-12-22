@@ -376,11 +376,11 @@ _DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submo
          "--src-prefix=a/", "--dst-prefix=b/")
 
 
-def _changes(repo: Repo, start: str, end: str) -> "list[dict[str, Any]]":
-    """start → end 의 파일들. end 가 "" 면 지금 폴더(커밋 전·새 파일 포함)."""
+def _changes(repo: Repo, start: str, end: str, counts: bool = True) -> "list[dict[str, Any]]":
+    """start → end 의 파일들. end 가 "" 면 지금 폴더(커밋 전·새 파일 포함). counts=False 면 줄 수를 안 센다(큰 브랜치에서 몇 초 차이)."""
     repo.private_index(fresh=not end)
     ends = [start, end] if end else [start]
-    tokens = repo.git(*_DIFF, "-z", "--raw", "--numstat", "--end-of-options", *ends, "--").split("\0")
+    tokens = repo.git(*_DIFF, "-z", "--raw", *(["--numstat"] if counts else []), "--end-of-options", *ends, "--").split("\0")
     rows: "dict[str, dict[str, Any]]" = {}
     i = 0
     while i < len(tokens):
@@ -416,7 +416,8 @@ def _changes(repo: Repo, start: str, end: str) -> "list[dict[str, Any]]":
             if path and not path.endswith("/") and path not in rows:     # '/' 로 끝나면 중첩 레포
                 rows[path] = {"path": path, "status": "U", "add": None, "del": None}
     # 커밋 사이(end) 파일은 깃에 있는 것이라 무시 파일이 아니다. 지금 index 로 물으면 `/*` 뒤 add -f 한 파일이 빠진다
-    for path in ([] if end else repo.ignored(list(rows))):
+    # index 에 있는 파일은 무시 파일일 수 없고 새 파일은 위에서 걸렀다 — 지워진 줄만 묻는다(2만 개를 다 물으면 5초)
+    for path in ([] if end else repo.ignored([p for p, r in rows.items() if r["status"] == "D"])):
         rows.pop(path, None)
     for path, row in rows.items():
         if is_secret(path) or is_secret(row.get("oldPath") or ""):
@@ -616,7 +617,7 @@ def _tree_op(repo: Repo, path: str) -> "dict[str, Any]":
     top = Path(os.path.realpath(str(repo.co)))
     if path:
         _parts(path)
-    changes = _changes(repo, repo.base()[1], "")          # 표시 기준은 '브랜치 전체'
+    changes = _changes(repo, repo.base()[1], "", counts=False)  # 표시 기준은 '브랜치 전체'
     prefix = path + "/" if path else ""
     status = {r["path"]: r["status"] for r in changes}
     under = [p[len(prefix):] for p in status if p.startswith(prefix)]
