@@ -753,7 +753,7 @@ def run_forever(stop: "Callable[[], bool] | None" = None, max_steps: "int | None
     except OSError:
         prev = 0.0                             # 첫 배포: 훑지 않는다(옛 글로 방들이 한꺼번에 깨지 않게)
     swept, last_beat, steps = False, 0.0, 0
-    bridge = None
+    bridge = code_server = None
     last_check = last_remind = time.time()
     while True:
         ok = loop.step(time.time())
@@ -782,10 +782,17 @@ def run_forever(stop: "Callable[[], bool] | None" = None, max_steps: "int | None
                 bridge = marina_modori_bridge.ensure(bridge)
             except Exception as exc:
                 _log(f"모도리 다리 실패: {exc!r}")
+            try:                                # 모도리 코드 보기 — 허브 자료 폴더가 있을 때만 code.sock 을 연다
+                import marina_code_server
+                code_server = marina_code_server.ensure(code_server)
+            except Exception as exc:
+                _log(f"코드 보기 소켓 실패: {exc!r}")
         steps += 1
         if max_steps is not None and steps >= max_steps:
             if bridge:
                 bridge.stop()
+            if code_server:
+                code_server.stop()
             return
         time.sleep(4 if ok else 30)
         if stop and time.time() - last_check >= 60:
@@ -793,6 +800,8 @@ def run_forever(stop: "Callable[[], bool] | None" = None, max_steps: "int | None
             if stop():
                 if bridge:
                     bridge.stop()
+                if code_server:
+                    code_server.stop()
                 loop.stop_bot()      # bun 봇도 기다려 끝낸다 — 새 데몬의 봇과 겹치지 않게(리뷰 M2)
                 loop.stop_view()     # 보기 서버 포트도 놓는다 — 새 데몬이 같은 포트를 잡게
                 return

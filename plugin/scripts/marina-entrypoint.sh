@@ -255,7 +255,7 @@ case "$command" in
   auth|user)
     exec "${MARINA_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}" "$AUTH_CLI" "$command" "$@"
     ;;
-  project|worktree|gateway|link|reap|session|forward|term-request|plane|slice)
+  project|worktree|gateway|link|reap|session|forward|term-request|plane|slice|code)
     # 그룹 → marina.sh dispatch 로 위임 (project {add|rm|ls|...} · worktree create · gateway {start|...} · link)
     # worktree/gateway 누락이 "설치 shim 은 이 명령 없음" 증상의 원인이었음(도그푸드에서 발견)
     "$SESSION" "$command" "$@"

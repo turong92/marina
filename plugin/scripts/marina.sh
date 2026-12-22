@@ -63,6 +63,9 @@ case "${1:-}" in
     # 조각 장부(방 안에서만, DISCORD_STATE_DIR) — add "<제목>" | set <키> <상태> [--note <파일>] | list [--open]. 설계: docs/handoff/2026-12-21-slice-cards-no-lead-spec.md 6.1
     shift
     MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_slices.py" "$@" ;;
+  code)
+    # 모도리 코드 보기(읽기만) — stdin 의 요청 JSON 하나에 답 JSON 하나. 부르는 곳: discord 의 marina_code_server
+    MARINA_HOME="$MARINA_HOME" exec python3 "$SCRIPT_DIR/marina_code.py" ;;
 esac
 
 ROOT="$(resolve_root)"

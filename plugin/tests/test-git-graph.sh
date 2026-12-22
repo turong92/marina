@@ -116,4 +116,13 @@ for bad in "file=../../../etc/passwd" "commit=DROP;TABLE" "repo=zzz"; do
   [[ "$code" == 4* ]] || { echo "FAIL: git-diff guard ($bad) expected 4xx, got $code"; exit 1; }
 done
 
+# 모도리 코드 보기 — 읽기 함수(marina_code)와 code.sock 서버(marina_code_server). 자기 홈·임시 소켓만.
+(
+  export MARINA_HOME="$TMP/code-view" SCRIPTS="$HERE/../scripts" DSCRIPTS PYTHONDONTWRITEBYTECODE=1
+  export MARINA_BIN="$HERE/../bin/marina" MARINA_RUNTIME_BIN="$HERE/../bin/marina"   # 설치본이 아니라 이 워크트리의 marina
+  mkdir -p "$MARINA_HOME"
+  python3 "$HERE/lib/code_checks.py"
+  python3 "$HERE/lib/code_server_checks.py"
+) || { echo 'FAIL: code-view'; exit 1; }
+
 echo "PASS test-git-graph"

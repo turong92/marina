@@ -45,6 +45,9 @@ export MARINA_WORKLOG=0
 # 시험하는 test-discord-status-board 가 스스로 만든다.
 export MODORI_WORKSPACE="${MARINA_HOME}/modori-workspace"
 
+# 코드 보기 서버(marina_code_server)는 허브 폴더(engine.sock 옆)만 있으면 뜬다 — 봇 루프를 돌리는 테스트가 형의 code.sock 을 건드리지 않게 없는 폴더로.
+export MARINA_MODORI_SOCKET="${MARINA_HOME}/modori/engine.sock"
+
 # board.json 의 에이전트·상자는 역할 훅 기록(기본 ~/.local/state/roles/events.jsonl)에서도 읽는다 — 형의 실제 기록이 섞이지 않게
 export ROLE_EVENTS="${MARINA_HOME}/role-events.jsonl"
 

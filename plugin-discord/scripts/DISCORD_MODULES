@@ -4,6 +4,7 @@ marina_session
 marina_journal
 marina_modori_reply
 marina_modori_bridge
+marina_code_server
 marina_discord_bot
 marina_discord_ask
 marina_share

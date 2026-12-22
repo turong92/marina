@@ -35,6 +35,8 @@ marina_plane
 marina_runtimed
 marina_plane_sync
 marina_slices
+marina_git
+marina_code
 marina-compose.py
 marina-gateway.py
 marina-lib-compose.sh
