@@ -565,7 +565,7 @@ def _unregister(record: dict[str, Any]) -> None:
 
 def _modori_on(project: str, task: str) -> bool:
     import marina_journal as mj
-    return f"{project}/{task}" in mj.enabled_rooms()
+    return mj.is_on(project, task)
 
 
 def _url(cfg: dict[str, Any], record: dict[str, Any]) -> str:

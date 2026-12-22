@@ -323,6 +323,8 @@ PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/b
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/control_checks.py" || fail "control"
 # ── 새 할 일(task.new)·디코 없는 방
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/tasknew_checks.py" "$FD" || fail "tasknew"
+# ── 방 전부 켜기(묶음)
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/rooms_checks.py" || fail "rooms"
 # ── 디코가 죽었을 때(기록 먼저)
 PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/offline_checks.py" || fail "offline"
 # ── 디코 내보내기 통, 형의 글·새 세션 기록 먼저

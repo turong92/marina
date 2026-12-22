@@ -156,7 +156,7 @@ def base_id(rec: dict[str, Any]) -> str:
 def room_bots(rec: dict[str, Any], dc: Any) -> set[str]:
     """이 방이 쓰는 봇 id — 마리나 봇과 프로젝트 봇(방은 프로젝트 봇으로 말한다)."""
     bots: set[str] = set()
-    if not mst._is_dev_room(rec):      # 남의 말이 섞이는 방의 봇 글은 형 글로 보지 않는다(tell 도 개발 방만 받는다)
+    if not (mst._is_dev_room(rec) or mj.owner_chat(rec)):      # 남의 말이 섞이는 방의 봇 글은 형 글로 보지 않는다
         return bots
     try:
         bots.add(dc.me())
