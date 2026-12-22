@@ -90,10 +90,11 @@ ch = str(room()["channelId"])
 (home / "accounts").mkdir(exist_ok=True)
 (home / "accounts" / "b.token").write_text("x\n")
 
+real_force, real_run_slash = mdr.force_restart, mc.mds.run_slash
 alive, blockers, calls = [False], [], []
 ms.tmux_alive = lambda name: alive[0]
 mdr.restart_blockers = lambda rec: list(blockers)
-mdr.force_restart = lambda refs, log=None: calls.append(("restart", list(refs))) or (list(refs), [])
+mdr.force_restart = lambda refs, log=None, **kw: calls.append(("restart", list(refs))) or (list(refs), [])
 mc.mds.run_slash = lambda tmux, cmd, channel, mid, **kw: calls.append(("slash", cmd, mid)) or True
 mc.mrl.cli_stop = lambda a: calls.append(("stop", a.ref))
 ms.cmd_start = lambda ref, **kw: calls.append(("start", ref)) or ([ref], [])
@@ -205,6 +206,8 @@ check((r["engine"], r["model"], r["effort"], r["account"], r["alive"]) == ("clau
 check(r["ops"] == ["model", "effort", "account", "compact", "sleep"], f"ops: {r['ops']}")
 alive[0] = False
 check(get("/code/options")[1]["rooms"][0]["ops"] == ["model", "effort", "account", "wake"], "자는 방 ops")
+
+exec((Path(__file__).parent / "control_review_checks.py").read_text(encoding="utf-8"))
 
 if fails:
     print("\n".join(fails))

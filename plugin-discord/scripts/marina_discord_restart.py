@@ -323,13 +323,17 @@ def safe_restart(refs: list[str], wait: float = 30 * 60.0, poll: float = 15.0,
         _release_restart_lock(lock)
 
 
-def _stop_start(ref: str, rec: dict[str, Any], stop: bool, on_stop: Any = None) -> tuple[list[str], list[str], bool]:
+def _stop_start(ref: str, rec: dict[str, Any], stop: bool, on_stop: Any = None,
+                only_if_clear: bool = False) -> tuple[list[str], list[str], "bool | None"]:
     """(started, failed, up) — 방 잠금을 쥔 채 stop → start. 그 사이에 글이 와도 깨우기(wake)는 busy 로 물러난다.
+    only_if_clear 면 잠금 안에서 끄기 직전에 다시 보고, 막는 이유가 있거나 잠금을 못 잡았으면 안 끈다(up=None).
     잠금을 기다리는 사이 깨우기가 먼저 띄웠으면 cmd_start 는 아무것도 안 하고 돌아온다 — 떠 있으면 up(실패 아님)."""
     import marina_discord_bot as mb
     name, sd, t0 = str(rec.get("tmux") or ""), Path(str(rec.get("stateDir") or "/nonexistent")), time.time()
     t_start = t0
     with ms.room_lock(sd, wait=ms.ROOM_LOCK_WAIT) as got:
+        if only_if_clear and stop and (not got or (ms.tmux_alive(name) and restart_blockers(rec))):
+            return [], [], None
         if not got:
             mb._log(f"restart {ref}: 방 잠금을 못 잡고 진행(깨우기와 겹칠 수 있다)")
         killed_at = 0.0
@@ -365,10 +369,11 @@ def _settle_after_restart(rec: dict[str, Any], sd: Path, t0: float, started: "fl
         mw._spawn_settle(str(rec["channelId"]), base)
 
 
-def force_restart(refs: list[str], log: Any = None) -> tuple[list[str], list[str]]:
+def force_restart(refs: list[str], log: Any = None, only_if_clear: bool = False) -> tuple[list[str], list[str]]:
     """사람이 시킨 강제 재시작 — 막는 이유는 찍기만 하고 무시, 대기·조용한 시간 없이 바로 stop → start.
     재시작 대기 잠금은 그대로 지킨다(다른 대기가 돌고 있으면 SessionError). 못 켠 세션은 사유와 켜는 법을 담은 줄로 돌려준다.
-    세션 하나가 예외로 실패해도 나머지는 계속한다."""
+    세션 하나가 예외로 실패해도 나머지는 계속한다.
+    only_if_clear(봇이 미뤄 둔 재시작): 끄기 직전에 막는 이유가 생겼으면 그 방은 done·failed 어디에도 안 넣는다 — 다음에 다시."""
     lock = _acquire_restart_lock(list(dict.fromkeys(refs)))
     try:
         done, failed = [], []
@@ -380,7 +385,10 @@ def force_restart(refs: list[str], log: Any = None) -> tuple[list[str], list[str
                 why = restart_blockers(rec) if alive else []
                 if log:
                     log(f"강제 재시작: {ref} — 무시한 것: {'·'.join(why) if why else '막는 이유 없음'}")
-                started, why_not, up = _stop_start(ref, rec, alive, on_stop=lambda r=rec: _drop_pending_prompts(r))
+                started, why_not, up = _stop_start(ref, rec, alive, on_stop=lambda r=rec: _drop_pending_prompts(r),
+                                                   only_if_clear=only_if_clear)
+                if up is None:
+                    continue
                 if up:
                     done.append(ref)
                     if log:

@@ -477,14 +477,16 @@ def history(room: str, before_mid: str, limit: int) -> list[dict[str, Any]]:
             for r in got]
 
 
-@_safe(set)
-def echo_ids() -> set[str]:
-    """통이 올린 '📱 형(모도리)' 글 — 이미 방에 넣었으니 놓친 글로 다시 넣지 않는다."""
+@_safe(dict)
+def echo_ids() -> dict[str, str]:
+    """통이 올린 '📱 형(모도리)' 글 — 디코 id → 방에 넣을 때 쓴 message_id(없으면 "").
+    방 기록에 그 id 가 있으면 이미 들어간 글이라 놓친 글로 다시 넣지 않는다(marina_discord_wake.missed)."""
     c = _open()
     if c is None:
-        return set()
+        return {}
     try:
-        return {r[0] for r in c.execute("SELECT discord_id FROM lines WHERE kind='owner' AND origin='modori' AND discord_id!=''")}
+        return {r[0]: str(json.loads(r[1] or "{}").get("mid") or "") for r in
+                c.execute("SELECT discord_id,data FROM lines WHERE kind='owner' AND origin='modori' AND discord_id!=''")}
     finally:
         c.close()
 

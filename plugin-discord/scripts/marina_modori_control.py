@@ -33,6 +33,8 @@ _live: set[str] = set()          # 이 프로세스에서 지금 돌고 있는 �
 _threads: list[threading.Thread] = []
 _apply_lock = threading.Lock()
 _new_lock = threading.Lock()     # 새 방 이름이 겹치지 않게 한 번에 하나씩
+_unsaved: dict[str, str] = {}    # DB 에 못 적은 결과(cid → json) — 앱에는 이것을 보이고 나중에 다시 적는다
+READ_TRIES = 3
 
 
 class Refused(Exception):
@@ -43,13 +45,22 @@ class Refused(Exception):
 def stored(cid: str) -> Optional[dict[str, Any]]:
     """저장한 결과. 모르는 id·못 읽음은 None."""
     try:
-        return json.loads(mj.meta_get(KEY + cid, "") or "null")
+        return json.loads(_unsaved.get(cid) or mj.meta_get(KEY + cid, "") or "null")
     except ValueError:
         return None
 
 
-def _put(cid: str, state: str, message: str, room: Optional[str]) -> None:
-    mj.meta_set(KEY + cid, json.dumps({"state": state, "message": message, "room": room}, ensure_ascii=False))
+def _save(cid: str, value: str) -> bool:
+    mj.meta_set(KEY + cid, value)                      # 실패를 삼키므로 다시 읽어 확인
+    if mj.meta_get(KEY + cid, "") != value:
+        _unsaved[cid] = value
+        return False
+    _unsaved.pop(cid, None)
+    return True
+
+
+def _put(cid: str, state: str, message: str, room: Optional[str]) -> bool:
+    return _save(cid, json.dumps({"state": state, "message": message, "room": room}, ensure_ascii=False))
 
 
 def _room_id(e: dict[str, Any]) -> Optional[str]:
@@ -63,8 +74,10 @@ def accept(e: dict[str, Any], ident: str) -> Optional[bool]:
     if raw == "":
         return None
     if raw is None:
-        _put(ident, "queued", "곧 할게", _room_id(e))
-        return True if stored(ident) else None
+        if _put(ident, "queued", "곧 할게", _room_id(e)):
+            return True
+        _unsaved.pop(ident, None)                      # 다리가 이 글을 다시 받는다
+        return None
     state = (stored(ident) or {}).get("state")
     if state == "running" and ident not in _live:          # 하던 중에 봇이 죽었다 — 다시 하지 않는다
         _put(ident, "unknown", "하다가 마리나 봇이 다시 켜졌어 — 됐는지 확인해 줘", _room_id(e))
@@ -92,11 +105,15 @@ def _age(e: dict[str, Any]) -> float:
 
 def run(bridge: Any, e: dict[str, Any], ident: str) -> None:
     """방 줄에서 부른다. 압축은 쉬기를 기다리므로 따로 띄워 같은 방의 다음 조작을 막지 않는다."""
-    if (stored(ident) or {}).get("state") != "queued":
+    import marina_modori_bridge
+    for _ in range(READ_TRIES):
+        cur = stored(ident)
+        if cur or bridge.stopping.wait(marina_modori_bridge.RETRY_S):
+            break
+    if cur and cur.get("state") != "queued":
         return
     _live.add(ident)
-    _put(ident, "running", "하는 중", _room_id(e))
-    if (stored(ident) or {}).get("state") != "running":     # 못 적으면 안 한다(두 번 하기를 막는 자리)
+    if not cur or not _put(ident, "running", "하는 중", _room_id(e)):     # 못 읽거나 못 적으면 안 한다(두 번 하기를 막는 자리)
         _finish(bridge, e, ident, False, "기록 DB 를 못 써서 안 했어 — 다시 눌러 줘")
         return
 
@@ -201,12 +218,18 @@ def _execute(e: dict[str, Any], ident: str) -> str:
     if op in ("model", "effort"):
         return _pick(rec, ch, ident, op, value, alive)
     if op == "account":
-        return _account(rec, value, alive)
+        return _account(rec, ch, ident, value, alive)
     ref = f"{rec.get('project')}/{rec.get('task')}"
     if op == "compact":
-        deadline = time.time() + MAX_AGE - _age(e)
-        if not mds.run_slash(str(rec.get("tmux")), "/compact", ch, "", guard=lambda: time.time() < deadline):
-            raise Refused("방이 안 쉬어서 압축을 못 했어")
+        left = MAX_AGE - _age(e)
+        deadline, tmux = time.time() + left, str(rec.get("tmux"))
+        done = mds.run_slash(tmux, "/compact", ch, "", guard=lambda: time.time() < deadline, timeout=left,
+                             free_while_waiting=True)
+        up = ms.tmux_alive(tmux)
+        if not done:
+            raise Refused("방이 안 쉬어서 압축을 못 했어" if up else "방이 꺼져서 압축을 못 했어")
+        if not up:
+            raise Refused("압축하는 중에 방이 꺼졌어 — 됐는지 확인해 줘")
         return "압축했어"
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
     with ms.room_lock(sd, wait=ms.ROOM_LOCK_WAIT) as got:
@@ -232,22 +255,23 @@ def _pick(rec: dict[str, Any], ch: str, ident: str, op: str, value: str, alive: 
     word = "모델" if op == "model" else "에포트"
     if not alive:
         return f"{word}: {value} — 다음에 깨어날 때부터"
-    with _apply_lock:
-        _save_pending(dict(_pending(), **{ch: ident}))
+    _later(ch, ident)
     return f"{word}: {value} — 쉬는 대로 다시 띄워서 적용할게(대화는 이어져)"
 
 
-def _account(rec: dict[str, Any], value: str, alive: bool) -> str:
+def _account(rec: dict[str, Any], ch: str, ident: str, value: str, alive: bool) -> str:
+    """디코 /account 와 달리 하던 일을 끊지 않는다 — 방 고정만 적고 다시 띄우기는 model·effort 처럼 미룬다."""
     if value not in ms.accounts():
         raise Refused("없는 계정이야")
-    waiting = alive and mdr.restart_status()
-    mds.account_cmd(rec, value)
+    sd = Path(str(rec.get("stateDir") or "/nonexistent"))
+    ms.set_account(sd, value)
     label = ms.account_label(value)
     if not alive:
         return f"계정: {label} — 다음에 깨어날 때부터"
-    if waiting:
-        return f"계정: {label} — 다른 재시작이 돌고 있어서 다음에 뜰 때부터"
-    return f"계정: {label} — 쉬는 대로 다시 띄울게"
+    if ms.running_account(sd) == value:
+        return f"계정: {label} — 이미 이 계정으로 떠 있어"
+    _later(ch, ident)
+    return f"계정: {label} — 쉬는 대로 다시 띄워서 적용할게(대화는 이어져)"
 
 
 # ── 미룬 다시 띄우기 ──
@@ -262,8 +286,15 @@ def _save_pending(items: dict[str, str]) -> None:
     mj.meta_set(APPLY, json.dumps(items))
 
 
+def _later(ch: str, ident: str) -> None:
+    with _apply_lock:
+        _save_pending(dict(_pending(), **{ch: ident}))
+
+
 def apply_pending(bridge: Any) -> None:
-    """쉬는 방만 이어서 다시 띄운다. 그새 잠든 방은 다음 기동에 저절로 적용된다."""
+    """쉬는 방만 이어서 다시 띄운다. 그새 잠든 방은 다음 기동에 저절로 적용된다. 못 적은 결과도 여기서 다시 적는다."""
+    for cid, value in list(_unsaved.items()):
+        _save(cid, value)
     if not _pending():
         return
     import marina_modori_bridge
@@ -274,9 +305,11 @@ def apply_pending(bridge: Any) -> None:
             if mdr.restart_blockers(rec):
                 continue
             try:
-                _, failed = mdr.force_restart([f"{rec.get('project')}/{rec.get('task')}"])
+                done, failed = mdr.force_restart([f"{rec.get('project')}/{rec.get('task')}"], only_if_clear=True)
             except mst.SessionError:
                 continue                                      # 다른 재시작이 도는 중
+            if not done and not failed:
+                continue                                      # 끄기 직전에 일이 생겼다
             if failed:
                 bridge._note(ch, ident + ":a", "⚠️ " + "; ".join(failed))
         with _apply_lock:
@@ -339,9 +372,11 @@ def _catalog(engine: str, wait: float = 0.0) -> dict[str, list]:
                     got = _READERS[engine]()
                 except Exception as exc:
                     print(f"modori options {engine}: {exc!r}")
-                    return
+                    got = {"models": [], "efforts": []}
                 if got["models"]:
                     _cache[engine] = (time.time(), got)
+                elif not _cache.get(engine, (0.0, {}))[1].get("models"):      # 못 주는 도구를 부를 때마다 기다리지 않게 — 1분 뒤 다시
+                    _cache[engine] = (time.time() - CACHE_S + 60, got)
             t = _reading[engine] = threading.Thread(target=read, daemon=True)
             t.start()
         if value is None:

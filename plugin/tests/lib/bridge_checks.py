@@ -125,6 +125,13 @@ def enable(rooms):
     cfg_path.write_text(json.dumps(cfg))
 
 
+def unuse():
+    """모도리를 안 쓰는 맥 — modoriRooms 키도 허브 소켓도 없다."""
+    cfg.pop("modoriRooms", None)
+    cfg_path.write_text(json.dumps(cfg))
+    os.environ["MARINA_MODORI_SOCKET"] = sock + ".none"
+
+
 def sent(suffix, start=0):
     return [c for c in hub.calls[start:] if c[1].endswith(suffix)]
 
@@ -148,10 +155,11 @@ mr.answer = lambda ref, n, pick="", text=None, msg="": done.append(("answer", re
 br.mds.perm = lambda c, u, token, allow, pick=0: done.append(("perm", c, u, token, allow)) or "허용했어"
 br.mdi.interrupt = lambda c, u, m: done.append(("stop", c, u)) or "멈췄어"
 
-# ── 켜진 방이 없으면 스레드도 DB 도 없다
-enable([])
+# ── 모도리를 안 쓰면 스레드도 DB 도 없다
+unuse()
 check(br.ensure(None) is None, "꺼졌는데 다리가 뜸")
 check(not (home / "journal.sqlite").exists(), "꺼졌는데 DB 가 생김")
+os.environ["MARINA_MODORI_SOCKET"] = sock
 enable(["proj/feat/a"])
 
 b = br.Bridge()
@@ -527,7 +535,7 @@ if saved_access is not None:
 # 봇에 연결 — 켜지면 뜨고, 꺼지면 내려간다(M3: 본 루프는 안 기다린다)
 live = br.ensure(None)
 check(live is not None and br.ensure(live) is live, "ensure 가 안 뜨거나 새로 만듦")
-enable([])
+unuse()
 started = time.time()
 left_over = br.ensure(live)
 check(time.time() - started < 0.5 and live.stopping.is_set(), "M3 ensure 가 기다림")

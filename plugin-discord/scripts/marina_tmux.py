@@ -449,20 +449,24 @@ def apply_launch_env(sdir: "Path | None") -> bool:
     return True
 
 
+_LAUNCH_ENV_LOCK = threading.RLock()      # os.environ 은 프로세스에 하나 — 데몬의 두 방이 동시에 뜨면 섞인다
+
+
 @contextlib.contextmanager
 def launch_env_scope(sd: "Path | None") -> Any:
     """데몬이 세션을 띄우는 동안 — 사람의 환경을 입히고, 끝나면 이 프로세스의 환경을 되돌린다."""
-    keep = {k: os.environ.get(k) for k in _LAUNCH_ENV_KEYS}
-    try:
-        with daemon_context():
-            apply_launch_env(sd)
-            yield
-    finally:
-        for k, v in keep.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+    with _LAUNCH_ENV_LOCK:
+        keep = {k: os.environ.get(k) for k in _LAUNCH_ENV_KEYS}
+        try:
+            with daemon_context():
+                apply_launch_env(sd)
+                yield
+        finally:
+            for k, v in keep.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 def start_with_launch_env(ref: str, sd: Path, first: str = "", adopt: bool = True) -> tuple[list[str], list[str]]:

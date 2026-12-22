@@ -2,7 +2,7 @@
 
 나가는 쪽: 대화 기록(journal)의 pending("modori") → 모도리 허브의 /relay/…  (externalId = 기록 key 라 다시 보내도 한 번)
 들어오는 쪽: /relay/deliveries → 방에 넣기(tell)·질문 답·권한·멈추기. 넣기 직전에 'doing' 을 남겨, 도중에 죽으면 다시 넣지 않고 알린다.
-켜진 방(modoriRooms)이 없으면 스레드도 DB 도 안 생긴다. 허브가 없거나 옛 허브면 간격만 늘려 다시 본다.
+모도리를 안 쓰는 설정(modoriRooms 키도 허브 소켓도 없음)이면 스레드도 DB 도 안 생긴다. 허브가 없거나 옛 허브면 간격만 늘려 다시 본다.
 """
 from __future__ import annotations
 
@@ -543,10 +543,20 @@ class Bridge:
             t.join(max(0.1, deadline - time.time()))
 
 
+def _in_use() -> bool:
+    """모도리를 쓰는 설정인가 — modoriRooms 키가 있거나(비었어도) 허브 소켓이 있다. 켜진 방이 0개여도 첫 task.new 는 받아야 한다."""
+    if os.path.exists(socket_path()):
+        return True
+    try:
+        return "modoriRooms" in json.loads(mst.config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def ensure(bridge: "Bridge | None") -> "Bridge | None":
-    """봇이 판마다 부른다 — 켜진 방이 생기면 띄우고 없어지면 내린다."""
+    """봇이 판마다 부른다 — 모도리를 쓰면 띄우고 아니면 내린다(모도리 없는 맥에는 스레드도 DB 도 안 생긴다)."""
     alive = bool(bridge) and any(t.is_alive() for t in bridge.threads)
-    if not mj.enabled_rooms():
+    if not _in_use():
         if bridge:
             bridge.stopping.set()               # 본 루프는 안 기다린다 — 넣는 중인 글이 끝날 때까지 들고만 있는다
         return bridge if alive else None

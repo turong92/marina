@@ -215,11 +215,12 @@ def clear_perms(sd: Path, channel: str) -> None:
 
 def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, settle: float = 3.0,
               timeout: float = 1800.0, return_after_type: bool = False, busy_after: float = 0.0,
-              guard: "Callable[[], bool] | None" = None) -> bool:
+              guard: "Callable[[], bool] | None" = None, free_while_waiting: bool = False) -> bool:
     """Discord 로 온 /compact·/model X·/effort X: 세션이 쉬고 입력창이 정말 비었을 때만 직접 친다(허용 목록은 훅이 거른다).
     권한·선택 창이 떠 있으면 Enter 가 '승인'이 되므로 치지 않는다(리뷰 I1). 대기자끼리는 잠금으로 하나씩(리뷰 I6).
     🗜️/⚙️ → 끝나면 ✅, 못 하면 ⚠️ — 어떤 길로 끝나도 표시가 남지 않게(리뷰 I4).
     busy_after>0(room-send 글): 그만큼 기다려도 안 쉬면 바빠도 빈 입력창에 친다 — 클로드는 일하는 중 친 글을 대기열로 받아 다음 틈에 읽는다.
+    free_while_waiting(모도리 압축): 잠금은 화면을 보고 치는 동안만 쥔다 — 기다리는 동안에도 그 방에 글이 들어가게.
     쉬길 30분 기다리다 버리면 긴 서브에이전트를 돌리는 방엔 메인 방 지시가 영영 안 들어간다(2026-11-04 image-admin-assets 10건 유실)."""
     import marina_discord_bot as mb
     import fcntl
@@ -238,14 +239,22 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
         lockf = open(sd / "slash.lock", "w")
         eng = marina_engine.engine_of(rec)        # 화면·입력창 판정은 방 엔진 것
 
-        while True:
-            try:
-                fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.time() > end:
-                    return False
-                time.sleep(poll)
+        def take() -> bool:
+            while True:
+                try:
+                    fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except OSError:
+                    if time.time() > end:
+                        return False
+                    time.sleep(poll)
+
+        def rest() -> None:
+            if free_while_waiting:
+                fcntl.flock(lockf, fcntl.LOCK_UN)
+
+        if not take():
+            return False
         time.sleep(settle)                   # Claude 가 '실행할게' 답하고 턴을 끝낼 틈
         typed, waited_from = False, time.time()
         while time.time() < end:
@@ -279,10 +288,14 @@ def run_slash(tmux: str, cmd: str, channel: str, mid: str, poll: float = 2.0, se
                     ok = True
                     return True
                 break
+            rest()
             time.sleep(poll)
+            if free_while_waiting and not take():
+                break
         if not typed:
             mb._log(f"type {tmux}: 못 침(쉬는 순간이 안 옴) {cmd[:60]!r}")
             return False
+        rest()
         seen, start = False, time.time()
         while time.time() < end:             # 명령이 돌기 시작했다가(짧으면 못 볼 수도) 끝날 때까지
             time.sleep(poll)

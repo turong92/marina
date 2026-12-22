@@ -204,10 +204,34 @@ def missed(rec: dict[str, Any], dc: Any, since: float, trigger: str = "", thread
         if one.get("author"):
             rows.append(dict(one, channel_id=str(one.get("channel_id") or thread or ch)))
     bots = room_bots(rec, dc) if any(_tell_post(m) for m in rows) else set()
-    echo = mj.echo_ids()                              # 통이 올린 형의 글 — 이미 방에 넣었다
+    echo = _put_in_room(rec, rows)                    # 통이 올린 형의 글 중 방에 들어간 것
     keep = sorted((m for m in rows if str(m.get("id")) not in echo and _ok(m, allow, seen, bots)), key=lambda m: int(m["id"]))
     fresh = [m for m in keep if snowflake_ts(str(m["id"])) >= since]
     return fresh, len(keep) - len(fresh)
+
+
+def _put_in_room(rec: dict[str, Any], rows: list[dict[str, Any]]) -> set[str]:
+    """통이 올린 형의 글 가운데 방이 실제로 받은 것의 디코 id — 방 기록(대기열에만 선 줄은 아니다)이나 깨우기의 넘긴 목록에
+    그 message_id 가 있는 것. 입력창에 친 직후 방이 꺼진 글은 빠져서 다시 넘어간다. id 를 모르는 옛 줄은 들어간 것으로 본다."""
+    echo = mj.echo_ids()
+    want = {d: echo[d] for d in (str(m.get("id")) for m in rows) if d in echo}
+    if not want:
+        return set()
+    left = {mid for mid in want.values() if mid} - set(_woke(rec).get("delivered") or [])
+    missing = set(left)
+    tr = mb._session_transcript(rec) if left else None
+    if tr:
+        try:
+            with open(tr, "rb") as fh:
+                for line in fh:
+                    if b"queue-operation" in line:
+                        continue
+                    missing -= {mid for mid in missing if mid.encode() in line}
+                    if not missing:
+                        break
+        except OSError:
+            pass
+    return {d for d, mid in want.items() if mid not in missing}
 
 
 def _tag(m: dict[str, Any], default_channel: str = "") -> str:
