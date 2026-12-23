@@ -207,6 +207,15 @@ first = argvs()[-1][-1]
 check(r == "renewed" and "첫째 글" in first and "둘째 글" in first, f"글 여러 개를 한 지시에: {r} {first[-300:]}")
 check(first.count("첫째 글") == 1, "가장 이른 글은 인계에 또 들어가지 않는다")
 check(sorted(mw._woke(cur()).get("delivered") or []) == sorted([m1["id"], m2["id"]]), "전달 기록도 전부")
+# 모도리 앱 글(적어 둔 태그가 본문) — 새 세션의 첫 지시를 그 세션 훅이 또 막으면 1분마다 끝없이 갈아탄다(2026-12-23 media-gen)
+rec = fresh(); (sd / "inbox").mkdir(exist_ok=True)
+(sd / "inbox" / f"tag-{trig['id']}.txt").write_text(f"📱 {trig['id']} " + tag(trig))
+r = mw.cmd_renew("proj/feat/a", trig["id"])
+first = argvs()[-1][-1]
+check(r == "renewed" and first.count(f"📱 {trig['id']}") == 1, f"적어 둔 태그로 넘긴다: {r} {first[-300:]}")
+(sd / RENEW).write_text(f"{time.time()}\n")
+check(mw.hook_gate(cur(), first) is None, "모도리 글로 연 새 세션은 첫 지시를 막지 않는다(갈아타는 중 표식이 있어도)")
+(sd / RENEW).unlink(missing_ok=True); kill_settles()
 seed(*hist, trig)
 
 # ── 인계: 상한·최근 우선·허용 목록·태그 무력화·원문 보존 ──

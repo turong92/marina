@@ -364,7 +364,9 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
     if not first:                                     # 모도리 지시는 적어 둔 태그가 본문 — 디코에서 다시 안 읽는다
         tags = [_read_raw(sd, i) or str((mj.mid_line(i) or {}).get("data", {}).get("tag") or "") for i in ids]
         if tags and all(tags):
-            first = "\n".join(tags)
+            # 깨우기 첫 지시와 같은 머리(NEW_SESSION_MARK)를 붙인다 — 없으면 새 세션의 hook_gate 가 이 첫 지시를 막고 또 갈아탄다
+            from marina_discord_wake import WAKE_NOTE
+            first = "\n".join(tags) + " " + WAKE_NOTE
     plain = first or _pointer_line(ch, ",".join(ids))
     marked, dc = _marked_at(sd, time.time()), None
     try:
