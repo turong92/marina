@@ -112,7 +112,7 @@ def busy_rooms(rooms: dict[str, dict[str, Any]]) -> "set[str]":
 
 
 def recent() -> list[dict[str, Any]]:
-    """24시간 안의 task.route — 최신 5개 + 아직 안 고른 ask 전부(최대 20), 최신이 위. 쓰는 쪽(marina_modori_route)은
+    """24시간 안의 task.route — 최신 5개 + 아직 안 고른 ask·확인 못 한(unknown) 것 전부(합쳐 최대 20), 최신이 위. 쓰는 쪽(marina_modori_route)은
     meta `modori:routes` 에 [{"id": clientId, "text", "at": epoch, "route"}] 를 두고 쓸 때 24시간 지난 것을 뺀다.
     상태·말·route 는 조작 결과가 먼저(그쪽은 못 적어도 들고 있다)."""
     try:
@@ -124,13 +124,14 @@ def recent() -> list[dict[str, Any]]:
     for i, r in enumerate(rows):
         done = mc.stored(r["id"]) or {}
         to = done.get("route") or r.get("route")
-        unchosen = bool(to) and to.get("how") == "ask" and not to.get("moved") and asks < ASKS_MAX
+        ask = bool(to) and to.get("how") == "ask" and not to.get("moved")
+        unchosen = (ask or done.get("state") == "unknown") and asks < ASKS_MAX     # 앱이 그 카드에서만 다시 옮긴다
         asks += unchosen
         if i >= RECENT and not unchosen:
             continue
-        item = {"id": r["id"], "text": r["text"][:RECENT_CHARS], "at": _iso(r["at"]), "state": done.get("state"),
+        item = {"id": r["id"], "text": (r.get("text") or "")[:RECENT_CHARS], "at": _iso(r["at"]), "state": done.get("state"),
                 "message": done.get("message"), "route": to}
-        if len(r["text"]) > RECENT_CHARS:
+        if len(r.get("text") or "") > RECENT_CHARS:
             item["cut"] = True                  # 옮길 때는 저장한 원문을 쓴다
         out.append(item)
     return out

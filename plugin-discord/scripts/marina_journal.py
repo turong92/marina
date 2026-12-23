@@ -749,7 +749,8 @@ def home_rows(rooms: list[str], keys: list[str]) -> dict[str, Any]:
 
 
 @_safe(dict)
-def route_rows(rooms: list[str], until: float, skip: str, n: int = 6) -> dict[str, list[dict[str, Any]]]:
+def route_rows(rooms: list[str], until: float, skip: str, n: int = 6,
+               kinds: tuple[str, ...] = ("owner", "reply")) -> dict[str, list[dict[str, Any]]]:
     """task.route 가 모델에 보일 것 — 방 → until 앞의 형 글·방 답 마지막 n 개 [{kind, at, text}](옛것부터). skip 으로 시작하는 글은 뺀다."""
     c = _open()
     if c is None:
@@ -757,8 +758,9 @@ def route_rows(rooms: list[str], until: float, skip: str, n: int = 6) -> dict[st
     out: dict[str, list[dict[str, Any]]] = {}
     try:
         for room in rooms:
-            rows = c.execute("SELECT kind,at,text FROM lines WHERE room=? AND kind IN ('owner','reply') AND key NOT LIKE '%:f' AND at<? "
-                             "AND substr(text,1,?)!=? ORDER BY id DESC LIMIT ?", (room, until, len(skip), skip, n)).fetchall()
+            rows = c.execute("SELECT kind,at,text FROM lines WHERE room=? AND kind IN (%s) AND key NOT LIKE '%%:f' AND at<? "
+                             "AND substr(text,1,?)!=? ORDER BY id DESC LIMIT ?" % ",".join("?" * len(kinds)),
+                             (room, *kinds, until, len(skip), skip, n)).fetchall()
             if rows:
                 out[room] = [{"kind": r["kind"], "at": r["at"], "text": r["text"]} for r in reversed(rows)]
     finally:

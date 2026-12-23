@@ -303,34 +303,35 @@ def _account(rec: dict[str, Any], ch: str, ident: str, value: str, alive: bool) 
 
 
 # ── 쉬는 대로 재우기(task.move 가 비운 방) ──
-def _sleeping() -> dict[str, float]:
+def _sleeping() -> dict[str, list[float]]:
+    """채널 → [이 뒤에 형 글이 있으면 취소, 이 전에는 안 재움]."""
     try:
         return json.loads(mj.meta_get(SLEEP, "") or "{}")
     except ValueError:
         return {}
 
 
-def sleep_later(ch: str, on: bool = True) -> None:
+def sleep_later(ch: str, on: bool = True, since: Optional[float] = None) -> None:
     """on=False 는 그 방에 새 일이 들어가 예약을 푸는 것."""
     with _apply_lock:
         items = _sleeping()
         if on:
-            items[ch] = time.time() + SLEEP_AFTER_S
+            items[ch] = [since or time.time(), time.time() + SLEEP_AFTER_S]
         elif items.pop(ch, None) is None:
             return
         mj.meta_set(SLEEP, json.dumps(items))
 
 
 def _sleep_idle() -> None:
-    due = {ch: after for ch, after in _sleeping().items() if time.time() >= after}
+    due = {ch: since for ch, (since, after) in _sleeping().items() if time.time() >= after}
     if not due:
         return
     import marina_modori_bridge
     import marina_modori_route
     rooms = marina_modori_bridge._rooms()
-    for ch, after in due.items():
-        said = mj.route_rows([ch], time.time() + 1, marina_modori_route.NOTICE_HEAD, 20).get(ch) or []
-        if any(x["kind"] == "owner" and x["at"] > after - SLEEP_AFTER_S for x in said):
+    for ch, since in due.items():
+        said = mj.route_rows([ch], time.time() + 1, marina_modori_route.NOTICE_HEAD, 1, ("owner",)).get(ch) or []
+        if any(x["at"] > since for x in said):
             sleep_later(ch, False)          # 예약 뒤에 형이 다시 썼다 — 쓰는 방은 안 재운다
             continue
         rec = rooms.get(ch)

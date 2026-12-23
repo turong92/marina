@@ -127,12 +127,20 @@ _moving: "set[str]" = set()
 _late: "dict[str, dict[str, Any]]" = {}       # 못 적은 값 — flush 가 다시 적는다
 
 
-def _rows() -> list[dict[str, Any]]:
+def _load() -> Optional[list[dict[str, Any]]]:
+    """저장한 줄. None = 못 읽음("" 이 온다) — '없음'과 다르다(이때 쓰면 남의 글이 지워진다)."""
+    raw = mj.meta_get(home.ROUTES, None)
+    if raw == "":
+        return None
     try:
-        rows = json.loads(mj.meta_get(home.ROUTES, "") or "[]")
+        rows = json.loads(raw or "[]")
     except ValueError:
         return []
     return [dict(r, **_late.get(r["id"], {})) for r in rows if r["at"] > time.time() - home.DAY_S]
+
+
+def _rows() -> list[dict[str, Any]]:
+    return _load() or []
 
 
 def _row(cid: str) -> Optional[dict[str, Any]]:
@@ -143,16 +151,21 @@ def _keep(cid: str, must: bool = False, **values: Any) -> None:
     """must = 아직 아무것도 안 넣었을 때만 — 못 적으면 안 한다. 그 밖에는 들고 있다가 다시 적는다."""
     with _lock:
         values = dict(_late.get(cid, {}), **values)
-        rows = _rows()
-        row = next((r for r in rows if r["id"] == cid), None)
-        if row is None:
-            rows.append(row := {"id": cid, "at": time.time()})
-        row.update(values)
-        raw = json.dumps(rows, ensure_ascii=False)
-        mj.meta_set(home.ROUTES, raw)
-        if mj.meta_get(home.ROUTES, "") == raw:          # 쓰기 실패를 삼키므로 다시 읽어 확인
-            _late.pop(cid, None)
-        elif must:
+        rows = _load()
+        if rows is not None:
+            row = next((r for r in rows if r["id"] == cid), None)
+            if row is None:
+                if "text" not in values:        # 그새 24시간이 지나 빠졌다 — 글 없는 줄은 만들지 않는다
+                    _late.pop(cid, None)
+                    return
+                rows.append(row := {"id": cid, "at": time.time()})
+            row.update(values)
+            raw = json.dumps(rows, ensure_ascii=False)
+            mj.meta_set(home.ROUTES, raw)
+            if mj.meta_get(home.ROUTES, "") == raw:          # 쓰기 실패를 삼키므로 다시 읽어 확인
+                _late.pop(cid, None)
+                return
+        if must:
             raise mc.Refused("기록 DB 를 못 써서 안 했어 — 다시 보내 줘")
         else:
             _late[cid] = values
@@ -180,7 +193,7 @@ def _deliver(bridge: Any, e: dict[str, Any], ident: str, how: str, moved: bool, 
         if rec and ms.tmux_alive(str(rec.get("tmux") or "")) and mr._waiting_on_owner(rec):
             raise mc.Refused(WAITING)
     before = (_row(keep) or {}).get("sending")
-    _keep(keep, must=True, sending={"to": ev["folder"]})
+    _keep(keep, must=True, sending={"to": ev["folder"], "project": to.get("project")})
     try:
         message = mc._new_task(bridge, ev, ident)
     except BaseException:
@@ -241,7 +254,7 @@ def _move(bridge: Any, e: dict[str, Any], ident: str, frm: str) -> str:
     state = (mc.stored(frm) or {}).get("state")
     if state in ("queued", "running"):
         raise mc.Refused("아직 보내는 중이야 — 잠시 뒤에")
-    old = row.get("route") or {}
+    old = (mc.stored(frm) or {}).get("route") or row.get("route") or {}    # 저장 줄은 아직 못 적었을 수 있다
     target = str(e.get("to") or "")
     if target == "new":
         project = str(e.get("project") or "")
@@ -253,7 +266,8 @@ def _move(bridge: Any, e: dict[str, Any], ident: str, frm: str) -> str:
             raise mc.Refused(f"옮길 수 없는 방이야: {target}")
         how, to = "room", {"folder": target}
     sending = row.get("sending") or {}          # 넣다가 봇이 죽은 흔적 — 들어갔는지 모른다
-    if sending.get("to") == to["folder"] and not sending.get("warned"):
+    same = sending.get("to") == to["folder"] and sending.get("project") == to.get("project")    # 새 일은 프로젝트까지
+    if same and not sending.get("warned"):
         _keep(frm, sending=dict(sending, warned=True))
         raise mc.Refused("아까 넣다가 끊겨서 들어갔는지 몰라 — 그쪽을 확인하고, 안 들어갔으면 한 번 더 눌러 줘")
     if how == "room" and state == "ok" and old.get("room") == target:
@@ -265,6 +279,7 @@ def _move(bridge: Any, e: dict[str, Any], ident: str, frm: str) -> str:
     message, value = _deliver(bridge, dict(e, text=text, attachments=files), ident, how, True, frm, **to)
     e["channelId"], e["_route"] = value["room"], value
     mc._put(frm, "ok", message, value["room"], value)       # 알림(수십 초 걸릴 수 있다)보다 먼저
+    since = time.time()                                     # 알리는 동안 형이 옛 방에 쓴 글도 재우기를 취소한다
     for left in dict.fromkeys([old.get("room"), sending.get("to")]):
         if not str(left or "").startswith("room-") or left == value["room"]:
             continue
@@ -273,7 +288,7 @@ def _move(bridge: Any, e: dict[str, Any], ident: str, frm: str) -> str:
             message += f" · 옛 방에는 못 알렸어 — {why}"
             mc._put(frm, "ok", message, value["room"], value)
         if left == old.get("room") and old.get("how") == "new":
-            mc.sleep_later(left[len("room-"):])
+            mc.sleep_later(left[len("room-"):], since=since)
     return message
 
 

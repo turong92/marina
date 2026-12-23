@@ -279,7 +279,7 @@ check(list(mc._sleeping()) == ["900"], f"재울 예약: {mc._sleeping()}")
 mc.apply_pending(bridge)
 check(not stopped, "알림을 읽기도 전에 재우면 안 된다")
 mc.SLEEP_AFTER_S = 0.0
-mj.meta_set(mc.SLEEP, json.dumps({"900": time.time()}))
+mj.meta_set(mc.SLEEP, json.dumps({"900": [time.time(), time.time()]}))
 busy.add("900")
 mc.apply_pending(bridge)
 check(not stopped and mc._sleeping(), "일하는 중이면 두고 본다")
@@ -442,9 +442,76 @@ keep = mj.meta_get(home.ROUTES, "[]")
 real_set(home.ROUTES, json.dumps(
     [{"id": f"q{i}", "text": "t", "at": now - 1000 + i, "route": {"how": "ask", "moved": False}} for i in range(22)]
     + [{"id": f"s{i}", "text": "t", "at": now - 100 + i, "route": {"how": "say", "moved": False}} for i in range(6)]))
+mc._put("s0", "unknown", "모름", None)                      # 확인 못 한 것도 5개 제한에 안 밀린다
 ids = [r["id"] for r in home.recent()]
-check(ids == [f"s{i}" for i in (5, 4, 3, 2, 1)] + [f"q{i}" for i in range(21, 1, -1)], f"recent: {ids}")
+check(ids == [f"s{i}" for i in (5, 4, 3, 2, 1, 0)] + [f"q{i}" for i in range(21, 2, -1)], f"recent: {ids}")
 real_set(home.ROUTES, keep)
+
+# ── 넣는 사이에 만료된 줄 — 글 없는 줄을 만들지 않는다(홈이 500 이 된다)
+say_model("ask")
+do_route("e1", "만료 직전")
+
+
+def expiring_tell(ref, message, **kw):
+    rows = json.loads(mj.meta_get(home.ROUTES, "[]"))
+    real_set(home.ROUTES, json.dumps([dict(r, at=r["at"] - home.DAY_S) if r["id"] == "e1" else r for r in rows]))
+    return fake_tell(ref, message, **kw)
+
+
+mr.tell = expiring_tell
+got = do_move("em", "e1", "room-101")
+check(got["state"] == "ok", f"만료 직전 옮기기: {got}")
+bare = [r["id"] for r in json.loads(mj.meta_get(home.ROUTES, "[]")) if "text" not in r]
+check(not bare, f"글 없는 줄이 생겼다: {bare}")
+mr.tell = fake_tell
+
+# ── 저장한 글을 못 읽을 때는 덮어쓰지 않는다
+real_get, blind = mj.meta_get, []
+mj.meta_get = lambda k, d="": "" if blind and k == home.ROUTES else real_get(k, d)     # 잠금으로 실패하면 "" 이 온다
+kept = real_get(home.ROUTES, "[]")
+blind.append(1)
+say_model("ask")
+got = do_route("u1", "못 읽을 때")
+blind.clear()
+answers.clear()                                             # 거절돼 모델을 안 불렀다
+check(got["state"] == "failed" and real_get(home.ROUTES, "[]") == kept, f"읽기 실패에 덮어썼다: {got}")
+
+
+def blinding_tell(ref, message, **kw):
+    blind.append(1)
+    return fake_tell(ref, message, **kw)
+
+
+mr.tell = blinding_tell
+say_model("room", ["에이 방"])
+got = do_route("u2", "넣은 뒤 못 읽을 때")
+blind.clear()
+ids = {r["id"] for r in json.loads(real_get(home.ROUTES, "[]"))}
+check(got["state"] == "ok" and {r["id"] for r in json.loads(kept)} - {"e1"} <= ids      # e1 은 위에서 만료시켰다
+      , f"넣은 뒤 읽기 실패에 지워졌다: {got} {ids}")
+mc.apply_pending(bridge)
+check(row("u2").get("route") == got["route"] and row("u2").get("text") == "넣은 뒤 못 읽을 때", f"다시 적기: {row('u2')}")
+mj.meta_get, mr.tell = real_get, fake_tell
+
+# ── 새 일의 끊김 확인은 프로젝트까지 본다
+snap.clear()
+
+
+def spying_new(*a, **k):
+    snap.append(mj.meta_get(home.ROUTES, "[]"))
+    return fake_cmd_new(*a, **k)
+
+
+ms.cmd_new = spying_new
+for cid in ("p1", "p2"):
+    say_model("new", project="other")
+    do_route(cid, "새 일 죽는 글")
+    crash_row(cid, snap[-1])
+got = do_move("pm1", "p1", "new", "proj")
+check(got["state"] == "ok", f"다른 프로젝트인데 끊김 확인: {got}")
+got = do_move("pm2", "p2", "new", "other")
+check(got["state"] == "failed" and "끊겨" in got["message"], f"같은 프로젝트면 확인: {got}")
+ms.cmd_new = fake_cmd_new
 
 # ── 옮길 수 있는 곳 표시
 (tmp / "marina" / "projects.json").write_text(
