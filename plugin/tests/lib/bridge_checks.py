@@ -2,6 +2,7 @@
 가짜 허브(유닉스 소켓 HTTP)로 본다. 사용: python3 bridge_checks.py <fake discord dir>"""
 import json
 import os
+import queue
 import shutil
 import socketserver
 import sys
@@ -568,6 +569,13 @@ class _Full:
 kept, sys.stderr = sys.stderr, _Full()
 try:
     check(live.safe(lambda: 1 / 0) is False, "로그를 못 써도 스레드는 산다")
+    check(mj._safe(None)(lambda: 1 / 0)() is None, "기록 실패를 못 적어도 던지지 않는다")
+    real_handle, live._handle = live._handle, lambda e, ident: 1 / 0
+    jobs = queue.Queue()
+    worker = live._spawn(live._work, jobs)
+    jobs.put(({"kind": "message"}, "x")); jobs.join(); time.sleep(0.1)
+    check(worker.is_alive(), "글 하나가 터져도 그 방 스레드는 산다")
+    live._handle = real_handle
 finally:
     sys.stderr = kept
 unuse()

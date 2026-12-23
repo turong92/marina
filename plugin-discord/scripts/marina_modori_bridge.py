@@ -437,6 +437,8 @@ class Bridge:
                     else:
                         self._handle(e, ident)
                     self._save()
+            except Exception as exc:                # 이 스레드가 죽으면 그 방 글이 봇을 다시 켤 때까지 안 들어간다
+                _log(f"글을 처리하다 실패: {exc!r}")
             finally:
                 q.task_done()
 
@@ -588,16 +590,16 @@ class Bridge:
             delay = every if self.safe(step) else min(BACKOFF_MAX_S, max(1.0, delay * 2))
             self.stopping.wait(delay)
 
-    def _spawn(self, target: Callable[..., None], *args: Any) -> None:
+    def _spawn(self, target: Callable[..., None], *args: Any) -> threading.Thread:
         t = threading.Thread(target=target, args=args, daemon=True, name="modori")
         self.threads.append(t)
         t.start()
+        return t
 
     def start(self) -> None:
-        self._spawn(self._loop, self.out_step, OUT_EVERY_S)
-        self._spawn(self._loop, self.in_step, IN_EVERY_S)
-        self._spawn(self._loop, lambda: mc.apply_pending(self), APPLY_EVERY_S)
-        self.loops = self.threads[-3:]
+        self.loops = [self._spawn(self._loop, self.out_step, OUT_EVERY_S),
+                      self._spawn(self._loop, self.in_step, IN_EVERY_S),
+                      self._spawn(self._loop, lambda: mc.apply_pending(self), APPLY_EVERY_S)]
 
     def drain(self) -> None:
         for q in list(self.queues.values()):

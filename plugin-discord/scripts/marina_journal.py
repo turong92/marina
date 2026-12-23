@@ -61,7 +61,10 @@ def _safe(default: Any) -> Any:
             try:
                 return fn(*a, **k)
             except Exception as exc:          # 기록 실패가 훅·답·봇을 깨면 안 된다
-                sys.stderr.write(f"marina_journal {fn.__name__}: {type(exc).__name__}: {exc}\n")
+                try:
+                    sys.stderr.write(f"marina_journal {fn.__name__}: {type(exc).__name__}: {exc}\n")
+                except (OSError, ValueError):     # 디스크가 차면 로그도 못 쓴다
+                    pass
                 return default() if callable(default) else default
         return run
     return deco
