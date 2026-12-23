@@ -548,6 +548,28 @@ if saved_access is not None:
 # 봇에 연결 — 켜지면 뜨고, 꺼지면 내려간다(M3: 본 루프는 안 기다린다)
 live = br.ensure(None)
 check(live is not None and br.ensure(live) is live, "ensure 가 안 뜨거나 새로 만듦")
+# 보내기 스레드 하나만 죽어도 새로 띄운다(2026-12-23 디스크가 찼을 때 방 → 앱만 조용히 끊겼다)
+dead = threading.Thread(target=lambda: None)
+dead.start(); dead.join()
+broken, live.loops[0] = live, dead
+for _ in range(100):
+    live = br.ensure(live)
+    if live is not broken:
+        break
+    time.sleep(0.05)
+check(live is not broken and broken.stopping.is_set() and all(t.is_alive() for t in live.loops), "죽은 스레드를 다시 안 띄움")
+
+
+class _Full:
+    def write(self, *_):
+        raise OSError(28, "No space left on device")
+
+
+kept, sys.stderr = sys.stderr, _Full()
+try:
+    check(live.safe(lambda: 1 / 0) is False, "로그를 못 써도 스레드는 산다")
+finally:
+    sys.stderr = kept
 unuse()
 started = time.time()
 left_over = br.ensure(live)

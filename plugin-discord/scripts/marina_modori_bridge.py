@@ -64,7 +64,10 @@ socket_path = mj.socket_path
 
 
 def _log(msg: str) -> None:
-    sys.stderr.write(f"modori: {msg}\n")
+    try:
+        sys.stderr.write(f"modori: {msg}\n")
+    except (OSError, ValueError):               # 디스크가 차면 로그도 못 쓴다 — 그 예외로 보내기 스레드가 죽었다(2026-12-23)
+        pass
 
 
 class _Conn(http.client.HTTPConnection):
@@ -158,6 +161,7 @@ class Bridge:
         self.path = path or socket_path()
         self.stopping = threading.Event()
         self.threads: list[threading.Thread] = []
+        self.loops: list[threading.Thread] = []          # 늘 살아 있어야 하는 것 — 하나라도 죽으면 ensure 가 새로 띄운다
         self.known: dict[str, tuple[str, str]] = {}  # 방 → 허브에 만든 (제목, 포럼) — 바뀔 때만 다시 보낸다
         self.uploading: set[str] = set()             # 큰 첨부를 따로 올리는 중인 방
         self.status: dict[str, str | None] = {}
@@ -593,6 +597,7 @@ class Bridge:
         self._spawn(self._loop, self.out_step, OUT_EVERY_S)
         self._spawn(self._loop, self.in_step, IN_EVERY_S)
         self._spawn(self._loop, lambda: mc.apply_pending(self), APPLY_EVERY_S)
+        self.loops = self.threads[-3:]
 
     def drain(self) -> None:
         for q in list(self.queues.values()):
@@ -616,6 +621,9 @@ def ensure(bridge: "Bridge | None") -> "Bridge | None":
         if bridge:
             bridge.stopping.set()               # 본 루프는 안 기다린다 — 넣는 중인 글이 끝날 때까지 들고만 있는다
         return bridge if alive else None
+    if bridge and not bridge.stopping.is_set() and not all(t.is_alive() for t in bridge.loops):
+        _log("멈춘 스레드가 있어 다시 띄운다")
+        bridge.stopping.set()                   # 하나만 죽어도 한쪽 길이 조용히 끊긴다 — 남은 것이 끝나면 새로 띄운다
     if bridge and bridge.stopping.is_set():
         if alive:
             return bridge                       # 옛 스레드가 끝나기 전에 새로 띄우면 같은 글을 두 곳에서 본다
