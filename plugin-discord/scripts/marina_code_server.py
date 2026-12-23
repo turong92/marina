@@ -125,7 +125,7 @@ def control_state(cid: str) -> "tuple[int, dict[str, Any]]":
     """방 조작 결과. 모르는 id 는 queued — 앱은 허브가 접수한 것만 묻는다. unknown 은 하다가 죽은 것뿐(저장한 값)."""
     if not cid:
         return _error(400, "bad_request", "id 가 필요해")
-    return 200, marina_modori_control.stored(cid) or {"state": "queued", "message": "곧 할게", "room": None}
+    return 200, {"route": None, **(marina_modori_control.stored(cid) or {"state": "queued", "message": "곧 할게", "room": None})}
 
 
 def answer(target: str, started: "float | None" = None) -> "tuple[int, dict[str, Any]]":

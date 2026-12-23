@@ -97,19 +97,21 @@ def _done(rooms: dict[str, dict[str, Any]], data: dict[str, Any]) -> list[dict[s
             found.append((ch, reply))
     if not found:
         return []
-    out = []
-    with ms.tmux_tick_cache():                       # 쉬는지는 앱의 '일하는 중' 과 같은 판정 — 화면은 묶어 한 번
-        names = [str(rooms[ch].get("tmux") or "") for ch, _ in found]
+    busy = busy_rooms({ch: rooms[ch] for ch, _ in found})
+    return [dict(_who(ch, rooms[ch]), at=_iso(reply["at"]), line=str(reply["id"]), text=_first_line(reply["text"]))
+            for ch, reply in sorted(found, key=lambda x: x[1]["at"], reverse=True) if ch not in busy]
+
+
+def busy_rooms(rooms: dict[str, dict[str, Any]]) -> "set[str]":
+    """일하는 중인 방 — 앱의 '일하는 중' 과 같은 판정, 화면은 묶어 한 번."""
+    with ms.tmux_tick_cache():
+        names = [str(rec.get("tmux") or "") for rec in rooms.values()]
         br._prime_screens([n for n in names if ms.tmux_alive(n)])
-        for ch, reply in sorted(found, key=lambda x: x[1]["at"], reverse=True):
-            if not mb._room_busy(rooms[ch])[1]:
-                out.append(dict(_who(ch, rooms[ch]), at=_iso(reply["at"]), line=str(reply["id"]),
-                                text=_first_line(reply["text"])))
-    return out
+        return {ch for ch, rec in rooms.items() if mb._room_busy(rec)[1]}
 
 
 def recent() -> list[dict[str, Any]]:
-    """24시간 안의 task.route 최대 5개. 쓰는 쪽(task.route, S25)은 meta `modori:routes` 에
+    """24시간 안의 task.route 최대 5개. 쓰는 쪽(marina_modori_route)은 meta `modori:routes` 에
     [{"id": clientId, "text", "at": epoch, "route"}] 를 두고 쓸 때 24시간 지난 것을 뺀다. 상태·말은 조작 결과에서."""
     try:
         rows = json.loads(mj.meta_get(ROUTES, "") or "[]")
@@ -121,8 +123,13 @@ def recent() -> list[dict[str, Any]]:
             for r in rows for done in [mc.stored(r["id"]) or {}]]
 
 
+def dev_rooms() -> dict[str, dict[str, Any]]:
+    """홈과 task.route 가 보는 방 — 켜진 개발 방 중 보관 안 된 것."""
+    return {ch: rec for ch, rec in br._rooms().items() if not rec.get("archived") and mst._is_dev_room(rec)}
+
+
 def home() -> dict[str, Any]:
-    rooms = {ch: rec for ch, rec in br._rooms().items() if not rec.get("archived") and mst._is_dev_room(rec)}
+    rooms = dev_rooms()
     pending = {ch: p for ch, rec in rooms.items() for p in [_pending(rec)] if p}
     data = mj.home_rows(list(rooms), [p["key"] for p in pending.values()])
     return {"asks": _asks(rooms, pending, data.get("cards", {})), "done": _done(rooms, data), "recent": recent()}

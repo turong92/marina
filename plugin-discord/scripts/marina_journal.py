@@ -748,6 +748,25 @@ def home_rows(rooms: list[str], keys: list[str]) -> dict[str, Any]:
             "seen": {r[0][len(SEEN):]: int(r[1]) for r in seen}}
 
 
+@_safe(dict)
+def route_rows(rooms: list[str], until: float, skip: str) -> dict[str, dict[str, Any]]:
+    """task.route 가 모델에 보일 것 — 방 → {"owner"|"reply": {at, text}}(until 앞의 마지막 것). skip 으로 시작하는 글은 뺀다."""
+    c = _open()
+    if c is None:
+        return {}
+    try:
+        ids = [r[0] for r in c.execute(
+            f"SELECT MAX(id) FROM lines WHERE room IN ({','.join('?' * len(rooms))}) AND kind IN ('owner','reply') "
+            "AND key NOT LIKE '%:f' AND at<? AND substr(text,1,?)!=? GROUP BY room,kind", [*rooms, until, len(skip), skip])]
+        rows = c.execute(f"SELECT room,kind,at,text FROM lines WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    finally:
+        c.close()
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        out.setdefault(r["room"], {})[r["kind"]] = {"at": r["at"], "text": r["text"]}
+    return out
+
+
 # ── 형의 글·방의 답
 @_safe(None)
 def record_prompt(rec: dict[str, Any], prompt: str, sid: str = "") -> None:
