@@ -133,20 +133,32 @@ def allow_list(rec: dict[str, Any]) -> "list[str] | None":
     return [str(a) for a in g.get("allowFrom") or []]
 
 
+def _transcripts(rec: dict[str, Any]) -> "list[Path]":
+    """이 방이 글을 받은 기록 — 로컬 모델로 바꾼 적이 있으면 원래 대화와 로컬 대화 둘 다. 한쪽만 보면 방향을 바꿀 때 받은 지시가 또 들어간다."""
+    import marina_local_model as mlm
+    found = [mb._session_transcript(rec)]
+    if rec.get("localSessionId") or mlm.active(rec):      # stateDir 를 빼면 view 가 원래 sessionId 를 본다
+        found.append(mb._session_transcript({**rec, "stateDir": ""}))
+        if rec.get("localSessionId"):
+            found.append(ms.find_transcript(str(rec["localSessionId"])))
+    return [t for t in dict.fromkeys(found) if t]
+
+
 def seen_ids(rec: dict[str, Any]) -> set[str]:
-    tr = mb._session_transcript(rec)
-    if not tr:
-        return set()
-    try:
-        return {m.group(2) for m in mth._CHANNEL_TAG.finditer(marina_board_agents._tail_text(tr))}
-    except OSError:
-        return set()
+    out: set[str] = set()
+    for tr in _transcripts(rec):
+        try:
+            out |= {m.group(2) for m in mth._CHANNEL_TAG.finditer(marina_board_agents._tail_text(tr))}
+        except OSError:
+            pass
+    return out
 
 
 def base_id(rec: dict[str, Any]) -> str:
-    tr = mb._session_transcript(rec)
-    ids = [i for i in (ms.inbound_messages(tr, mth.room_chans(rec)) if tr else []) if i.isdigit()]
-    cands = [int(i) for i in ids[-1:]]
+    cands: list[int] = []
+    for tr in _transcripts(rec):
+        ids = [i for i in ms.inbound_messages(tr, mth.room_chans(rec)) if i.isdigit()]
+        cands += [int(i) for i in ids[-1:]]
     b = str(_woke(rec).get("baseId") or "")
     if b.isdigit():
         cands.append(int(b))
@@ -220,7 +232,7 @@ def _put_in_room(rec: dict[str, Any], rows: list[dict[str, Any]]) -> set[str]:
     left = {mid for mid in want.values() if mid} - set(_woke(rec).get("delivered") or [])
     missing = set(left)
     past = [ms.find_transcript(str(x.get("sessionId") or "")) for x in (rec.get("pastSessions") or [])[-3:] if isinstance(x, dict)]
-    for tr in ([mb._session_transcript(rec), *past] if left else []):
+    for tr in ([*_transcripts(rec), *past] if left else []):
         if not tr:
             continue
         try:
@@ -391,7 +403,7 @@ def wake_forum_post(post: str, user: str, message: str, author: str = "") -> str
         text += f" (답은 방 채널({entry['channelId']})에 reply_to={entry['mid']})"
     name = f"{rec.get('project')}/{rec.get('task')}"
     old_sid = str(entry.get("sessionId") or "")
-    if old_sid and old_sid != mth._live_sid(rec) and ms.find_transcript(old_sid) and not rec.get("kind") and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN and mht.session_per_task_on(rec) \
+    if old_sid and old_sid != mth._live_sid(rec) and old_sid != str(rec.get("localSessionId") or "") and ms.find_transcript(old_sid) and not rec.get("kind") and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN and mht.session_per_task_on(rec) \
             and (not ms.tmux_alive(str(rec.get("tmux") or "")) or not _busy_reason(rec)):
         r = cmd_renew(name, str(message), target_sid=old_sid, first=text)      # 쉬는 방 + 옛 지시의 글 — 그 대화로 돌아가 덧붙임을 첫 지시로
         if not (r == "busy" or r.startswith("failed:")) or ms.tmux_alive(str(rec.get("tmux") or "")):
@@ -449,7 +461,12 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
         _react(dc, lch, lid, add="⚠️" if failed_r else "", remove=WAKE_EMOJI)
         return r if failed_r else "woke"
     try:
-        prompt = wake_prompt(msgs, older, cut)
+        import marina_local_model as mlm
+        if mlm.is_local(rec):          # 로컬 모델 방엔 fetch_messages·첨부 받기가 없다
+            import marina_discord_deliver as dd
+            prompt = dd.local_prompt(rec, msgs, older) + (_UNANSWERED if cut else "")
+        else:
+            prompt = wake_prompt(msgs, older, cut)
         started, failed = _start_with_launch_env(ref, sd, prompt + ("\n\n" + note if note else ""))
     except Exception as exc:
         started, failed = [], [f"{ref}: {exc}"]
@@ -463,8 +480,13 @@ def _wake_locked(rec: dict[str, Any], cfg: dict[str, Any], sd: Path, message: st
     _react(dc, lch, lid, add="⚠️", remove=WAKE_EMOJI)
     notice_at = float(_woke(rec).get("noticeAt") or 0)
     if now - notice_at >= WAKE_NOTICE_EVERY:
+        import marina_local_model as mlm
+        notice = WAKE_FAIL_NOTICE                         # 원문(로컬 경로 등)은 채널에 올리지 않는다 — 로그에만
+        if mlm.is_local(rec) and why.startswith("젬마"):  # 터널 안내는 형이 할 일이라 그대로, 앱 기록에도
+            notice = f"✗ {why}"
+            mj.record(ch, "note", key=f"n:lm:{now}", text=notice)
         try:
-            dc.send_message(ch, WAKE_FAIL_NOTICE)         # 원문(로컬 경로 등)은 채널에 올리지 않는다 — 로그에만
+            dc.send_message(ch, notice)
             notice_at = now
         except mst.SessionError:
             pass
@@ -549,6 +571,11 @@ def wake_settle(channel: str, started: float, wait: bool = True, ended: float = 
     rec = next((s for s in ms.load_sessions() if str(s.get("channelId")) == str(channel)), None)
     if not rec or not ms.tmux_alive(str(rec.get("tmux") or "")):
         return "dead"
+    import marina_local_model as mlm
+    if mlm.active(rec):          # 플러그인으로 읽으라고 시킬 수 없다 — 못 넣은 글을 직접 친다
+        import marina_discord_deliver as dd
+        r = dd.deliver_typed(rec, ms.load_config(), since=float(started) - 5.0)
+        return "nudged" if r in ("delivered", "typed") else "ok" if r == "nothing" else r
     delivered = set(_woke(rec).get("delivered") or [])
     try:
         msgs, _ = missed(rec, mb._dc(ms.load_config()), since=float(started) - 5.0)
@@ -574,6 +601,9 @@ RESUME_INTERRUPTED = True         # 형 결정 ③: 재부팅 순간 일하던 �
 
 def interrupted(rec: dict[str, Any], now: float) -> bool:
     """턴 도중 끊겼나 — resume_unanswered 와 같은 기준(1시간 안에 받은 Discord 지시에 답을 못 함)."""
+    import marina_local_model as mlm
+    if mlm.is_local(rec) != mlm.active(rec):      # 모델을 바꾸는 중 — 끊긴 일은 저쪽 대화 것이라 이어받지 않는다
+        return False
     sd = Path(str(rec.get("stateDir") or "/nonexistent"))
 
     def num(name: str) -> float:

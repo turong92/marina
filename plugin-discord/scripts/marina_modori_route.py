@@ -59,6 +59,12 @@ def _short(text: Any, n: int = 150) -> str:
 
 
 # ── 판단 ──
+def private(rec: dict[str, Any]) -> bool:
+    """젬마를 골랐거나 쓴 적 있는 방 — 대화와 제목(지시 첫 줄)을 클로드(판단 모델)로 안 보낸다."""
+    import marina_local_model as mlm
+    return mlm.involved(rec) or bool(rec.get("localSessionId"))
+
+
 def candidates(rooms: dict[str, dict[str, Any]], busy: "set[str]", now: float) -> list[dict[str, Any]]:
     """최근 7일 움직인 방(또는 일하는 중) 최대 30개, 최신이 위. now 앞의 기록만 본다."""
     rows = mj.route_rows(list(rooms), now, NOTICE_HEAD) if rooms else {}
@@ -71,7 +77,8 @@ def candidates(rooms: dict[str, dict[str, Any]], busy: "set[str]", now: float) -
         if at > now - ACTIVE_S:
             out.append((at, ch, dict(home._who(ch, rec), name=br._name(rec), working=ch in busy,
                                      ago=max(0, int((now - spoke) / 60)),
-                                     talk=[("형: " if x["kind"] == "owner" else "방: ") + _short(x["text"], TALK_CHARS) for x in last])))
+                                     talk=[("형: " if x["kind"] == "owner" else "방: ") + _short(x["text"], TALK_CHARS)
+                                           for x in ([] if private(rec) else last)], private=private(rec))))
     return [row for _, _, row in sorted(out, key=lambda x: x[:2], reverse=True)[:MAX_ROOMS]]
 
 
@@ -82,7 +89,7 @@ def projects() -> list[str]:
 def decide(text: str, rows: list[dict[str, Any]], names: list[str]) -> dict[str, Any]:
     """{"how": room|new|ask|say, "rooms": [후보 행…], "project": str}. 모델이 실패하거나 이상한 답이면 ask."""
     data = {"프로젝트": names,
-            "후보": [{"번호": i + 1, "이름": r["name"], "제목": r["title"], "프로젝트": r["project"], "일하는 중": r["working"],
+            "후보": [{"번호": i + 1, "이름": r["name"], "제목": r["name"] if r.get("private") else r["title"], "프로젝트": r["project"], "일하는 중": r["working"],
                     "마지막 대화가 몇 분 전": r["ago"], "최근 대화": r["talk"]} for i, r in enumerate(rows)],
             "새 글": text[:TEXT_MAX]}
     raw = ask_model(PROMPT.format(json.dumps(data, ensure_ascii=False, indent=1).replace("<", "\\u003c")))

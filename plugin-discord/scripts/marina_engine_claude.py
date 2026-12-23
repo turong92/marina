@@ -22,6 +22,10 @@ PROC_NAMES = ("claude",)        # liveness 가 ps comm 으로 찾을 이름
 
 def launch(rec: Dict[str, Any], *, resume: Any = False, first: str = "") -> Tuple[Path, List[str]]:
     """(띄울 폴더, 인자) — 옮겨 온 대화는 기록이 있는 폴더에서 띄워야 해서 폴더가 방 root 와 다를 수 있다."""
+    import marina_local_model as mlm
+    if mlm.is_local(rec):
+        return mlm.launch(rec, bool(resume), first)
+    mlm.deactivate(rec)
     return _claude_launch(rec, bool(resume), first)
 
 
@@ -31,7 +35,10 @@ def argv(rec: Dict[str, Any], *, first: str = "", resume: Any = False, new_sid: 
 
 
 def env(rec: Dict[str, Any]) -> Dict[str, str]:
+    import marina_local_model as mlm
     import marina_session as ms
+    if mlm.is_local(rec):
+        return mlm.env(rec)
     sdir = Path(str(rec.get("stateDir") or ""))
     return ms.chat_env(sdir) if rec.get("kind") in ms.CHAT_KINDS else ms.session_env(sdir)
 
@@ -106,6 +113,10 @@ def put_text(rec: Dict[str, Any], name: str, text: str) -> str:
 
 
 def deliver_missed(rec: Dict[str, Any], cfg: Dict[str, Any], message: str = "", thread: str = "") -> str:
+    import marina_local_model as mlm
+    if mlm.active(rec):         # 로컬 모델 방은 채널 플러그인이 없다 — 입력창에 친다
+        import marina_discord_deliver as dd
+        return dd.deliver_typed(rec, cfg, message, thread)
     return "alive"              # 그 세션의 채널 플러그인이 직접 받는다
 
 
@@ -281,7 +292,8 @@ def room_token_file(cfg: Dict[str, Any], project: str) -> Optional[Path]:
 
 
 def tmux_account(rec: Dict[str, Any]) -> str:
-    return ""                   # tmux_start 가 토큰 파일에서 정한다
+    import marina_local_model as mlm
+    return mlm.running_account(rec) if mlm.is_local(rec) else ""      # "" = tmux_start 가 토큰 파일에서 정한다
 
 
 def after_start(rec: Dict[str, Any], t_launch: float) -> None:
@@ -300,7 +312,8 @@ def has_unanswered(rec: Dict[str, Any], transcript: Optional[Path]) -> bool:
 
 def unanswered_on_resume(rec: Dict[str, Any]) -> bool:
     """다시 띄운 뒤 이어서 답할 글이 있나 — sid 로 찾은 대화 기록(폴더 최근 기록으로 대신하지 않는다)."""
-    sid = str(rec.get("sessionId") or "")
+    import marina_local_model as mlm
+    sid = str(mlm.view(rec).get("sessionId") or "")
     tr = mect.find_transcript(sid) if sid else None
     return bool(tr and mect.unanswered(tr))
 
@@ -500,7 +513,7 @@ def ensure_trusted(folder: Path) -> None:
 
 
 def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = False, room: str = "",
-                   on: "bool | None" = None) -> Path:
+                   on: "bool | None" = None, prefix: str = "", only: bool = False) -> Path:
     """채널 세션 전용 설정(--settings). 사용자 설정과 합쳐진다.
     Stop 훅 = 턴이 끝나면 진행 표시를 뗀다. enabledPlugins = 사용자 범위에서 플러그인을 꺼도 이 세션에서만 켜지게."""
     import marina_session as ms
@@ -515,7 +528,8 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
     if chat_root is not None:
         # 플러그인은 첨부 경로에서 자기 상태 폴더만 막는다 — 폴더 밖 파일은 훅으로 막는다(실측).
         guard = shlex.join(ms._hook_entry(fast=True) + ["hook-chat-guard",
-                            str(chat_root), str(sdir / "inbox")] + (["--room", str(room)] if room else []))
+                            str(chat_root), str(chat_root if only else sdir / "inbox")] + (["--room", str(room)] if room else [])
+                           + (["--only"] if only else []))
         # 판정기가 어떤 이유로든 죽으면(파이썬 경로 바뀜 등) exit 2 = 도구 호출을 막는다(리뷰 I1)
         guard += " || exit 2"
         real = os.path.realpath(str(chat_root))
@@ -574,12 +588,12 @@ def write_settings(sdir: Path, chat_root: Path | None = None, lobby: bool = Fals
         settings["permissions"] = {"allow": ["mcp__marina__share_file", "mcp__marina__progress", "mcp__marina__ask_terminal", *mine]}
         entry = ms._hook_entry(fast=True)
         mcp = {"mcpServers": {"marina": {"command": entry[0], "args": entry[1:] + ["mcp-chat"]}}}
-        (sdir / "mcp.json").write_text(json.dumps(mcp, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (sdir / (prefix + "mcp.json")).write_text(json.dumps(mcp, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if chat_root is not None:
         entry = ms._hook_entry(fast=True)
         mcp = {"mcpServers": {"marina": {"command": entry[0], "args": entry[1:] + ["mcp-lobby" if lobby else "mcp-chat"]}}}
-        (sdir / "mcp.json").write_text(json.dumps(mcp, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    f = sdir / "settings.json"
+        (sdir / (prefix + "mcp.json")).write_text(json.dumps(mcp, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    f = sdir / (prefix + "settings.json")
     f.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return f
 
@@ -647,6 +661,9 @@ def _claude_ctx_percent(rec: dict[str, Any]) -> float | None:
         return None
     try:
         import marina_discord_usage
+        import marina_local_model as mlm
+        if mlm.active(rec):
+            return mlm.context_percent(path, rec)       # 창이 작다(65536) — 모델 기본 창으로 셈하지 않는다
         return marina_discord_usage.context_percent(path)
     except Exception:
         return None

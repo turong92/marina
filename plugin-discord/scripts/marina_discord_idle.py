@@ -20,6 +20,7 @@ import marina_board_agents
 import marina_discord_bot as mb
 import marina_discord_restart
 import marina_engine
+import marina_local_model
 
 # 재내보내기(marina_discord_gitsync) — move_defs.py
 from marina_discord_gitsync import (
@@ -340,6 +341,8 @@ class Idler:
                 if last - mb._session_born(name) <= 1.0:
                     continue                                   # 뜬 뒤 실제 활동이 없다 — 캐시에 데울 것이 없다
                 st = _keep_state(rec)
+                if marina_local_model.involved(rec):
+                    continue                                   # 로컬 모델 방 — 동기화·컴팩트·캐시 유지 글 대상 아님
                 if not chat and marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN:         # 코덱스·제미나이 방은 추가 컨텍스트 알림을 확인할 수 없어 제외(조용히 바꾸지 않는다)
                     self._maybe_sync(rec, name, ref, last, st, now, every)
                 if not marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN:

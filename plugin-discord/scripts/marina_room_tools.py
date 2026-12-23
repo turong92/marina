@@ -155,7 +155,8 @@ def _shared_target(args: dict[str, Any]) -> tuple[dict[str, Any], Path, Path, "t
     rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
     if not rec:
         raise mst.SessionError("이 세션의 기록을 찾지 못했어")
-    root = Path(os.path.realpath(str(rec["root"])))
+    import marina_local_model as mlm
+    root = Path(os.path.realpath(str(mlm.files_dir(rec) if mlm.active(rec) else rec["root"])))     # 로컬 모델 방은 올린 파일만
     raw = str(args.get("path") or "")
     if not raw:
         raise mst.SessionError("path 가 필요해")

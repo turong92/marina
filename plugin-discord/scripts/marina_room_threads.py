@@ -143,7 +143,7 @@ def recent_room_people(dc: "Discord", channel: str, limit: int = 50) -> list[str
 
 
 def _live_sid(rec: dict[str, Any]) -> str:
-    """이 방의 지금 대화 ID — 기록에 있으면 그것, 없으면(--continue 로 이어 온 개발 방) 폴더의 가장 최근 기록. 없으면 ""."""
+    """이 방의 지금 대화 ID(로컬 모델 대화 말고 원래 sessionId — 포럼 글에 적혀 나중에 갈아탈 대상이 된다) — 기록에 있으면 그것, 없으면(--continue 로 이어 온 개발 방) 폴더의 가장 최근 기록. 없으면 ""."""
     import marina_engine_claude_transcript as mect
     sid = str(rec.get("sessionId") or "")
     if sid:
@@ -177,6 +177,10 @@ def slash_emoji(cmd: str) -> str:
 
 def slash_allowed(cmd: str) -> bool:
     """입력창에 직접 칠 수 있는 명령. /clear 류는 막는다. 스킬(/이름)은 Claude 가 Skill 도구로 — 여기 없다."""
+    import marina_local_model as mlm
+    words = cmd.split()
+    if words[:1] == ["/model"] and words[-1] in mlm.MODELS:
+        return False          # 로컬 모델은 앱에서만 — 입력창의 /model 은 클로드 모델만 바꾼다
     return cmd in SLASH_ALLOWED or bool(_SLASH_ARG.fullmatch(cmd))
 
 

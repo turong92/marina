@@ -429,4 +429,814 @@ if fails:
     print("FAIL:\n  " + "\n  ".join(fails))
     sys.exit(1)
 PY
+# ── 로컬 모델(젬마) 방 — docs/handoff/2026-12-23-local-gemma-room-spec.md ──
+export MARINA_CLAUDE_PROJECTS="$T/projects"
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
+import json, os, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import marina_session as ms
+import marina_room_store as mst
+import marina_local_model as mlm
+import marina_engine_claude as ec
+import marina_hooks_turn as mht
+import marina_modori_control as mmc
+import marina_room_tools as mrt_tools
+
+T = Path(os.environ["T"]); H = mst.marina_home(); fails = []
+
+
+def check(cond, msg):
+    if not cond:
+        fails.append(msg)
+
+
+def _rules_text(argv):
+    return argv[argv.index("--append-system-prompt") + 1]
+
+
+up = T / "tunnel-up"; up.write_text("")
+
+
+class Model(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"data": [{"id": mlm.MODELS["gemma"]["server"]}]}).encode() if up.exists() else b"{}"
+        self.send_response(200); self.end_headers(); self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+srv = HTTPServer(("127.0.0.1", 0), Model)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = srv.server_address[1]
+(T / "bin").mkdir(exist_ok=True)
+(T / "bin" / "ssh").write_text(f"""#!/bin/sh
+echo "$*" >> "{T}/ssh.log"
+[ -e "{T}/ssh-dead" ] && exit 255
+case "$*" in *"docker inspect"*) echo "10.0.0.9 " ;; *" -f "*) [ -e "{T}/ssh-forward-dead" ] && exit 255; : > "{up}" ;; esac
+""")
+os.chmod(T / "bin" / "ssh", 0o755)
+os.environ["PATH"] = f"{T}/bin:" + os.environ["PATH"]
+
+H.mkdir(parents=True, exist_ok=True)
+base_cfg = {"guildId": "1", "tokenFile": "/dev/null", "projects": {}}
+(H / "discord.json").write_text(json.dumps(base_cfg))
+opus = [{"id": "opus", "title": "Opus"}]
+mmc._tool = lambda *a: "--model <model> Model (e.g. 'opus') --effort <level> Effort (low, high)"
+check(mmc._read_claude()["models"] == opus, "설정 없으면 목록은 지금과 같다")
+conf = {"gemma": {"ssh": "box", "container": "llm", "port": 18201, "localPort": port}}
+(H / "discord.json").write_text(json.dumps(dict(base_cfg, localModels=conf)))
+check([m["id"] for m in mmc._read_claude()["models"]] == ["opus", "gemma"], "설정 있으면 젬마가 목록에")
+
+root = T / "wt"; sd = T / ".claude" / "channels" / "discord-p-t"; (sd / "inbox" / "7-8").mkdir(parents=True)
+F = H / "local-files" / "discord-p-t"      # 작업 폴더는 .claude 밖 — claude 가 그 안 쓰기를 거절한다
+for n, body in (("modori-abcd1234-up.txt", "orig"), ("7-8/pic.csv", "d"), ("modori-123.txt", "long"),
+                ("discord-55.txt", "long"), ("tag-9.txt", "raw")):
+    (sd / "inbox" / n).write_text(body)
+(T / "outside.txt").write_text("o"); os.symlink(T / "outside.txt", sd / "inbox" / "modori-abcd1234-link.txt")
+(sd / "account-running").write_text("b\n")
+rec = {"project": "p", "task": "t", "root": str(root), "stateDir": str(sd), "channelId": "7", "tmux": "x",
+       "sessionId": "orig-sid", "forkedFrom": "", "model": "gemma", "effort": "high"}
+ms.save_sessions([dict(rec)])
+(H / "session-per-task.json").write_text(json.dumps({"rooms": ["*"]}))
+
+import marina_journal as mj
+mj._channels = lambda: set()
+try:
+    ec.launch(dict(rec), resume=True); fails.append("꺼진 방(마리나 reply 없음)인데 띄워짐")
+except mst.SessionError:
+    pass
+mj._channels = lambda: {"7"}
+cwd, argv = ec.launch(rec, resume=True, first="hi")
+env = ec.env(rec)
+saved = ms.load_sessions()[0]
+check(cwd == Path(os.path.realpath(F)) and ".claude" not in cwd.parts, f"cwd 는 .claude 밖: {cwd}")
+got = sorted(str(p.relative_to(F)) for p in F.rglob("*") if not p.is_dir())
+check(got == ["7-8/pic.csv", "modori-abcd1234-up.txt"], f"올린 파일만 복사: {got}")
+(F / "modori-abcd1234-up.txt").write_text("gemma"); (F / "7-8" / "pic.csv").unlink()
+ec.launch(rec, resume=True)
+check((F / "modori-abcd1234-up.txt").read_text() == "gemma" and (F / "7-8" / "pic.csv").is_file()
+      and (sd / "inbox" / "modori-abcd1234-up.txt").read_text() == "orig", "없는 파일만 다시 복사, 고친 것과 원본은 그대로")
+tools = argv[argv.index("--tools") + 1]
+check(tools == "Read,Edit,Write,Glob,Grep", f"도구: {tools}")
+for flag in ("--restricted", "dontAsk", "--strict-mcp-config"):
+    check(flag in argv, f"argv {flag}")
+for flag in ("--effort", "--remote-control", "--channels", "--add-dir", "orig-sid"):
+    check(flag not in argv, f"argv 에 {flag} 없어야")
+check(argv[-2:] == ["--", "hi"], "첫 지시는 -- 뒤")
+check(saved["sessionId"] == "orig-sid" and saved["localSessionId"] == argv[argv.index("--session-id") + 1], "원래 sessionId 보존")
+check(env["ANTHROPIC_BASE_URL"] == f"http://127.0.0.1:{port}" and env["ANTHROPIC_AUTH_TOKEN"] == "local", "env 주소")
+check(not any("TOKEN_FILE" in k or k == "CLAUDE_CODE_OAUTH_TOKEN" or k == ms.ACCOUNT_TOKEN_ENV for k in env), "계정 토큰 없음")
+check(env["CLAUDE_CONFIG_DIR"] == str(H / "local-claude") and env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536", "전용 홈·문맥")
+check(ec.tmux_account(rec) == "b", "방의 계정 기록은 그대로")
+conf_dir = H / "local-claude"
+check(os.readlink(conf_dir / "projects") == os.environ["MARINA_CLAUDE_PROJECTS"], "대화 기록 자리")
+trusted = json.loads((conf_dir / ".claude.json").read_text())
+check(trusted["projects"][str(cwd)]["hasTrustDialogAccepted"], "신뢰")
+check("cachedGrowthBookFeatures" not in trusted and not (conf_dir / "plugins").exists(), "플러그인·기능 플래그를 옮기지 않는다")
+check(env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == "1", "곁가지 통신 끔")
+st = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+allow = st["permissions"]["allow"]
+check(allow == ["Read", "Edit", "Write", "Glob", "Grep", "mcp__marina__reply"], f"allow: {allow}")
+check("mcp__marina__share_file" in argv[argv.index("--disallowedTools"):] and "share_file" not in _rules_text(argv), "share_file 은 뺀다")
+import marina_room_mcp as mrm
+names = [t["name"] for t in mrm.chat_tools_for(saved)]
+check("share_file" not in names and "reply" in names, f"도구 목록: {names}")
+check("share_file" in [t["name"] for t in mrm.chat_tools_for(dict(saved, model="opus", stateDir=str(T / "no")))], "클로드 방은 그대로")
+check("enabledPlugins" not in st, "플러그인 안 켠다")
+check(any("mcp__marina__reply" in g["matcher"] and any("hook-chat-guard" in h["command"] for h in g["hooks"]) for g in st["hooks"]["PreToolUse"]), "답장 첨부도 가드를 거친다")
+guards = [h["command"] for g in st["hooks"]["PreToolUse"] for h in g["hooks"] if "hook-chat-guard" in h["command"]]
+check(len(guards) == 1 and f"hook-chat-guard {F} {F} --only" in guards[0] and guards[0].endswith("|| exit 2"), f"가드: {guards}")
+check("hook-local-tunnel" in st["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], "글마다 터널 확인")
+check(not any(h.get("type") == "prompt" for g in st["hooks"]["Stop"] for h in g["hooks"]), "Stop 확인 프롬프트 없음")
+check(mlm.view(saved)["sessionId"] == saved["localSessionId"], "로컬로 도는 동안 기록은 로컬 대화")
+check(mht.session_per_task_on(saved) is False, "젬마 중엔 새 세션 규칙 없음")
+
+# 첨부 내보내기도 inbox 만
+root.mkdir(exist_ok=True); (root / "secret.txt").write_text("s"); (F / "note.txt").write_text("n")
+os.symlink(root / "secret.txt", F / "link.txt")
+os.environ["DISCORD_STATE_DIR"] = str(sd)
+check(mrt_tools._shared_target({"path": "note.txt"})[1].name == "note.txt", "inbox 파일은 공유")
+for bad in (str(root / "secret.txt"), "link.txt", "../../../wt/secret.txt"):
+    try:
+        mrt_tools._shared_target({"path": bad}); fails.append(f"밖 파일이 공유됨: {bad}")
+    except mst.SessionError:
+        pass
+
+# 두 번째 자물쇠 — 설정에 실린 가드 명령을 그대로 돌려 파일 도구가 inbox 밖(심링크 폴더 포함)으로 못 가는지
+import subprocess
+box = F; (box / "sub").mkdir(exist_ok=True); (box / "rooms" / "x").mkdir(parents=True); (box / "sub" / "a.txt").write_text("a")
+(root / "dir").mkdir(parents=True, exist_ok=True); (root / "dir" / "s.txt").write_text("s")
+(box / "link.txt").unlink()      # 밖 링크가 없는 평소 inbox 부터
+
+
+def guard(tool, **ti):
+    r = subprocess.run(["sh", "-c", guards[0]], input=json.dumps({"tool_name": tool, "tool_input": ti}),
+                       capture_output=True, text=True, timeout=60)
+    return r.returncode == 0 and '"deny"' not in r.stdout
+
+
+def both(denied, allowed):
+    for tool, ti in allowed:
+        check(guard(tool, **ti), f"inbox 안인데 거절: {tool} {ti}")
+    for tool, ti in denied:
+        check(not guard(tool, **ti), f"inbox 밖인데 통과: {tool} {ti}")
+
+
+both([("Read", {"file_path": str(root / "secret.txt")}), ("Read", {"file_path": "../../../wt/secret.txt"}),
+      ("Read", {"file_path": "~/.ssh/config"}), ("Grep", {"pattern": "s", "path": str(root)}),
+      ("Glob", {"pattern": str(root) + "/*"}), ("Glob", {"pattern": "../*"}), ("Glob", {"pattern": "{sub,/etc}/*"}),
+      ("Glob", {"pattern": "*", "path": str(root)}), ("Write", {"file_path": str(root / "x.txt")}),
+      ("Edit", {"file_path": str(box / ".." / "x.txt")}), ("mcp__marina__reply", {"files": [str(root / "secret.txt")]}),
+      ("Read", {"file_path": str(sd / "inbox" / "modori-abcd1234-up.txt")}), ("Glob", {"pattern": str(box) + "/sub/*"}),
+      ("Glob", {"pattern": "~/*"}), ("mcp__marina__reply", {"files": ["../x.txt"]})],
+     [("Read", {"file_path": str(box / "sub" / "a.txt")}), ("Grep", {"pattern": "a..b"}),
+      ("Grep", {"pattern": "a", "path": "sub"}), ("Glob", {"pattern": "**/*.txt"}), ("Read", {"file_path": "rooms/x/a.txt"}), ("Write", {"file_path": "rooms/x/b.txt"}),
+      ("mcp__marina__reply", {"files": ["sub/a.txt"]}),
+      ("Write", {"file_path": "new.txt"}), ("Edit", {"file_path": str(box / "sub" / "a.txt")}),
+      ("mcp__marina__reply", {"files": [str(box / "sub" / "a.txt")]})])
+os.symlink(root / "dir", box / "sub" / "out"); os.symlink(root / "secret.txt", box / "link.txt")
+both([("Read", {"file_path": "sub/out/s.txt"}), ("Write", {"file_path": "sub/out/new.txt"}), ("Edit", {"file_path": "link.txt"}),
+      ("Grep", {"pattern": "s", "path": "sub/out"}), ("Grep", {"pattern": "s"}), ("Glob", {"pattern": "sub/out/*"}),
+      ("Glob", {"pattern": "*/*/*"}), ("Glob", {"pattern": "*", "path": "sub/out"}),
+      ("mcp__marina__reply", {"files": [str(box / "link.txt")]})], [("Read", {"file_path": "sub/a.txt"})])
+(box / "sub" / "out").unlink()
+
+# 터널: 끊겨 있으면 다시 연다(127.0.0.1 만), 못 열면 띄우지 않는다
+up.unlink()
+check(mlm.ensure_tunnel("gemma") == f"http://127.0.0.1:{port}", "터널 다시 열기")
+log = (T / "ssh.log").read_text()
+check(f"-L 127.0.0.1:{port}:10.0.0.9:18201 box" in log, f"ssh: {log}")
+up.unlink(missing_ok=True); (T / "ssh-dead").write_text("")
+try:
+    ec.launch(saved, resume=True); fails.append("터널 없이 띄워짐")
+except mst.SessionError as exc:
+    check("젬마 서버에 못 붙었어" in str(exc), str(exc))
+(H / "discord.json").write_text(json.dumps(base_cfg))
+try:
+    ec.launch(saved, resume=True); fails.append("설정 없이 띄워짐(클로드 계정으로 샘)")
+except mst.SessionError:
+    pass
+
+# 앱 첨부·긴 글도 작업 폴더로, 같은 이름이 있으면 덮지 않는다
+(H / "discord.json").write_text(json.dumps(dict(base_cfg, localModels=conf)))
+import marina_modori_bridge as mbr
+import marina_modori_reply as mmr
+import marina_discord_deliver as mdd
+(T / "src.txt").write_text("v1")
+att = {"attachments": [{"filename": "a.txt", "id": "zz112233", "path": str(T / "src.txt")}]}
+p1 = Path(mbr.Bridge._files(None, sd, att, saved)[0][0])
+p1.write_text("edited")
+p2 = Path(mbr.Bridge._files(None, sd, att, saved)[0][0])
+check(p1.parent == F and p2.parent == F and p1.read_text() == "edited" and p2.read_text() == "v1", f"앱 첨부: {p1} {p2}")
+check(mbr.Bridge._files(None, T / "cl", att, dict(saved, model="opus", stateDir=str(T / "cl")))[0][0].startswith(str(T / "cl" / "inbox")), "클로드 방 첨부는 inbox")
+line = mdd.local_prompt(saved, [{"id": "41", "channel_id": "7", "content": "a\nb", "author": {}}])
+check(str(F / "modori-41.txt") in line, f"긴 글은 작업 폴더에: {line}")
+big = mdd.local_prompt(saved, [{"id": str(50 + i), "channel_id": "7", "content": "x" * 1100, "author": {}} for i in range(8)])
+check(str(F / "discord-57.txt") in big, "긴 묶음도 작업 폴더에")
+keep = mmr._guard, mmr._find, mmr._put, ms.tmux_alive, ms.Discord, ms.read_token_file, ms.token_file, ms.load_config
+typed = []
+
+
+class Dc:
+    base = "http://x"
+
+    def _req(self, method, path, body=None):
+        sent.append(body)
+        return {"id": "900"}
+
+
+sent = []
+mmr._guard, mmr._find, mmr._put = lambda: None, lambda ref: dict(saved), lambda r, n, t: (typed.append(t) or "delivered")
+ms.tmux_alive, ms.Discord = lambda n: False, lambda token: Dc()
+ms.read_token_file, ms.token_file, ms.load_config = lambda p: "tok", lambda c, p: T / "tok", lambda: {}
+mmr.tell("p/t", "한 줄\n두 줄", long=True)
+check(typed and f"{F}/modori-" in typed[-1] and f"{sd}/inbox" not in typed[-1], f"tell 긴 글: {typed}")
+
+# 답 누락 — 턴이 끝났는데 성공한 reply 가 없으면 마지막 말을 대신 보낸다(젬마 방만, 한 번)
+import marina_hooks_stop as mhst
+import marina_guards as mgd
+ms._ensure_daemon_quiet = lambda: None
+mst.read_token = lambda cfg: "tok"
+os.environ["DISCORD_STATE_DIR"] = str(sd)
+tag = lambda mid: f'<channel source="plugin:discord:discord" chat_id="7" message_id="{mid}"> 해 줘 </channel>'
+user = lambda text, **k: dict({"type": "user", "message": {"content": text}}, **k)
+say = lambda text: {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "mcp__marina__reply", "input": {"chat_id": "7", "text": "r"}}]}}
+res = lambda err: user([{"type": "tool_result", "tool_use_id": "u1", "content": "x", "is_error": err}])
+
+
+def stop(rows, **extra):
+    del sent[:]
+    tr = T / "stop.jsonl"
+    tr.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+    mhst.hook_stop(dict({"transcript_path": str(tr), "session_id": saved["localSessionId"], "cwd": str(F)}, **extra))
+    return [b["content"] for b in sent if b and "content" in b]
+
+
+rows = [user(tag("601")), say("다 고쳤어")]
+check(stop(rows) == ["다 고쳤어"], f"답 대신 보내기: {sent}")
+check(sent and sent[0]["message_reference"]["message_id"] == "601", "지시에 답으로")
+check(stop(rows) == [], "같은 지시에 두 번 안 보낸다")
+check(stop([user(tag("602")), use, res(False), say("보냈어")]) == [], "reply 성공이면 안 보낸다")
+check(stop([user(tag("603")), use, res(True), say("거절됐어")]) == ["거절됐어"], "거절된 reply 는 답이 아니다")
+check(stop([user(tag("604")), say("")]) == ["답을 못 만들었어 — 다시 말해 줘"], f"빈 말: {sent}")
+check(stop([user(tag("605")), say("옛"), user("요약", isCompactSummary=True)], last_assistant_message="끝말") == ["끝말"], "압축 뒤·payload 말")
+check(stop([user(tag("606")), say("a"), user("터미널에 친 글"), say("b")]) == [], "지시 없는 턴은 안 보낸다")
+ms.load_sessions_keep = ms.load_sessions()
+(sd / "local-active").unlink()
+check(stop([user(tag("607")), say("클로드")]) == [], "클로드 방은 그대로")
+(sd / "local-active").write_text("gemma\n")
+
+# share_file 자동 첨부는 건너뛰고, 상대 경로 첨부는 작업 폴더 기준
+(sd / "share-pending.json").write_text(json.dumps({"ts": __import__("time").time(), "files": [str(F / "note.txt")]}))
+out = mgd.hook_reply_to({"tool_name": "mcp__marina__reply", "tool_input": {"chat_id": "7", "text": "완료", "reply_to": "601"}})
+check(not out or "files" not in out["hookSpecificOutput"].get("updatedInput", {}), f"자동 첨부 안 함: {out}")
+import marina_discord_tools as mdt
+import marina_share
+uploaded = []
+marina_share.upload_message = lambda base, token, chat, part, files, **k: (uploaded.extend(files) or {"id": "901"})
+os.chdir(str(T))
+mdt._reply(saved, Dc(), "tok", {"chat_id": "7", "text": "파일", "files": ["sub/a.txt"]}, close=False)
+check(uploaded == [F / "sub" / "a.txt"], f"상대 경로: {uploaded}")
+mmr._guard, mmr._find, mmr._put, ms.tmux_alive, ms.Discord, ms.read_token_file, ms.token_file, ms.load_config = keep
+
+# 새 할 일에서 젬마 — 지시를 Anthropic 에 보내지 않고, 터널이 안 되면 워크트리를 안 만든다
+made, slugs = [], []
+keep = ms.suggest_slug, ms.cmd_new, ms.unique_slug, ms.extract_base, mst.project_root, mmc._catalog
+ms.suggest_slug = lambda text: slugs.append(text) or "asked"
+ms.cmd_new = lambda project, slug, *a, **k: made.append(slug) or {"channelId": "8"}
+ms.unique_slug, ms.extract_base, mst.project_root = lambda p, s: s, lambda p, t: "", lambda p: root
+mmc._catalog = lambda engine, wait=0: {"models": [{"id": "gemma"}, {"id": "opus"}], "efforts": []}
+new = lambda model: mmc._new_task(mbr, {"project": "p", "text": "비밀 지시", "model": model, "at": __import__("time").time()}, "n1")
+mmc._age = lambda e: 0
+up.write_text(""); (T / "ssh-dead").unlink(missing_ok=True)
+new("gemma")
+check(not slugs and __import__("re").fullmatch(r"task-\d{4}-\d{4}", made[-1]), f"젬마 새 할 일: {slugs} {made}")
+up.unlink(missing_ok=True); (T / "ssh-dead").write_text("")
+try:
+    new("gemma"); fails.append("터널 없이 새 할 일을 받음")
+except mmc.Refused:
+    pass
+check(len(made) == 1, f"워크트리를 만들면 안 됨: {made}")
+(T / "ssh-dead").unlink(); up.write_text("")
+new("opus")
+check(slugs == ["비밀 지시"] and made[-1] == "asked", "클로드 새 할 일은 그대로")
+ms.suggest_slug, ms.cmd_new, ms.unique_slug, ms.extract_base, mst.project_root, mmc._catalog = keep
+
+# 터널 — 낡은 소켓을 지우고, ssh -f 실패는 바로 끝내고, 잠금은 무한정 안 기다린다
+import fcntl, time
+lm_sock = Path(f"/tmp/marina-lm-{os.getuid()}-{port}.sock")
+up.unlink(missing_ok=True); lm_sock.write_text("")
+mlm.ensure_tunnel("gemma")
+check(not lm_sock.exists(), "낡은 소켓 삭제")
+up.unlink(missing_ok=True); (T / "ssh-forward-dead").write_text("")
+t0 = time.monotonic()
+try:
+    mlm.ensure_tunnel("gemma"); fails.append("ssh -f 실패인데 성공")
+except mlm.TunnelError:
+    pass
+check(time.monotonic() - t0 < 3, "ssh -f 실패는 기다리지 않는다")
+(T / "ssh-forward-dead").unlink()
+mlm._LOCK_WAIT_S = 0.3
+with open(H / "local-tunnel.lock", "w") as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    t = threading.Thread(target=lambda: slugs.append(_locked()), daemon=True)
+
+
+    def _locked():
+        try:
+            mlm.ensure_tunnel("gemma")
+        except mlm.TunnelError:
+            return "refused"
+        return "ok"
+
+    t.start(); t.join(5)
+check(slugs[-1] == "refused", "잠금 대기 상한")
+up.write_text("")
+
+# HTTP 가 아닌 포트·진짜 projects 폴더는 SessionError
+import socket
+raw = socket.socket(); raw.bind(("127.0.0.1", 0)); raw.listen(1)
+threading.Thread(target=lambda: (lambda c: (c.recv(100), c.sendall(b"SSH-2.0\r\n"), c.close()))(raw.accept()[0]), daemon=True).start()
+try:
+    check(mlm._probe(f"http://127.0.0.1:{raw.getsockname()[1]}", "x") is False, "HTTP 아닌 포트")
+except Exception as exc:
+    fails.append(f"HTTP 아닌 포트에서 터짐: {exc!r}")
+link = H / "local-claude" / "projects"; link.unlink(); link.mkdir()
+try:
+    mlm._prepare_home(F); fails.append("진짜 projects 폴더인데 통과")
+except mst.SessionError:
+    pass
+except Exception as exc:
+    fails.append(f"projects 폴더: {exc!r}")
+link.rmdir()
+
+# 다른 모델을 고르면 원래 대화
+back = dict(saved, model="opus")
+_, argv2 = ec.launch(back, resume=True)
+check("orig-sid" in argv2 and "--restricted" not in argv2, f"원래 대화로: {argv2}")
+check(not mlm.active(back) and mlm.view(back)["sessionId"] == "orig-sid" and mht.session_per_task_on(back), "표식 해제")
+check(ec.tmux_account(back) == "" and "ANTHROPIC_BASE_URL" not in ec.env(back), "클로드 env")
+srv.shutdown()
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails))
+    sys.exit(1)
+PY
+
+# ── 젬마 글 넣기 — 채널 플러그인이 없는 방: 디코·앱 글은 입력창으로, 사라지지도 두 번 들어가지도 않게 ──
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 - <<'PY'
+import json, os, sys, time
+from pathlib import Path
+import marina_session as ms
+import marina_room_store as mst
+import marina_discord_bot as mb
+import marina_discord_wake as mw
+import marina_discord_slash as mds
+import marina_discord_ask as mda
+import marina_hooks_turn as mht
+import marina_modori_reply as mmr
+import marina_room_threads as mth
+
+T = Path(os.environ["T"]); fails = []
+
+
+def check(cond, msg):
+    if not cond:
+        fails.append(msg)
+
+
+n = [0]
+
+
+def mid(age=0.0):
+    n[0] += 1
+    return str((int((time.time() - age) * 1000) - 1420070400000 << 22) + n[0])
+
+
+def post(text, atts=(), bot=False, age=0.0):
+    m = {"id": mid(age), "channel_id": "7", "type": 0, "content": text, "attachments": list(atts),
+         "author": {"id": "999" if bot else "42", "username": "me", "bot": bot}}
+    rows.append(m)
+    return m
+
+
+rows, reacts, puts, typed = [], [], [], []
+
+
+class Dc:
+    def get_messages(self, ch, after):
+        return [dict(m) for m in rows if m["channel_id"] == ch and int(m["id"]) > int(after)]
+
+    def get_message(self, ch, i):
+        return next((dict(m) for m in rows if m["id"] == i), {})
+
+    def add_reaction(self, ch, i, e):
+        reacts.append((i, e))
+
+    def remove_reaction(self, ch, i, e):
+        pass
+
+    def me(self):
+        return "999"
+
+    def _req(self, method, path, body=None):
+        return {"id": post(str((body or {}).get("content") or ""), bot=True)["id"]} if path.endswith("/messages") else {}
+
+
+def put(rec, name, text):
+    if (T / "put-fails").exists():
+        raise mst.SessionError("입력창에 못 넣었어")
+    puts.append(text)
+    return "delivered"
+
+
+alive = [True]
+mb._dc = lambda cfg: Dc()
+mmr._put = put
+ms.tmux_alive = lambda name: alive[0]
+ms.load_config = lambda: {"guildId": "1", "projects": {}}
+mb._spawn_type = lambda *a, **k: typed.append(a)
+
+sd = T / "ch" / "discord-p-in"; (sd / "inbox").mkdir(parents=True)
+(sd / "access.json").write_text(json.dumps({"groups": {"7": {"requireMention": False, "allowFrom": []}}}))
+rec = {"project": "p", "task": "in", "root": str(T / "wt"), "stateDir": str(sd), "channelId": "7", "tmux": "x",
+       "sessionId": "orig-sid", "model": "gemma"}
+ms.save_sessions([dict(rec)])
+
+
+def woke():
+    return mw._woke(rec).get("delivered") or []
+
+
+# 젬마가 아닌(표식 없는) 켜진 방은 지금과 같다
+post("plain")
+check(mw.wake("7", "42", rows[-1]["id"]) == "alive" and not puts, f"클로드 방은 alive 그대로: {puts}")
+(sd / "local-active").write_text("gemma\n")
+rows.clear()
+
+a = post("첫 글")
+r = mw.wake("7", "42", a["id"])
+check(r == "delivered" and len(puts) == 1, f"젬마 방은 입력창에: {r} {puts}")
+line = puts[-1]
+check("\n" not in line and f'message_id="{a["id"]}"' in line and "첫 글" in line and "</channel>" in line, f"한 줄 태그: {line}")
+check("fetch_messages" not in line, "없는 도구를 시키지 않는다")
+check(a["id"] in woke(), "delivered 기록")
+check(mw.wake("7", "42", a["id"]) == "nothing" and len(puts) == 1, "같은 글 두 번 안 넣음")
+
+b = post("", atts=[{"filename": "x.png", "content_type": "image/png", "size": 2048}])
+mw.wake("7", "42", b["id"])
+check("파일은 앱에서 올려야" in puts[-1], f"첨부 표시: {puts[-1]}")
+
+c = post("줄1\n줄2")
+mw.wake("7", "42", c["id"])
+f = __import__("marina_room_store").marina_home() / "local-files" / sd.name / f"modori-{c['id']}.txt"
+check("\n" not in puts[-1] and str(f) in puts[-1] and f.read_text() == "줄1\n줄2", f"여러 줄은 파일로: {puts[-1]}")
+
+d = post("못 넣을 글"); (T / "put-fails").write_text("")
+r = mw.wake("7", "42", d["id"])
+check(r.startswith("failed") and d["id"] not in woke() and (d["id"], "⚠️") in reacts, f"실패: {r} {woke()} {reacts}")
+(T / "put-fails").unlink()
+before = len(puts)
+check(mw.wake("7", "42", d["id"]) == "delivered" and len(puts) == before + 1 and "못 넣을 글" in puts[-1], "실패한 글은 다시")
+
+mmr._put = lambda *a: "started"      # 치는 사이 방이 꺼져 _put 이 깨워 넣었다 — 성공이다
+s_ = post("깨워 넣은 글")
+check(mw.wake("7", "42", s_["id"]) == "started" and s_["id"] in woke() and (s_["id"], "⚠️") not in reacts, f"started: {reacts}")
+mmr._put = put
+
+# 앱(tell) 글: 넣는 동안 온 디코 글이 그 글을 또 넣지 않는다
+seen_in_put = []
+
+
+def put_during(r_, name, text):
+    e = post("치는 사이 온 글")
+    mmr._put = put
+    mw.wake("7", "42", e["id"])
+    seen_in_put.append(puts[-1])
+    return put(r_, name, text)
+
+
+mmr._put = put_during
+ms.read_token_file = lambda p: "tok"
+ms.token_file = lambda cfg, project: T / "tok"
+ms.Discord = lambda token: Dc()
+os.environ.pop("DISCORD_STATE_DIR", None)
+mmr.tell("p/in", "앱에서 보낸 글")
+check(seen_in_put and "앱에서 보낸 글" not in seen_in_put[0] and "치는 사이 온 글" in seen_in_put[0], f"두 번 넣음: {seen_in_put}")
+check(rows[-2]["content"].endswith("앱에서 보낸 글") and rows[-2]["id"] in woke(), f"tell 은 delivered 에: {woke()}")
+
+# 깨운 뒤 살피기도 입력창으로
+late = post("늦게 온 글")
+before = len(puts)
+r = mw.wake_settle("7", time.time() - 3, wait=False)
+check(r == "nudged" and len(puts) == before + 1 and "늦게 온 글" in puts[-1] and not typed, f"settle: {r} {puts[before:]} {typed}")
+
+# 꺼진 젬마 방의 첫 지시
+firsts = []
+mw._start_with_launch_env = lambda ref, sd_, first, **k: (firsts.append(first) or [ref], [])
+mw._spawn_settle = lambda *a: None
+alive[0] = False
+time.sleep(0.01)
+g = post("자는 방 글", atts=[{"filename": "y.pdf", "size": 10}])
+r = mw.wake("7", "42", g["id"])
+check(r == "woke" and "파일은 앱에서 올려야" in firsts[-1] and "fetch_messages" not in firsts[-1], f"첫 지시: {r} {firsts}")
+big = [post("가" * 1100) for _ in range(8)]
+mw.wake("7", "42", big[-1]["id"])
+check(len(mw.shlex.quote(firsts[-1]).encode()) <= mw.WAKE_PROMPT_MAX and f'message_id="{big[-1]["id"]}"' in firsts[-1]
+      and "fetch_messages" not in firsts[-1], f"긴 첫 지시: {len(firsts[-1])}")
+dumps = list((__import__("marina_room_store").marina_home() / "local-files" / sd.name).glob("discord-*.txt"))
+check(len(dumps) == 1 and str(dumps[0]) in firsts[-1] and dumps[0].read_text().count("<channel ") >= 8, f"긴 글은 파일: {dumps}")
+alive[0] = True
+
+# 슬래시·훅·코덱스 넘기기
+check(not mth.slash_allowed("/model gemma") and mth.slash_allowed("/model opus"), "slash_allowed")
+mb._allowed = lambda *a: True
+for name, value in (("model", "opus"), ("effort", "high"), ("skill", "x")):
+    out = mds.slash("7", "42", name, value)
+    check("젬마" in out, f"/{name} 거절: {out}")
+ms.save_sessions([dict(rec, model="opus")])
+(sd / "local-active").unlink()
+check("앱에서 골라" in mds.slash("7", "42", "model", "gemma"), "젬마는 앱에서")
+ms.save_sessions([dict(rec)])
+(sd / "local-active").write_text("gemma\n")
+spawned = []
+ms._ensure_daemon_quiet = lambda: None
+ms._session_from_env = lambda: dict(rec)
+ms._spawn_slash = lambda *a: spawned.append(a[1])
+for cmd in ("/model opus", "/compact"):
+    mht._hook_prompt({"prompt": f'<channel source="plugin:discord:discord" chat_id="7" message_id="5"> {cmd} </channel>'})
+check(spawned == ["/compact"], f"젬마 방은 /compact 만: {spawned}")
+(sd / mda.ROUTE_FIRST).write_text("x")
+check("젬마" in mda._route_stale(sd, rec, {}), "코덱스로 안 넘김")
+(sd / "local-active").unlink()
+check(mda._route_stale(sd, dict(rec, model="opus"), {}) == "", "클로드 방은 그대로")
+
+# ── 대화·계정·알림(2026-12-23 리뷰 묶음 2) ──
+import marina_discord_renew as mrn
+import marina_discord_deliver as dd
+import marina_discord_tools as mdt
+import marina_forum as mfo
+import marina_journal as mj
+import marina_local_model as mlm
+import marina_modori_control as mmc
+
+
+def reset(active=True, **kv):
+    r = dict(rec, localSessionId="loc-sid", **kv)
+    ms.save_sessions([dict(r)])
+    (sd / "local-active").unlink(missing_ok=True)
+    if active:
+        (sd / "local-active").write_text("gemma\n")
+    (sd / "woke.json").unlink(missing_ok=True)
+    rows.clear(); puts.clear(); typed.clear()
+    return r
+
+
+def saved():
+    return ms.load_sessions()[0]
+
+
+def transcript(sid, *ids):
+    d = Path(os.environ["MARINA_CLAUDE_PROJECTS"]) / "-bundle2"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{sid}.jsonl").write_text("".join(json.dumps({"type": "user", "message": {"role": "user", "content":
+        f'<channel source="plugin:discord:discord" chat_id="7" message_id="{i}" user="me" user_id="42">\nx\n</channel>'}}) + "\n" for i in ids))
+
+
+def part(label, fn):
+    try:
+        fn()
+    except Exception as exc:
+        fails.append(f"{label}: {exc!r}")
+
+
+alive[0] = True
+(sd / mda.ROUTE_FIRST).unlink(missing_ok=True)
+
+
+def i1_forum_sid():
+    r = reset()
+    check(mth._live_sid(r) == "orig-sid", f"I1 포럼 글에 적는 대화는 원래 sessionId: {mth._live_sid(r)}")
+    r = reset(active=False, model="opus")
+    renews, old = [], (mw.cmd_renew, mfo._forum_posts, ms.find_transcript, mht.session_per_task_on)
+    mw.cmd_renew = lambda *a, **k: renews.append(k) or "renewed"
+    mfo._forum_posts = lambda: {"55": {"channelId": "7", "sessionId": "loc-sid", "mid": "1"}}
+    ms.find_transcript = lambda sid: Path("x")
+    mht.session_per_task_on = lambda r_: True
+    mw._busy_reason = lambda r_: ""
+    post("덧붙임")
+    mw.wake_forum_post("55", "42", rows[-1]["id"])
+    mw.cmd_renew, mfo._forum_posts, ms.find_transcript, mht.session_per_task_on = old
+    check(not renews, f"I1 로컬 대화로 갈아타지 않는다: {renews}")
+
+
+def i1_renew():
+    for active, kv, target in ((True, {}, "other"), (False, {"model": "gemma"}, ""), (False, {"model": "opus"}, "loc-sid")):
+        reset(active=active, **kv)
+        locked, old = [], mrn._renew_locked
+        mrn._renew_locked = lambda *a, **k: locked.append(a) or "renewed"
+        (sd / mrn.RENEWING).write_text(str(time.time()))
+        got = mrn.cmd_renew("p/in", mid(), target_sid=target, first="덧붙인 글")
+        mrn._renew_locked = old
+        check(not locked and saved()["sessionId"] == "orig-sid" and not (sd / mrn.RENEWING).exists(), f"I1 renew 거절: {active} {kv} {got}")
+        handed = [t[1] for t in typed] + puts
+        check(any("덧붙인 글" in t for t in handed), f"I1 거절해도 글은 남는다: {active} {kv} {handed}")
+
+
+def i2_claude_to_gemma():
+    reset()
+    a, b = post("클로드가 끝낸 지시"), post("새 지시")
+    transcript("orig-sid", a["id"])
+    mw.wake("7", "42", a["id"])
+    check(len(puts) == 1 and "새 지시" in puts[0] and "클로드가 끝낸" not in puts[0], f"I2 두 번 실행: {puts}")
+
+
+def i2_back_to_claude():
+    r = reset(active=False, model="opus")
+    a, b = post("클로드가 받은"), post("젬마가 받은")
+    transcript("orig-sid", a["id"])
+    transcript("loc-sid", b["id"])
+    c = post("아직 못 받은")
+    got, _ = mw.missed(r, Dc(), time.time() - 600, trigger=b["id"])
+    check([m["id"] for m in got] == [c["id"]], f"I2 반대 방향: {[m['content'] for m in got]}")
+
+
+def i2_interrupted():
+    eng = mw.marina_engine.engine_of(rec)
+    old = eng.has_unanswered
+    eng.has_unanswered = lambda *a: True
+    (sd / "turn-at").write_text(str(time.time())); (sd / "stopped-at").write_text("0")
+    for active, model, want in ((False, "gemma", False), (True, "opus", False), (True, "gemma", True), (False, "opus", True)):
+        r = reset(active=active, model=model)
+        check(mw.interrupted(r, time.time()) is want, f"I2 이어서 답: active={active} {model}")
+    eng.has_unanswered = old
+    (sd / "turn-at").unlink(); (sd / "stopped-at").unlink()
+
+
+def i3_account():
+    import marina_accounts as mac
+    old = (ms._tmux, ms.dashboard_signal)
+    ms._tmux = lambda *a: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+    ms.dashboard_signal = lambda: None
+    os.environ["MARINA_SESSION_BOOT_WAIT"] = "0.01"
+    env = {"DISCORD_STATE_DIR": str(sd)}
+    last, running = sd / ms.ACCOUNT_LAST, sd / "account-running"
+    for before, want in (("", "-"), ("b", "b")):
+        reset()
+        last.unlink(missing_ok=True); running.unlink(missing_ok=True)
+        if before:
+            running.write_text(before + "\n")
+        ms.tmux_start("x", sd, ["claude"], env)
+        got = last.read_text().strip() if last.exists() else ""
+        check(got == want, f"I3 젬마 기동 뒤 account-last: 전={before!r} {got!r}")
+    reset(active=False, model="opus")
+    ms.tmux_start("x", sd, ["claude"], env, account="b")
+    check(running.read_text().strip() == "b", "I3 클로드 방 account-running")
+    ms.tmux_start("x", sd, ["claude"], env)
+    check(last.read_text().strip() == mac.mla.ACCOUNT_DEFAULT, f"I3 클로드 방은 그대로: {last.read_text()}")
+    ms._tmux, ms.dashboard_signal = old
+
+
+notes, said = [], []
+
+
+def i6_tunnel_notice():
+    old = (mj.record, ms.Discord, mlm.ensure_tunnel, mw._start_with_launch_env)
+    mj.record = lambda room, kind, **k: notes.append((room, kind, k.get("text"))) or 1
+    Dc.send_message = lambda self, ch, text: said.append(text)
+    why = "젬마 서버에 못 붙었어 — 사무실 피시와 ssh 연결을 확인해"
+    reset()
+    alive[0] = False
+    mw._start_with_launch_env = lambda ref, sd_, first, **k: ([], [f"p/in: {why}"])
+    time.sleep(0.01)
+    post("자는 젬마 방")
+    mw.wake("7", "42", rows[-1]["id"])
+    check(any(why in t for t in said) and any(k == "note" and why in t for _, k, t in notes), f"I6 깨우기 실패: {said} {notes}")
+    notes.clear(); said.clear()
+    reset(active=False, model="opus")
+    mw._start_with_launch_env = lambda ref, sd_, first, **k: ([], ["p/in: /Users/x 비밀 경로"])
+    mw.wake("7", "42", post("클로드 방")["id"])
+    check(said == [mw.WAKE_FAIL_NOTICE] and not notes, f"I6 클로드 방 문구는 그대로: {said} {notes}")
+    alive[0] = True
+    notes.clear(); said.clear()
+
+    def down(model):
+        raise mlm.TunnelError(why)
+    mlm.ensure_tunnel = down
+    reset()
+    os.environ["DISCORD_STATE_DIR"] = str(sd)
+    ms.Discord = lambda token: Dc()
+    mlm.cli_hook_tunnel(None)
+    os.environ.pop("DISCORD_STATE_DIR")
+    check(any(why in t for t in said) and any(k == "note" and why in t for _, k, t in notes), f"I6 훅 터널: {said} {notes}")
+    mj.record, ms.Discord, mlm.ensure_tunnel, mw._start_with_launch_env = old
+
+
+def model_list():
+    old = (mmc._tool, mlm.settings, dict(mmc._cache))
+    mmc._tool = lambda *a: ""
+    mlm.settings = lambda: {"gemma": {}}
+    mmc._cache.clear()
+    got = mmc._catalog("claude", wait=5.0)
+    check([m["id"] for m in got["models"]] == ["gemma"], f"목록: 젬마는 보인다: {got}")
+    at = mmc._cache["claude"][0]
+    check(time.time() - at > mmc.CACHE_S - 70, f"목록: 젬마만 든 목록을 10분 두지 않는다: {time.time() - at}")
+    mmc._tool, mlm.settings = old[0], old[1]
+    mmc._cache.clear(); mmc._cache.update(old[2])
+
+
+def guide_text():
+    r = reset()
+    msgs = [post("첨부 글", atts=[{"filename": "a", "size": 1}]), post("긴" * 1300)]
+    bodies = [m.group(3) for m in mth._CHANNEL_MSG.finditer(dd.local_prompt(r, msgs))]
+    check(len(bodies) == 2 and "첨부 글" == bodies[0].strip() and "파일에" not in bodies[1] and "마리나" not in "".join(bodies), f"안내는 태그 밖: {bodies}")
+    big_ = [post("가" * 1100) for _ in range(8)]
+    text = dd.local_prompt(r, big_)
+    bodies = [m.group(3).strip() for m in mth._CHANNEL_MSG.finditer(text)]
+    check(len(bodies) == 1 and bodies[0].startswith("가") and "파일" not in bodies[0] and "discord-" in text, f"긴 글 안내도 태그 밖: {bodies}")
+
+
+def ops_and_sid():
+    old = (mmc._catalog, mj.enabled, mj.record, mj.quick)
+    mmc._catalog = lambda engine, wait=0.0: {"models": [{"id": "opus"}], "efforts": [{"id": "high"}]}
+    check(mmc.ops(reset(), True) == ["model", "compact", "sleep"], f"ops 젬마: {mmc.ops(reset(), True)}")
+    check(mmc.ops(reset(active=False, model="opus"), True) == ["model", "effort", "account", "compact", "sleep"], "ops 클로드")
+    sids = []
+    mj.enabled = lambda room: True
+    mj.record = lambda room, kind, **k: sids.append(k.get("sid")) or None
+    mj.quick = lambda dc, room: dc
+    mdt._reply(reset(), Dc(), "tok", {"chat_id": "7", "text": "답"}, close=False)
+    check(sids and set(sids) == {"loc-sid"}, f"답 sid: {sids}")
+    mmc._catalog, mj.enabled, mj.record, mj.quick = old
+
+
+def route_talk():
+    import marina_modori_route as mrt
+    old = mj.route_rows
+    mj.route_rows = lambda rooms, *a, **k: {ch: [{"kind": "owner", "text": "비밀글", "at": 1000.0}] for ch in rooms}
+    try:
+        got = {r["name"]: r["talk"] for r in mrt.candidates({"7": dict(reset(), task="gem"), "8": {"project": "p", "task": "cla"}}, set(), 1001.0)}
+        rows = mrt.candidates({"9": dict(reset(active=False), task="new", title="비밀제목", localSessionId=None)}, set(), 1001.0)
+    finally:
+        mj.route_rows = old
+    check(got == {"p/gem": [], "p/cla": ["형: 비밀글"]}, f"젬마 대화는 판단 모델에 안 보낸다: {got}")
+    seen, ask = [], mrt.ask_model
+    mrt.ask_model = lambda prompt: seen.append(prompt) or ""
+    try:
+        mrt.decide("새 글", rows, ["p"])
+    finally:
+        mrt.ask_model = ask
+    check(rows and rows[0]["title"] == "비밀제목" and seen and "비밀" not in seen[0], "아직 못 뜬 젬마 방의 대화·제목도 안 보낸다")
+
+
+def missed_app():
+    import marina_discord_wake as mw
+    rec = reset()
+    both = [T / "tr-orig.jsonl", T / "tr-loc.jsonl"]
+    both[0].write_text('{"type":"user","message":{"content":"message_id=\\"mid-1\\""}}\n'); both[1].write_text("")
+    old = (mw._transcripts, mw.mj.echo_ids, mw.mb._session_transcript)
+    mw._transcripts, mw.mj.echo_ids, mw.mb._session_transcript = lambda r: both, lambda: {"55": "mid-1"}, lambda r: both[1]
+    try:
+        got = mw._put_in_room(rec, [{"id": "55"}])
+    finally:
+        mw._transcripts, mw.mj.echo_ids, mw.mb._session_transcript = old
+    check(got == {"55"}, f"클로드가 받은 앱 지시는 젬마로 바꿔도 받은 것: {got}")
+
+
+def turn_marks():
+    import marina_local_model as mlm
+    tag = lambda mid: f'<channel source="plugin:discord:discord" chat_id="7" message_id="{mid}" user="u" user_id="1" ts="t">글</channel>'
+    user = lambda text: {"type": "user", "message": {"content": text}}
+    said = lambda text: {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    reply = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "r1", "name": "mcp__marina__reply", "input": {}}]}}
+    done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "r1", "content": "ok"}]}}
+    cut = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": tag(102)}}
+    f = T / "turn.jsonl"
+
+    def turn(*rows):
+        f.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        return mlm._turn(f, {"7"})
+    check(turn(user(tag(101)), reply, done, cut, said("B 답")) == ("7", "102", False, "B 답"), f"끼어든 글: {mlm._turn(f, {'7'})}")
+    check(turn(user(tag(101)), user(mht.RESUME_TEXT), said("이어서")) == ("7", "101", False, "이어서"), f"이어받기: {mlm._turn(f, {'7'})}")
+    check(turn(user(tag(101)), user("터미널 글"), said("x")) is None, "터미널에서 친 턴은 안 보낸다")
+
+
+def seed_again():
+    import marina_local_model as mlm
+    sd, folder = T / "seed-sd", T / "seed-files"
+    (sd / "inbox").mkdir(parents=True); folder.mkdir()
+    (sd / "inbox" / "modori-aa-a.txt").write_text("1"); mlm._seed(sd, folder)
+    (folder / "modori-aa-a.txt").write_text("젬마가 고침"); (sd / "inbox" / "modori-bb-b.txt").write_text("2"); mlm._seed(sd, folder)
+    check((folder / "modori-bb-b.txt").is_file() and (folder / "modori-aa-a.txt").read_text() == "젬마가 고침", "다시 고르면 새로 올린 것만 더한다")
+
+
+for fn in (i1_forum_sid, i1_renew, i2_claude_to_gemma, i2_back_to_claude, i2_interrupted, i3_account,
+           i6_tunnel_notice, model_list, guide_text, ops_and_sid, route_talk, missed_app, turn_marks, seed_again):
+    part(fn.__name__, fn)
+if fails:
+    print("FAIL:\n  " + "\n  ".join(fails))
+    sys.exit(1)
+PY
 echo "PASS test-engine-contract"

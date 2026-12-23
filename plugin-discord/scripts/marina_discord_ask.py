@@ -175,6 +175,9 @@ def route_ask(sdir: Path, ch: str, ref: str, first: str = "", sid: str = "", mid
 def _route_stale(sd: Path, rec: dict[str, Any], claim: dict[str, Any]) -> str:
     """넘기기 전 '아직 유효한가' — 어긋나면 사용자에게 돌려줄 한 줄, 통과면 ""."""
     import marina_room_threads as mth
+    import marina_local_model as mlm
+    if mlm.involved(rec):
+        return "젬마 방은 코덱스로 안 넘겨 — 그대로 둘게"
     if not (sd / ROUTE_FIRST).exists():
         return "그 지시 원문이 없어 — 그대로 둘게"
     if (sd / "codex-task.json").exists():

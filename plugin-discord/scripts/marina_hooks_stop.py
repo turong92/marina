@@ -58,6 +58,12 @@ def hook_stop(payload: dict[str, Any]) -> None:
             lockf.close()
     # 도구가 늦게 붙어 답장을 못 보낸 채 끝난 턴은 한 번 더 깨운다(2026-10-16 #daeun 23분 침묵)
     mht.nudge_unanswered(s, tr)
+    import marina_local_model as mlm
+    if mlm.active(s):                # 로컬 모델은 reply 를 잊고 터미널에만 쓰곤 한다 — 마지막 말을 대신 보낸다
+        try:
+            mlm.reply_if_missing(s, payload, dc)
+        except Exception as exc:
+            print(f"[marina] 젬마 답 대신 보내기 실패: {exc!r}")
     # 뒤에서 서브에이전트가 도는 동안엔 진행 줄이 올라가는 스레드(가장 최근 지시)만 열어 둔다 — 턴마다 닫히면 쌓이는 줄이 끊기고(형 2026-10-06),
     # 전부 열어 두면 에이전트를 계속 붙든 세션은 지난 지시 스레드가 끝없이 쌓인다(형 2026-10-07).
     # 최근 지시를 모르면(activity.json 에 mid 없음) 아무것도 접지 않는다. 다 끝난 뒤의 턴 끝엔 밀린 것까지 접는다

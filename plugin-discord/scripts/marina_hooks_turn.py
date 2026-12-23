@@ -444,7 +444,10 @@ def _mention_gate(payload: dict[str, Any]) -> "dict[str, Any] | None":
 def session_per_task_on(rec: dict[str, Any]) -> bool:
     """지시 하나 = 세션 하나 스위치 — ~/.marina/session-per-task.json 의 {"rooms": ["프로젝트/작업", …]}(또는 "*")에 든 방만 켜진다.
     파일이 없거나 못 읽으면 꺼짐(= 지금처럼 같은 세션)."""
+    import marina_local_model as mlm
     import marina_session as ms
+    if mlm.involved(rec):
+        return False        # 로컬 모델 방은 세션을 갈아치우지 않는다(원래 대화를 지켜야 한다)
     try:
         rooms = json.loads((mst.marina_home() / "session-per-task.json").read_text(encoding="utf-8")).get("rooms")
         return isinstance(rooms, list) and ("*" in rooms or f"{rec.get('project')}/{rec.get('task')}" in rooms)
@@ -496,6 +499,9 @@ def _hook_prompt(payload: dict[str, Any]) -> "dict[str, Any] | None":
     if not hit:
         return None
     mid, cmd = hit
+    import marina_local_model as mlm
+    if cmd != "/compact" and mlm.active(s):
+        return None          # 로컬 모델 방의 /model·/effort 는 안 친다
     ms._spawn_slash(str(s.get("tmux") or ""), cmd, mid)      # 먼저 — 반응은 대기자가 단다(훅 시간 초과에 안 묶이게, 리뷰 I5)
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext":
             f"[마리나] 이 {cmd} 는 마리나가 이번 턴이 끝나는 대로 입력창에 직접 실행한다. "

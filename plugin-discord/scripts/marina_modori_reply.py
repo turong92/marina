@@ -191,11 +191,11 @@ def _flat(message: str) -> str:
     return "".join(c for c in " ".join(str(message).split()) if c.isprintable())
 
 
-def compose(sd: Path, name: str, text: str, tail: str = "") -> str:
+def compose(sd: Path, name: str, text: str, tail: str = "", into: "Path | None" = None) -> str:
     """입력창에 칠 한 줄 — 줄바꿈이 전송이라, 여러 줄이거나 긴 글은 방 상태 폴더 inbox 파일에 두고 경로를 알린다."""
     body = _flat(text)
     if "\n" in str(text).strip() or len(body) > TELL_MAX:
-        f = sd / "inbox" / f"modori-{name}.txt"
+        f = (into or sd / "inbox") / f"modori-{name}.txt"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.unlink(missing_ok=True)
         f.write_text("".join(c for c in str(text) if c.isprintable() or c in "\n\t"), encoding="utf-8")
@@ -231,9 +231,11 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
     line = TELL_MARK + body
     if long:
         sd, stem = Path(str(rec["stateDir"])), str(journal_id or int(time.time() * 1000))
-        body = compose(sd, stem, str(message).strip(), tail)
+        import marina_local_model as mlm
+        into = mlm.drop_dir(rec)
+        body = compose(sd, stem, str(message).strip(), tail, into)
         # 디코 글에도 파일 경로를 남긴다 — 깨우기·새 세션 갈아타기·fetch_messages 는 디코에서 다시 읽는다
-        full = sd / "inbox" / f"modori-{stem}.txt"
+        full = into / f"modori-{stem}.txt"
         extra = (f"\n[전체 글 파일 — 먼저 읽어: {full}]" if str(full) in body else "") + (f"\n{tail.strip()}" if tail.strip() else "")
         line = ((TELL_MARK + str(message).strip())[:max(0, 2000 - len(extra))] + extra)[:2000]
     row = None
@@ -278,7 +280,8 @@ def tell(ref: str, message: str, journal_id: int = 0, long: bool = False, tail: 
         mj.queue(row)
         if marina_engine.engine_name(rec) != "claude":      # 클로드 방은 새 세션 훅(hook_gate)이 지운다
             mrn.drop_raw(Path(str(rec["stateDir"])), [mid])
-    if how == "started" or marina_engine.engine_name(rec) != "claude":   # 확실히 넣은 글 — 깨우기 뒤 살피기·코덱스 전달이 또 넣지 않게
+    import marina_local_model as mlm
+    if how == "started" or marina_engine.engine_name(rec) != "claude" or mlm.active(rec):   # 확실히 넣은 글 — 깨우기 뒤 살피기·코덱스 전달이 또 넣지 않게
         try:
             done = list(mw._woke(rec).get("delivered") or [])
             mw._save_woke(Path(str(rec["stateDir"])), delivered=(done + [mid])[-50:])

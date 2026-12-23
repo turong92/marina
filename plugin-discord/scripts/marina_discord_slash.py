@@ -121,6 +121,11 @@ def slash(channel: str, user: str, name: str, value: str = "", args: str = "", m
         return "이 채널은 세션 명령을 안 받아"
     if not mb._allowed(rec, channel, user, mb._dc(ms.load_config())):
         return "쓸 권한이 없어"
+    import marina_local_model as mlm
+    if name == "model" and value.strip() in mlm.MODELS:
+        return "젬마는 모도리 앱에서 골라 — 디스코드 명령으로는 못 바꿔"
+    if name in ("model", "effort", "skill") and mlm.involved(rec):
+        return "젬마 방에선 /model·/effort·/skill 을 못 써 — 모델은 모도리 앱에서 골라"
     if name == "account":
         if args.strip() in ("default", "project") and str(user) not in mb.owner_ids(ms.load_config()):
             return "기본·프로젝트 계정은 형만 바꿀 수 있어"

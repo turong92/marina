@@ -31,6 +31,9 @@ def chat_tools_for(rec: "dict[str, Any] | None") -> list[dict[str, Any]]:
     if not mine and rec and mj.enabled(str(rec.get("channelId") or "")):
         import marina_discord_tools as dt      # 클로드 방도 켜져 있으면 reply — 플러그인이 없거나 디코가 죽어도 답이 기록된다
         mine = dt.DISCORD_TOOLS[:1]
+    import marina_local_model as mlm
+    if rec and mlm.involved(rec):         # 로컬 모델 방은 reply 만 — share_file 은 파일이 자료실로 나가고, progress 는 실패를 끝없이 다시 부른다
+        tools = []
     return tools + mine
 
 

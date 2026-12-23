@@ -387,6 +387,7 @@ _STDIN_HOOKS = {
     "hook-permission": ("marina_hooks_turn", "hook_permission"),
     "hook-prompt": ("marina_hooks_turn", "hook_prompt"),
     "hook-reply-to": ("marina_guards", "hook_reply_to"),
+    "hook-local-tunnel": ("marina_local_model", "cli_hook_tunnel"),
     "hook-rm-guard": ("marina_guards", "hook_rm_guard"),
     "hook-activity-run": ("marina_hooks_activity", "hook_activity"),
 }
@@ -546,6 +547,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("hook-reply-done")
     sub.add_parser("hook-rm-guard")
     sub.add_parser("hook-prompt")
+    sub.add_parser("hook-local-tunnel")
     sub.add_parser("hook-question").add_argument("--wait", type=float, default=QUESTION_HOOK_DEFAULT_WAIT)
     sub.add_parser("hook-permission")
     sub.add_parser("hook-question-done")
@@ -554,6 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("root")
     p.add_argument("inbox")
     p.add_argument("--room", default="")
+    p.add_argument("--only", action="store_true")
     p = sub.add_parser("notify-exit")
     p.add_argument("ref")
     p.add_argument("code")

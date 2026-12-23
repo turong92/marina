@@ -512,18 +512,25 @@ class Bridge:
                 with self.lock:
                     self.inflight.discard(seq)
 
-    def _files(self, sd: Path, e: dict[str, Any]) -> tuple[list[str], list[str]]:
-        """첨부를 방 inbox 로 — 이름은 그대로 안 믿는다. (복사한 경로, 못 받은 이름)."""
+    def _files(self, sd: Path, e: dict[str, Any], rec: "dict[str, Any] | None" = None) -> tuple[list[str], list[str]]:
+        """첨부를 방 inbox(로컬 모델 방은 그 작업 폴더)로 — 이름은 그대로 안 믿는다. (복사한 경로, 못 받은 이름)."""
+        import marina_local_model as mlm
+        keep = bool(rec) and mlm.involved(rec)          # 모델이 고친 파일이 있을 수 있는 폴더 — 덮지 않는다
+        into = mlm.files_dir(rec) if keep else sd / "inbox"
         got, lost = [], []
         for a in (e.get("attachments") or [])[:MAX_FILES]:
             name = re.sub(r"[^\w.\-]", "_", str(a.get("filename") or "")).lstrip(".")[-80:] or "file"
             fid = re.sub(r"[^A-Za-z0-9]", "", str(a.get("id") or ""))[:8]
             src = Path(str(a.get("path") or "/nonexistent"))
-            dest = sd / "inbox" / f"modori-{fid}-{name}"
+            dest = into / f"modori-{fid}-{name}"
             try:
                 if src.is_symlink() or not src.is_file():
                     raise OSError("없는 파일")
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                n = 1
+                while keep and (dest.exists() or dest.is_symlink()):
+                    n += 1
+                    dest = into / f"modori-{fid}-{n}-{name}"
                 dest.unlink(missing_ok=True)
                 shutil.copyfile(src, dest)
                 got.append(str(dest))
@@ -532,8 +539,9 @@ class Bridge:
         return got, lost
 
     def _message(self, e: dict[str, Any], ident: str, ch: str, rec: dict[str, Any]) -> None:
+        import marina_local_model as mlm
         sd = Path(str(rec.get("stateDir") or "/nonexistent"))
-        paths, lost = self._files(sd, e)
+        paths, lost = self._files(sd, e, rec)
         text = str(e.get("text") or "")
         line = mj.record(ch, "owner", key=_ext(f"m:{ident}"), text=text, files=paths, modori_id=ident, origin="modori") or 0
         if lost:
@@ -546,12 +554,13 @@ class Bridge:
         st = ask._load(sd)
         answers = list(st.get("answers") or []) if st and st.get("msg") else []
         if None in answers:                         # 질문 카드가 떠 있으면 첫 미답 질문의 글 답
-            mr.answer(_name(rec), answers.index(None) + 1, text=mr.compose(sd, _ext(ident), text, tail), msg=str(st["msg"]), verified=True)
+            mr.answer(_name(rec), answers.index(None) + 1, text=mr.compose(sd, _ext(ident), text, tail, mlm.drop_dir(rec)), msg=str(st["msg"]), verified=True)
             return
         if mr.tell(_name(rec), text, journal_id=line, long=True, tail=tail) == "typed":
             self._note(ch, ident + ":t", "⚠️ 입력창에 쳤지만 들어갔는지 확인 못 했어")
 
     def _answer(self, e: dict[str, Any], ch: str, rec: dict[str, Any]) -> None:
+        import marina_local_model as mlm
         key = str(e.get("key") or "")
         typed = str(e.get("text") or "")
         picks = [int(i) for i in e.get("indices") or []]
@@ -560,7 +569,7 @@ class Bridge:
         if q:
             sd = Path(str(rec.get("stateDir") or "/nonexistent"))
             if typed:
-                mr.answer(_name(rec), int(q.group(2)), text=mr.compose(sd, _ext(f"{key}-a"), typed), msg=q.group(1), verified=True)
+                mr.answer(_name(rec), int(q.group(2)), text=mr.compose(sd, _ext(f"{key}-a"), typed, into=mlm.drop_dir(rec)), msg=q.group(1), verified=True)
             else:
                 mr.answer(_name(rec), int(q.group(2)), pick=",".join(str(i + 1) for i in picks), msg=q.group(1), verified=True)
         elif p and len(picks) == 1:

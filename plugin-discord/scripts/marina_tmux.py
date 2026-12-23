@@ -196,8 +196,13 @@ def tmux_start(name: str, cwd: Path, argv: list[str], env_extra: dict[str, str],
     if sdir and Path(sdir).is_dir():
         try:
             ran = account or (Path(tok).stem if tok and Path(tok).is_file() and Path(tok).stat().st_size > 0 else mla.ACCOUNT_DEFAULT)
+            local = (Path(sdir) / "local-active").is_file()       # 로컬 모델은 계정을 안 쓴다 — 고른 계정을 덮지 않는다
+            last, prior = Path(sdir) / ms.ACCOUNT_LAST, Path(sdir) / "account-running"
+            if local and not last.exists():     # 비워 두면 _last_account 가 아래에서 덮는 account-running 을 읽는다
+                keep = prior.read_text(encoding="utf-8").strip() if prior.is_file() and not (Path(sdir) / "account-failover-at").exists() else ""
+                last.write_text((keep or "-") + "\n", encoding="utf-8")
             (Path(sdir) / "account-running").write_text(ran + "\n", encoding="utf-8")
-            if not account:     # 클로드 방만 — 다음에 깰 때 이 계정으로(_last_account)
+            if not account and not local:     # 클로드 방만 — 다음에 깰 때 이 계정으로(_last_account)
                 (Path(sdir) / ms.ACCOUNT_LAST).write_text(ran + "\n", encoding="utf-8")
         except OSError:
             pass

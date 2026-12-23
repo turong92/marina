@@ -163,7 +163,7 @@ def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
         rec = br._rooms().get(folder[len("room-"):]) if folder.startswith("room-") else None
         if not rec:
             raise Refused(f"모르는 방이야(또는 모도리 대화가 꺼져 있어): {folder}")
-        paths, lost = bridge._files(Path(str(rec.get("stateDir") or "/nonexistent")), e)
+        paths, lost = bridge._files(Path(str(rec.get("stateDir") or "/nonexistent")), e, rec)
         reply.tell(br._name(rec), text or "(첨부를 보냈어)", long=True, origin=mj.APP, files=paths, tail=f" [첨부: {', '.join(paths)}]" if paths else "")
         e["channelId"] = folder
         return "그 방에 보냈어" + (f" (첨부를 못 받았어: {', '.join(lost)})" if lost else "")
@@ -175,6 +175,7 @@ def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
         raise Refused(f"모르는 프로젝트야: {project or '(없음)'}")
     if engine not in ("claude", "codex", "gemini"):
         raise Refused(f"모르는 회사야: {engine}")
+    import marina_local_model as mlm
     picked = {k: str(e.get(k) or "") for k in ("model", "effort")}
     cat = _catalog(engine, wait=20.0) if any(picked.values()) else {}
     for k, v in picked.items():
@@ -185,7 +186,7 @@ def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
 
     def first(channel: str) -> str:
         sd = mst.state_dir(project, slug)
-        paths, missing = bridge._files(sd, e)
+        paths, missing = bridge._files(sd, e, {"stateDir": str(sd), "model": picked["model"]})
         lost.extend(missing)
         body = (text or "(첨부를 보냈어)") + (f" [첨부: {', '.join(paths)}]" if paths else "")
         mid = mj.new_mid()
@@ -197,7 +198,15 @@ def _new_task(bridge: Any, e: dict[str, Any], ident: str) -> str:
         return ms.new_task_first_prompt(body, channel=channel, mid=mid)
 
     with _new_lock:
-        slug = ms.unique_slug(project, ms.suggest_slug(text))
+        if picked["model"] in mlm.MODELS:
+            # 로컬 모델은 지시를 밖에 보내지 않는다(slug 도 LLM 없이). 터널이 안 되면 워크트리를 만들기 전에 멈춘다
+            try:
+                mlm.ensure_tunnel(picked["model"])
+            except mst.SessionError as exc:
+                raise Refused(str(exc))
+            slug = ms.unique_slug(project, time.strftime("task-%m%d-%H%M"))
+        else:
+            slug = ms.unique_slug(project, ms.suggest_slug(text))
         r = ms.cmd_new(project, slug, ms.extract_base(project, text), start=False, title=ms.task_title(text),
                        first=first, codex=engine == "codex", gemini=engine == "gemini", discord="auto",
                        scope=lambda: ms.launch_env_scope(None), **picked)
@@ -279,6 +288,15 @@ def _pick(rec: dict[str, Any], ch: str, ident: str, op: str, value: str, alive: 
     known = [x["id"] for x in _catalog(_engine(rec), wait=20.0)[op + "s"]]
     if value not in known:
         raise Refused("이 방에서 고를 수 없는 값이야" if known else "고를 목록을 못 읽었어 — 잠시 뒤에")
+    if op == "model":
+        import marina_local_model as mlm
+        if value in mlm.MODELS:
+            if rec.get("kind"):
+                raise Refused("젬마는 개발 방에서만 고를 수 있어")
+            try:
+                mlm.ensure_tunnel(value)       # 못 붙으면 지금 세션을 그대로 둔다
+            except mst.SessionError as exc:
+                raise Refused(str(exc))
     mr._update_session(rec, **{op: value})
     word = "모델" if op == "model" else "에포트"
     if not alive:
@@ -417,7 +435,9 @@ def _read_claude() -> dict[str, list]:
     effort = re.search(r"--effort <level> [^(]*\(([^)]*)\)", text)
     names = re.findall(r"'([\w.\-]+)'", model.group(1)) if model else []
     levels = [w.strip() for w in effort.group(1).split(",")] if effort else []
-    return {"models": _items((n, n.capitalize()) for n in names), "efforts": _items((w, w) for w in levels)}
+    import marina_local_model as mlm
+    models = _items((n, n.capitalize()) for n in names)
+    return {"models": models + mlm.catalog_rows(), "efforts": _items((w, w) for w in levels)}
 
 
 def _read_codex() -> dict[str, list]:
@@ -449,9 +469,12 @@ def _catalog(engine: str, wait: float = 0.0) -> dict[str, list]:
                 except Exception as exc:
                     print(f"modori options {engine}: {exc!r}")
                     got = {"models": [], "efforts": []}
-                if got["models"]:
+                import marina_local_model as mlm
+                def partial(v: dict) -> bool:      # 비었거나 로컬 모델뿐 = 도구 목록을 못 읽었다
+                    return all(m["id"] in mlm.MODELS for m in v.get("models") or [])
+                if not partial(got):
                     _cache[engine] = (time.time(), got)
-                elif not _cache.get(engine, (0.0, {}))[1].get("models"):      # 못 주는 도구를 부를 때마다 기다리지 않게 — 1분 뒤 다시
+                elif partial(_cache.get(engine, (0.0, {}))[1]):      # 못 주는 도구를 부를 때마다 기다리지 않게 — 1분 뒤 다시
                     _cache[engine] = (time.time() - CACHE_S + 60, got)
             t = _reading[engine] = threading.Thread(target=read, daemon=True)
             t.start()
@@ -476,6 +499,9 @@ def ops(rec: dict[str, Any], alive: bool, wait: float = 20.0) -> list[str]:
     out = [op for op in ("model", "effort") if have[op + "s"]]
     if engine == "claude":
         out.append("account")
+    import marina_local_model as mlm
+    if mlm.involved(rec):       # 로컬 모델엔 계정·에포트가 없다
+        out = [op for op in out if op not in ("account", "effort")]
     if alive and engine != "gemini":
         out.append("compact")
     if rec.get("tmux"):

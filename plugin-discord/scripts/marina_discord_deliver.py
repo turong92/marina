@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -97,6 +98,104 @@ def deliver_missed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", 
         keep = (list(done) + [str(m["id"]) for m in msgs])[-DELIVERED_KEEP:]
         mw._save_woke(sd, at=now, ok=True, delivered=keep)
         return "delivered"
+
+
+# ── 채널 플러그인이 없는 로컬 모델(젬마) 방 — 클로드 TUI 지만 디코 글을 마리나가 입력창에 친다 ──
+LOCAL_NO_FILES = "[첨부가 있지만 이 방에는 안 들어왔어 — 파일은 앱에서 올려야 한다고 답해]"
+LOCAL_NOTE = "[마리나] 위 Discord 메시지에 답해. 답은 reply 도구로 이 채널(chat_id={ch}, reply_to={mid})에."
+LOCAL_OLDER = " 그 전에 못 읽은 글 {n}개는 안 넘겼어 — 필요하면 다시 보내 달라고 해."
+
+
+def local_prompt(rec: dict[str, Any], msgs: list[dict[str, Any]], older: int = 0) -> str:
+    """로컬 모델 방에 칠 한 줄(줄바꿈이 전송). 여러 줄·긴 글은 inbox 파일로 — 이 방엔 fetch_messages 가 없어 빼면 사라진다."""
+    import shlex
+    import marina_discord_wake as mw
+    import marina_modori_reply as mmr
+    sd, ch = Path(str(rec["stateDir"])), str(rec["channelId"])
+
+    import marina_local_model as mlm
+    into = mlm.drop_dir(rec)
+
+    def tag(m: dict[str, Any], body: str) -> str:
+        return mw._tag(dict(m, content=body), ch).replace("\n", " ")
+
+    def head(m: dict[str, Any]) -> str:      # 긴 글의 앞부분 — 태그 본문은 앱 기록에 형 말로 남으므로 안내는 태그 밖에 둔다
+        flat = mmr._flat(str(m.get("content") or ""))
+        flat = f"{flat[:200]}…" if len(flat) > 200 else flat
+        return re.sub(r"(?i)<(/?channel)", "<\u200b\\1", flat)
+
+    tags, extra = [], ""
+    for m in msgs:
+        raw = str(m.get("content") or "")
+        body = mmr.compose(sd, str(m["id"]), raw, into=into) if raw else ""
+        if "\n" in raw.strip() or len(mmr._flat(raw)) > mmr.TELL_MAX:      # compose 가 파일로 돌린 글
+            extra += f" [마리나] message_id={m['id']} 글은 전문이 파일에 있어. 먼저 읽고 그대로 처리해: {body.rsplit(': ', 1)[-1]}"
+            body = head(m)
+        tags.append(tag(m, body))
+    last = msgs[-1]
+    note = LOCAL_NOTE.format(ch=last.get("channel_id") or ch, mid=last["id"]) + (LOCAL_OLDER.format(n=older) if older else "")
+    if any(m.get("attachments") for m in msgs):
+        note += " " + LOCAL_NO_FILES
+    text = " ".join(tags) + " " + note + extra
+    if len(shlex.quote(text).encode("utf-8")) > mw.WAKE_PROMPT_MAX:
+        f = into / f"discord-{last['id']}.txt"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.unlink(missing_ok=True)
+        f.write_text("\n".join(tags) + "\n" + extra.strip(), encoding="utf-8")
+        text = f"{tag(last, head(last))} {note} [마리나] 글 {len(msgs)}개가 길어서 파일에 뒀어. 먼저 읽고 순서대로 처리해: {f}"
+    return text
+
+
+def deliver_typed(rec: dict[str, Any], cfg: dict[str, Any], message: str = "", thread: str = "",
+                  since: "float | None" = None) -> str:
+    """켜진 로컬 모델 방에 아직 안 넣은 글을 친다. nothing | delivered | typed | failed:* | busy.
+    delivered 는 방 잠금 안에서 먼저 적고(두 번 넣기 금지) 치기는 잠금 밖 — 쉬길 기다리는 동안 재시작·내리기를 막지 않게.
+    봇 글(모도리 tell 이 올린 글)은 안 친다 — tell 이 직접 넣는다(봇은 봇 글로는 깨우지 않는다)."""
+    import marina_discord_bot as mb
+    import marina_discord_wake as mw
+    import marina_modori_reply as mmr
+    sd, name = Path(str(rec["stateDir"])), str(rec.get("tmux") or "")
+    now, dc = time.time(), mb._dc(cfg)
+    with ms.room_lock(sd, wait=10.0) as got:          # 봇의 실행 제한(120초) 안에 치기까지 끝나게 짧게
+        if not got:
+            try:                             # 재시작 중이면 끝난 뒤 다시 본다(wake 와 같은 표식)
+                (sd / "wake-busy-at").write_text(f"{now}\n")
+            except OSError:
+                pass
+            return "busy"
+        if not ms.tmux_alive(name):
+            return mw._wake_locked(rec, cfg, sd, str(message or ""), str(thread or ""), since)
+        if since is None:
+            since = (mw.snowflake_ts(message) if str(message).isdigit() else now) - mw.WAKE_RECENT_S
+        try:
+            msgs, older = mw.missed(rec, dc, since, trigger=message, thread=thread)
+        except mst.SessionError as exc:
+            mb._log(f"local deliver {rec.get('task')}: Discord 읽기 실패 {exc}")
+            return "failed:discord"
+        done = list(mw._woke(rec).get("delivered") or [])
+        msgs = [m for m in msgs if str(m["id"]) not in done and not (m.get("author") or {}).get("bot")]
+        if not msgs:
+            return "nothing"
+        ids = [str(m["id"]) for m in msgs]
+        text = local_prompt(rec, msgs, older)
+        mw._save_woke(sd, at=now, ok=True, delivered=(done + ids)[-DELIVERED_KEEP:])
+    lch, lid = str(msgs[-1].get("channel_id") or rec["channelId"]), ids[-1]
+    try:
+        how, why = mmr._put(rec, f"{rec.get('project')}/{rec.get('task')}", text), ""
+    except Exception as exc:
+        how, why = "", str(exc)[:200]
+    if how not in ("delivered", "started"):      # typed 는 입력창에 남은 것 — 다시 치면 겹치니 delivered 는 두고 표시만
+        mb._log(f"local deliver {rec.get('task')}: {how or why} {lid}")
+        try:
+            dc.add_reaction(lch, lid, "\u26a0\ufe0f")
+        except mst.SessionError:
+            pass
+    with ms.room_lock(sd, wait=10.0):
+        if why:
+            mw._save_woke(sd, delivered=[i for i in mw._woke(rec).get("delivered") or [] if i not in ids])
+        else:                         # 다른 모델로 바꾼 뒤 깨울 때 이 글들이 다시 넘어가지 않게
+            mw._raise_base(rec, ids)
+    return "failed:" + why if why else how
 
 
 def unanswered_from(rec: dict[str, Any], ids: "list[str]") -> str:

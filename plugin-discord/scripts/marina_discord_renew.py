@@ -377,6 +377,18 @@ def cmd_renew(ref: str, mid: str, target_sid: str = "", first: str = "") -> str:
             mb._log(f"renew {ref}: 설정 못 읽음 — 옛 세션으로 받음: {exc}")
             _late_line(rec, sd, ids, plain, marked)
             return "failed:" + str(exc)[:200]
+        import marina_local_model as mlm
+        if mlm.involved(rec) or (target_sid and target_sid == rec.get("localSessionId")):
+            # 로컬 대화가 걸린 방은 갈아타지 않는다(원래 sessionId 를 지킨다) — 글은 지금 세션이 받는다
+            if mlm.active(rec) and not first:
+                import marina_discord_deliver as dd
+                res = dd.deliver_typed(rec, cfg, ids[-1] if ids else "")
+                return res if res == "busy" or res.startswith("failed:") else "fell-back"
+            if _late_line(rec, sd, ids, plain, marked):
+                drop_raw(sd, ids)
+                return "fell-back"
+            _notice(dc, sd, ch, RENEW_LOST_NOTICE, False, time.time())
+            return "failed:local room"
         with ms.room_lock(sd, wait=RENEW_LOCK_WAIT_S) as got:
             if not got:
                 try:                         # 재시작 중이면 끝난 뒤 이 글을 한 번 더 본다(_settle_after_restart)

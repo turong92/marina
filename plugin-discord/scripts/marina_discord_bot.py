@@ -374,6 +374,8 @@ def _session_transcript(rec: dict[str, Any]) -> Path | None:
 
 
 def _claude_transcript(rec: dict[str, Any]) -> Path | None:
+    import marina_local_model as mlm
+    rec = mlm.view(rec)                 # 로컬 모델로 도는 동안은 그 대화의 기록
     sid = str(rec.get("sessionId") or "")
     if sid:
         return ms.find_transcript(sid)

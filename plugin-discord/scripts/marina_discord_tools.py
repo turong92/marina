@@ -15,6 +15,7 @@ from typing import Any
 
 import marina_engine
 import marina_journal as mj
+import marina_local_model as mlm
 import marina_session as ms
 import marina_share
 import marina_room_tools as mrt
@@ -139,7 +140,12 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
     own = on and chat_id in mth.room_chans(rec)
     if not own:                       # 이 방 채널·스레드는 디코에 묻지 않아도 안다
         _gate(dc, sd, chat_id)
-    files = _check_files(args.get("files"), sd)
+    wanted = args.get("files")
+    import marina_local_model as mlm
+    if mlm.active(rec) and isinstance(wanted, list):      # 로컬 모델이 준 상대 경로는 그 작업 폴더 기준
+        base = mlm.files_dir(rec)
+        wanted = [str(base / f) if isinstance(f, str) and f else f for f in wanted]
+    files = _check_files(wanted, sd)
     reply_to = str(args.get("reply_to") or "") or (_default_reply_to(rec, chat_id) if close else "")   # 클로드는 훅이 채운다
     mid = mj.alias(reply_to) if on and reply_to else reply_to        # 방이 그 지시를 아는 id
     chunks = _chunks(text)
@@ -147,7 +153,7 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
     line = None
     if own:
         line = mj.record(room, "reply", key=f"r:{uuid.uuid4().hex}", text=text, files=[str(f) for f in files],
-                         reply_to=mid, sid=str(rec.get("sessionId") or ""), data={"chat": chat_id, "done": mid})
+                         reply_to=mid, sid=str(mlm.view(rec).get("sessionId") or ""), data={"chat": chat_id, "done": mid})
         mj.quick(dc, room)
     dropped = ""                      # 디코가 영영 안 받는 이유(기록에는 남음)
     if mj.claim(line):
@@ -196,7 +202,7 @@ def _reply(rec: dict[str, Any], dc: "ms.Discord", token: str, args: dict[str, An
         return "남겼어(디코에는 지금 못 보냈어 — 되는 대로 올라가). 다시 보내지 마"
     if line is None:
         mj.record_reply(rec, chat_id, ids[0] if ids else "", text, [str(f) for f in files], reply_to,
-                        str(rec.get("sessionId") or ""))
+                        str(mlm.view(rec).get("sessionId") or ""))
     return f"sent (id: {ids[0]})" if len(ids) == 1 else f"sent {len(ids)} parts (ids: {', '.join(ids)})"
 
 

@@ -175,7 +175,8 @@ def hook_reply_to(payload: dict[str, Any]) -> "dict[str, Any] | None":
     # 합계 한도까지만 — 10MB×5 를 다 붙이면 업로드가 60초에 끊기고 discord.js 재시도로 같은 글이 4번 올라갔다
     # (media-gen 2026-12-15). 못 붙인 건 본문의 열어보기 주소로 본다.
     used = sum(mrt._fsize(f) for f in have)
-    for f in mrt._take_share_pending(Path(str(s.get("stateDir") or "/nonexistent"))):
+    import marina_local_model as mlm     # 로컬 모델 방은 share_file 이 없다 — 남은 자동 첨부도 안 붙인다
+    for f in [] if mlm.involved(s) else mrt._take_share_pending(Path(str(s.get("stateDir") or "/nonexistent"))):
         if f in have or len(have) >= mrt._REPLY_MAX_FILES or used + mrt._fsize(f) > mrt._REPLY_AUTO_BYTES:
             continue
         have = have + [f]
@@ -251,13 +252,59 @@ def _room_violation(segs: "list[str] | None", room: str, recursive: bool) -> str
     return ""
 
 
-def chat_guard(root: Path, inbox: Path, payload: dict[str, Any], room: str = "") -> dict[str, Any] | None:
+def _outward_link(folder: str, bases: list[str]) -> str:
+    """folder 아래에 bases 밖을 가리키는 심볼릭 링크가 있으면 그 경로 — 와일드카드·재귀 검색은 realpath 로 미리 풀 수 없다."""
+    for cur, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            p = os.path.join(cur, name)
+            if os.path.islink(p) and not _inside(p, bases):
+                return p
+    return ""
+
+
+def _outside_only(root: Path, inbox: Path, tool: str, ti: dict[str, Any]) -> str:
+    """파일 도구의 path·pattern 이 작업 폴더·inbox 밖으로 가면 이유, 아니면 ''. (로컬 모델 방의 두 번째 자물쇠)"""
+    bases = [os.path.realpath(str(root)), os.path.realpath(str(inbox))]
+
+    def full(raw: str, base: str) -> str:
+        return os.path.join(base, os.path.expanduser(raw))
+
+    if tool in ("Read", "Write", "Edit"):
+        fp = str(ti.get("file_path") or "")
+        return "" if fp and _inside(full(fp, bases[0]), bases) else f"이 폴더 밖 파일은 못 써: {fp}"
+    base = full(str(ti.get("path") or "."), bases[0])
+    pat = str(ti.get("pattern") or "") if tool == "Glob" else ""
+    if pat.startswith(("/", "~")):
+        return f"패턴은 상대 경로로 써 — 폴더는 path 로 정해: {pat}"
+    # '..' 와 중괄호 안 '/' 는 와일드카드 뒤에서 밖으로 나갈 수 있어 통째로 거절
+    if ".." in pat or re.search(r"\{[^}]*/", pat):
+        return f"이 패턴은 쓸 수 없어: {pat}"
+    head = []
+    for part in os.path.expanduser(pat).split("/"):
+        if _GLOB_CHARS & set(part):
+            break
+        head.append(part)
+    target = os.path.join(base, "/".join(head))
+    if not _inside(base, bases) or not _inside(target, bases):
+        return f"이 폴더 밖은 검색할 수 없어: {ti.get('path') or pat}"
+    link = _outward_link(os.path.realpath(base), bases)
+    return f"밖을 가리키는 링크가 있어 검색할 수 없어: {link}" if link else ""
+
+
+def chat_guard(root: Path, inbox: Path, payload: dict[str, Any], room: str = "",
+               only: bool = False) -> dict[str, Any] | None:
     """채팅 세션 PreToolUse. 답장 첨부는 채팅 폴더·받은 첨부(inbox) 안 절대 경로만,
     웹 읽기는 공인 주소만, 남의 방 폴더(rooms/<다른 id>/)는 읽기·검색·쓰기·첨부 모두 거절. 거절이면 결정을 돌려준다.
     한계: Glob/Grep 은 작업 폴더 맨 위를 통째로 훑는 호출(패턴이 첫 칸부터 와일드카드이거나 Grep path 가 맨 위)을 거절하는 방식이라,
     이 방 폴더를 path 로 정하면 되지만 맨 위 파일만 검색하는 것도 막힌다."""
     ti = payload.get("tool_input") or {}
     tool = payload.get("tool_name")
+    if only and tool in ("Read", "Write", "Edit", "Glob", "Grep"):
+        why = _outside_only(root, inbox, str(tool), ti)
+        if why:
+            return _deny(why)
+        if tool in ("Glob", "Grep"):
+            return None             # 방 폴더 규칙(rooms/)은 채팅방 것 — 여기선 inbox 전체가 내 것
     if tool in ("Write", "Edit", "Read"):
         fp = str(ti.get("file_path") or "")
         if tool != "Read":
@@ -265,13 +312,13 @@ def chat_guard(root: Path, inbox: Path, payload: dict[str, Any], room: str = "")
             parts = [x.casefold() for x in Path(fp).parts]
             if ".claude" in parts or (parts and parts[-1] in mrt._CHAT_CONFIG_NAMES):
                 return _deny(f"설정 파일은 만들거나 고칠 수 없어: {ti.get('file_path')}")
-        if tool != "Read" and fp:
+        if tool != "Read" and fp and not only:
             # 두 번째 자물쇠 — 쓰기는 작업 폴더·받은 첨부(inbox) 안만. 실제 차단은 --restricted 몫이지만 가드도 폴더 밖 경로를 본다
             # (예: ~/.marina/brief.json 에 지시를 심어 예약 브리핑으로 재생시키는 길). 상대 경로는 작업 폴더 기준.
             abs_fp = fp if os.path.isabs(fp) else os.path.join(str(root), fp)
             if not _inside(abs_fp, [os.path.realpath(str(root)), os.path.realpath(str(inbox))]):
                 return _deny(f"채팅 폴더 밖에는 쓸 수 없어: {ti.get('file_path')}")
-        why = _room_violation(_rooms_segments(root, fp) if fp else None, room, False)
+        why = _room_violation(_rooms_segments(root, fp) if fp and not only else None, room, False)
         return _deny(why) if why else None
     if tool in ("Glob", "Grep"):
         base = str(ti.get("path") or "")
@@ -295,9 +342,11 @@ def chat_guard(root: Path, inbox: Path, payload: dict[str, Any], room: str = "")
         return _deny("첨부 목록 형식이 이상해")
     bases = [os.path.realpath(str(root)), os.path.realpath(str(inbox))]
     for f in files:
+        if only and isinstance(f, str) and f:
+            f = os.path.join(bases[0], f)        # 로컬 모델 방은 상대 경로를 작업 폴더 기준으로 본다
         if not isinstance(f, str) or not os.path.isabs(f) or not _inside(f, bases):
             return _deny(f"채팅 폴더 밖 파일은 보낼 수 없어: {f}")
-        why = _room_violation(_rooms_segments(root, f), room, False)
+        why = "" if only else _room_violation(_rooms_segments(root, f), room, False)
         if why:
             return _deny(why)
     return None
@@ -306,7 +355,8 @@ def chat_guard(root: Path, inbox: Path, payload: dict[str, Any], room: str = "")
 def cli_hook_chat_guard(a: Any) -> int:       # marina session hook-chat-guard — marina_session.main 이 부른다
     # 판정 실패는 거절로(첨부를 막는 쪽이 안전) — 잘못된 입력이면 exit 2 로 도구 호출을 막는다
     try:
-        decision = chat_guard(Path(a.root), Path(a.inbox), json.loads(sys.stdin.read() or "{}"), room=a.room)
+        decision = chat_guard(Path(a.root), Path(a.inbox), json.loads(sys.stdin.read() or "{}"), room=a.room,
+                              only=a.only)
     except Exception as exc:
         print(f"첨부 확인 실패: {exc}", file=sys.stderr)
         return 2

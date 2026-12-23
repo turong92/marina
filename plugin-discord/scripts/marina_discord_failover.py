@@ -7,6 +7,7 @@ import json
 import marina_board
 import marina_discord_restart
 import marina_engine
+import marina_local_model
 import marina_engine_claude
 import marina_session as ms
 import os
@@ -185,7 +186,7 @@ def account_failover_tick(now: "float | None" = None, limited=None, usage=None, 
     by: "dict[str, list[dict[str, Any]]] | None" = None
     moved: list[str] = []
     for rec in ms.load_sessions():
-        if not marina_engine.engine_of(rec).HAS_ACCOUNT_FAILOVER:
+        if not marina_engine.engine_of(rec).HAS_ACCOUNT_FAILOVER or marina_local_model.involved(rec):
             continue
         sd, name = Path(str(rec.get("stateDir") or "/nonexistent")), str(rec.get("tmux") or "")
         if not sd.is_dir() or not limited(name) or busy(name):
@@ -264,7 +265,8 @@ def account_return_tick(now: "float | None" = None, usage=None, blockers=None, l
     restarting = restarting or marina_discord_restart.restart_status
     by: "dict[str, list[dict[str, Any]]] | None" = None
     back: list[str] = []
-    recs = [r for r in ms.load_sessions() if marina_engine.engine_of(r).HAS_ACCOUNT_FAILOVER]
+    recs = [r for r in ms.load_sessions() if marina_engine.engine_of(r).HAS_ACCOUNT_FAILOVER
+            and not marina_local_model.involved(r)]
     if any(Path(str(r.get("stateDir") or "/nonexistent"), LIMIT_STALLED).is_file() for r in recs):
         return back                       # 한도 처리(바꿔 띄우기·깨우기) 중인 방이 있다 — 재시작 잠금을 두고 다투지 않게 미룬다(리뷰 I1)
     for rec in recs:
@@ -374,7 +376,7 @@ def limit_revive_tick(now: "float | None" = None, free_at=None, busy=None, send=
     woke: list[str] = []
     for rec in ms.load_sessions():
         kind = str(rec.get("kind") or "")
-        if not marina_engine.engine_of(rec).HAS_ACCOUNT_FAILOVER or kind.endswith("lobby"):
+        if not marina_engine.engine_of(rec).HAS_ACCOUNT_FAILOVER or kind.endswith("lobby") or marina_local_model.involved(rec):
             continue
         sd = Path(str(rec.get("stateDir") or "/nonexistent"))
         mark = sd / LIMIT_STALLED
