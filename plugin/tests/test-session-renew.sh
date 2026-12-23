@@ -145,6 +145,31 @@ check(mw.starts_new_session(rec, M(trig), dc=dc), "턴이 한 번도 안 끝난 
 check(mw.starts_new_session(rec, M(trig), awake=False, dc=dc), "잠든 방도 stopped-at 이 없으면 같은 세션")
 seed(*hist, trig)
 
+# ── 앞 일이 방금(15분 안) 끝난 짧은(12만 토큰 미만) 대화는 이어 간다 ──
+rec = fresh()
+def iso(t): return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+def ago(gap): (sd / "turn-at").write_text(str(mw.snowflake_ts(trig["id"]) - gap - 60)); (sd / "stopped-at").write_text(str(mw.snowflake_ts(trig["id"]) - gap))
+def size(*uses, back=100):
+    tr0.write_text(cwdline() + "".join(json.dumps({"type": "assistant", "timestamp": iso(mw.snowflake_ts(trig["id"]) - back), "message": {"model": "claude-opus-5-6", "usage": {"input_tokens": 1, "cache_read_input_tokens": u - 1}}}) + "\n" for u in uses))
+KEPT = "앞 일이 방금 끝난 짧은 대화"
+def why(awake=True): return mw.starts_new_session(rec, M(trig), awake=awake, dc=dc)
+ago(880); size(150_000, 119_999, back=885)
+check(why() == KEPT and why(awake=False) == KEPT, f"15분 안 + 12만 미만 → 같은 세션(켜진 방·잠든 방): {why()!r}")
+check(mw.starts_new_session(rec, M(trig), dc=Broken()) == KEPT, "이어 갈 글은 Discord 를 안 읽는다")
+size(50_000, 120_000); check(why() == "", "12만에 닿으면 새 세션 — 15분 안에 계속 말해도 끝없이 이어지지 않는다")
+ago(910); size(50_000); check(why() == "", "15분이 지나면 짧아도 새 세션")
+ago(100); size(50_000, 1); tr0.write_text(tr0.read_text().replace('"input_tokens": 1, "cache_read_input_tokens": 0', '"input_tokens": 0, "cache_read_input_tokens": 0'))
+check(why() == "", "마지막 usage 가 0(오류 줄)이면 크기를 모름 → 새 세션")
+tr0.write_text(cwdline()); check(why() == "", "usage 가 없으면 새 세션")
+size(50_000, back=300); check(why() == "", "마지막 턴을 다른 대화(코덱스·로컬 모델)가 했으면 새 세션")
+size(50_000, back=5000); (sd / "turn-at").unlink(); check(why() == "", "오래 쉰 방을 막 껐어도(stopped-at 만 새것) 새 세션")
+ago(100); size(50_000)
+real_popen, mr.subprocess = mr.subprocess, types.SimpleNamespace(Popen=lambda *a, **k: fails.append("이어 갈 글인데 갈아타기를 띄움"), DEVNULL=subprocess.DEVNULL)
+check(mw.hook_gate(rec, tag(trig)) is None and not (sd / RENEW).exists(), "훅도 이어 갈 글은 안 막는다")
+mr.subprocess = real_popen
+check(events()[-1].get("type") == "same-session" and events()[-1].get("why") == KEPT, f"이유를 기록에 남긴다: {events()[-1]}")
+tr0.write_text(cwdline())
+
 # ── 훅: 켜진 방을 실제로 내리고 새 세션으로 다시 띄운다 ──
 rec = fresh(alive=True); pid0 = pane_pid()
 os.environ["DISCORD_STATE_DIR"] = str(sd)
@@ -917,6 +942,18 @@ m2_17 = msg(time.time() - 3, "코덱스 동안 덧붙인 글 17")["id"]; mw._sav
 new17 = msg(time.time() - 1, "새 지시 17"); seed(new17)
 back17 = rc.end_if_new(cur(), ch, new17["id"], "")
 check(not back17.get("engine") and mw._woke(back17).get("baseId") == m2_17, f"I1 복귀 때 코덱스 동안 받은 글까지 기준을 올림: {mw._woke(back17).get('baseId')} vs {m2_17}")
+# 18) 복귀한 뒤의 두 번째 판정(_wake_locked)도 새 세션 — 코덱스 앞의 짧은 클로드 대화로 잇지 않는다
+oks15[:] = [True]; card15(); rc.swap_to_codex(R14)
+t18 = time.time(); new18 = msg(t18 - 1, "새 지시 18"); seed(new18)
+tr14 = ms.transcript_path(root, "S-14")
+tr14.write_text(cwdline() + json.dumps({"type": "assistant", "timestamp": iso(t18 - 400), "message": {"model": "claude-opus-5-6", "usage": {"input_tokens": 50_000}}}) + "\n")
+(sd / "turn-at").write_text(str(t18 - 300)); (sd / "stopped-at").write_text(str(t18 - 60))
+back18 = rc.end_if_new(cur(), ch, new18["id"], "")
+got18 = mr._decide(back18, [M(new18, reply=False)], False, dc)
+check(back18.get("sessionId") == "S-14" and got18 == "", f"코덱스에서 돌아온 방의 새 지시는 새 세션: {back18.get('sessionId')} {got18!r}")
+(sd / "turn-at").write_text(str(t18 - 500))
+check(mr._decide(back18, [M(new18, reply=False)], False, dc) == KEPT, "대조: 그 대화가 마지막 턴을 했으면 이어 간다")
+tr14.unlink()
 mrl.cmd_start = ms.cmd_start = real_start; ms.tmux_stop, marina_codex.live_rate_limits = real_stop, real_lim
 (accd / "state.json").unlink(missing_ok=True); (accd / "b.token").unlink()
 

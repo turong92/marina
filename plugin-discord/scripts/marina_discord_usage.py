@@ -423,7 +423,7 @@ def agent_usage_from_path(path: Path, source: str) -> dict[str, Any]:
         used = sum(_usage_token_count(usage, key) for key in (
             "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens",
         ))
-        return _normalized_agent_usage(source, model, used, _claude_context_window(model))
+        return dict(_normalized_agent_usage(source, model, used, _claude_context_window(model)), at=str(obj.get("timestamp") or ""))
     return _empty_agent_usage(source)
 
 

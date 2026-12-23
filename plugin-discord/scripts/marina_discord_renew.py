@@ -1,6 +1,7 @@
 """지시 하나 = 세션 하나 — 새 글이 새 세션이 될지 판정(starts_new_session), 갈아타기(cmd_renew·_renew_locked), 인계 글(handover_text), UserPromptSubmit 훅 문(hook_gate). 깨우기(wake)의 기동 도구·기록은 지연 import 로 부른다."""
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -38,6 +39,8 @@ RENEW_LOST_NOTICE = "⚠️ 이 글을 어느 세션에도 못 넘겼어 — 맥
 FRESH_SESSION_S = 60.0         # 이 안에 뜬(깨운) 세션은 일하는 중으로 본다
 RENEW_LOCK_WAIT_S = 20.0        # 방 잠금(재시작·깨우기 중)을 기다리는 최대 — 넘으면 글은 옛 세션에 한 줄로
 HANDOVER_KEEP_FILES = 20        # handoff/ 에 남기는 인계 원본 수
+KEEP_WITHIN_S = 900.0           # 앞 일이 끝난 지 이 안에 쓴 글은, 대화가 아래보다 짧으면 이어 간다(형 2026-12-24)
+KEEP_MAX_TOKENS = 120_000       # 이보다 큰 대화는 새로 여는 편이 싸다 — 새 세션 첫 호출 값과 이어 갈 때 더 읽는 값의 본전(약 115k)
 
 
 def _raw_file(sd: Path, mid: str) -> Path:
@@ -131,6 +134,24 @@ def _busy_reason(rec: dict[str, Any]) -> str:
     return ""
 
 
+def _short_and_recent(rec: dict[str, Any], sd: Path, mid: str) -> bool:
+    """앞 일이 방금 끝났고 대화가 아직 짧은가 — 크기는 마지막 호출의 usage(짐작 아님). 못 읽거나 0 이면 거짓(새 세션).
+    마지막 호출이 마지막 턴(turn-at)보다 이르면 그 턴은 다른 대화(코덱스·로컬 모델)가 한 것이라 이 대화로 잇지 않는다."""
+    import marina_discord_usage as mdu
+    import marina_discord_wake as mw
+    at = mw.snowflake_ts(mid)
+    if not 0 <= at - _num(sd, "stopped-at") <= KEEP_WITHIN_S:      # 캐시 유지 글은 stopped-at 을 안 써 이 창을 못 늘린다
+        return False
+    try:
+        tr = mb._session_transcript(rec)
+        last = mdu.agent_usage_from_path(tr, "claude") if tr else {}
+        used = int(last.get("usedTokens") or 0)
+        called = datetime.datetime.fromisoformat(str(last.get("at") or "").replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return False
+    return 0 < used < KEEP_MAX_TOKENS and called >= _num(sd, "turn-at") and at - called <= KEEP_WITHIN_S
+
+
 def _same_session_reason(rec: dict[str, Any], msg: dict[str, Any], awake: bool, dc: Any) -> str:
     import marina_discord_wake as mw
     if rec.get("kind") or not marina_engine.engine_of(rec).HAS_CHANNEL_PLUGIN or not mht.session_per_task_on(rec):
@@ -152,6 +173,8 @@ def _same_session_reason(rec: dict[str, Any], msg: dict[str, Any], awake: bool, 
             return busy
         if mw.snowflake_ts(mid) < _num(sd, "stopped-at"):
             return "일하는 동안 쓴 글"
+    if _short_and_recent(rec, sd, mid):       # 답장 확인(REST)보다 먼저 — 어차피 같은 세션이면 안 읽는다
+        return "앞 일이 방금 끝난 짧은 대화"
     reply = msg.get("reply")
     if reply is None:
         known = mj.mid_line(msg.get("id") or msg.get("message_id") or "")      # 모도리 지시 — 기록으로 판단, 디코를 안 읽는다
