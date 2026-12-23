@@ -23,6 +23,7 @@ from typing import Any
 import marina_engine
 import marina_modori_bridge
 import marina_modori_control
+import marina_modori_home
 import marina_room_life
 import marina_room_store as mst
 from marina_room_launch import runtime_bin
@@ -132,6 +133,8 @@ def answer(target: str, started: "float | None" = None) -> "tuple[int, dict[str,
     op = url.path[len("/code/"):] if url.path.startswith("/code/") else ""
     if op == "options":
         return 200, marina_modori_control.options()
+    if op == "home":
+        return 200, marina_modori_home.home()
     if op == "control":
         return control_state(dict(urllib.parse.parse_qsl(url.query)).get("id", ""))
     if op not in OPS:

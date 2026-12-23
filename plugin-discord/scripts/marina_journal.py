@@ -720,6 +720,34 @@ def meta_get(key: str, default: str = "") -> str:
         c.close()
 
 
+# ── 홈 화면(marina_modori_home)
+SEEN = "modori:seen:"      # + 채널 id → 형이 '확인했어요' 한 답의 줄 번호
+
+
+@_safe(dict)
+def home_rows(rooms: list[str], keys: list[str]) -> dict[str, Any]:
+    """홈이 한 번에 읽는 것 — owners(방→형의 마지막 글 줄 번호)·replies(방→마지막 답 줄)·seen(방→번호)·cards(key→줄+허브 글 id)."""
+    c = _open()
+    if c is None:
+        return {}
+    try:
+        marks = ",".join("?" * len(rooms))
+        last = c.execute(f"SELECT room,kind,MAX(id) FROM lines WHERE room IN ({marks}) AND kind IN ('owner','reply') "
+                         "AND key NOT LIKE '%:f' GROUP BY room,kind", rooms).fetchall()      # ':f' = 늦게 온 첨부 줄
+        ids = [r[2] for r in last if r[1] == "reply"]
+        replies = c.execute(f"SELECT id,room,at,text FROM lines WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        cards = c.execute("SELECT l.key,l.at,l.text,l.data,o.remote_id FROM lines l "
+                          "LEFT JOIN outbox o ON o.outlet='modori' AND o.line=l.id "
+                          f"WHERE l.key IN ({','.join('?' * len(keys))})", keys).fetchall()
+        seen = c.execute("SELECT key,value FROM meta WHERE substr(key,1,?)=?", (len(SEEN), SEEN)).fetchall()
+    finally:
+        c.close()
+    return {"owners": {r[0]: r[2] for r in last if r[1] == "owner"},
+            "replies": {r["room"]: dict(r) for r in replies},
+            "cards": {r["key"]: dict(r, data=json.loads(r["data"] or "{}")) for r in cards},
+            "seen": {r[0][len(SEEN):]: int(r[1]) for r in seen}}
+
+
 # ── 형의 글·방의 답
 @_safe(None)
 def record_prompt(rec: dict[str, Any], prompt: str, sid: str = "") -> None:

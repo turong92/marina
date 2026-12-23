@@ -91,7 +91,7 @@ def _finish(bridge: Any, e: dict[str, Any], ident: str, ok: bool, message: str) 
     with bridge.lock:
         bridge.inflight.discard(int(e.get("seq") or 0))
     room = _room_id(e)
-    if room:
+    if room and e.get("op") != "seen":
         bridge._note(room[len("room-"):], ident, ("⚙️ " if ok else "⚠️ ") + message)
 
 
@@ -210,6 +210,8 @@ def _execute(e: dict[str, Any], ident: str) -> str:
     if not rec:
         raise Refused("이 방은 모도리 대화가 꺼져 있어")
     op, value = str(e.get("op") or ""), str(e.get("value") or "")
+    if op == "seen":                     # 자는 방도 되고 대화에 줄을 안 남긴다
+        return _seen(ch, value)
     alive = ms.tmux_alive(str(rec.get("tmux") or ""))
     if op not in ops(rec, alive):
         why = "이미 켜져 있어" if op == "wake" and alive else None
@@ -246,6 +248,17 @@ def _execute(e: dict[str, Any], ident: str) -> str:
         if started[1]:
             raise Refused("못 깨웠어: " + "; ".join(started[1]))
         return "깨웠어"
+
+
+def _seen(ch: str, value: str) -> str:
+    """홈의 '확인했어요' — 본 답의 줄 번호. 뒤로 가지 않는다(같은 방 조작은 한 줄로 서서 겹치지 않는다)."""
+    if not re.fullmatch(r"[0-9]{1,18}", value):
+        raise Refused("확인할 줄 번호가 아니야")
+    n = max(int(value), int(mj.meta_get(mj.SEEN + ch, "") or 0))
+    mj.meta_set(mj.SEEN + ch, str(n))
+    if mj.meta_get(mj.SEEN + ch, "") != str(n):          # 쓰기 실패를 삼키므로 다시 읽어 확인
+        raise Refused("기록 DB 를 못 써서 확인 못 했어 — 다시 눌러 줘")
+    return "확인했어"
 
 
 def _pick(rec: dict[str, Any], ch: str, ident: str, op: str, value: str, alive: bool) -> str:
