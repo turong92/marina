@@ -145,6 +145,29 @@ def _transcript_gc(primary: bool) -> None:
         raise
 
 
+_pressuring = threading.Lock()
+
+
+def _disk_pressure(primary: bool) -> None:
+    """빈 자리가 적으면 빌드 산출물부터 치운다. 폴더를 훑으니 따로 스레드에서(_transcript_gc 와 같은 방식)."""
+    if not primary or not _pressuring.acquire(blocking=False):
+        return
+
+    def work() -> None:
+        try:
+            from marina_worktree_gc import pressure_tick
+            pressure_tick(primary)
+        except Exception as exc:
+            _log(f"디스크 압박 정리 실패(무시): {exc!r}")
+        finally:
+            _pressuring.release()
+    try:
+        threading.Thread(target=work, daemon=True, name="marina-disk-pressure").start()
+    except Exception:
+        _pressuring.release()
+        raise
+
+
 _worklogging = threading.Lock()
 
 
@@ -293,10 +316,12 @@ class Loop:
                  primary: Optional[bool] = None, gateway_on: Optional[bool] = None,
                  update: Callable[[bool], None] = _update,
                  stack_idle: Callable[[bool], None] = _stack_idle,
-                 plane_sync: Callable[[bool], None] = _plane_sync) -> None:
+                 plane_sync: Callable[[bool], None] = _plane_sync,
+                 disk_pressure: Callable[[bool], None] = _disk_pressure) -> None:
         self.gateway, self.docker_gc, self.worktree_gc, self.update = gateway, docker_gc, worktree_gc, update
         self.stack_idle = stack_idle
         self.plane_sync = plane_sync
+        self.disk_pressure = disk_pressure
         self.last_plane = float("-inf")
         self.transcript_gc = transcript_gc
         self.worklog = worklog
@@ -344,6 +369,7 @@ class Loop:
         if now - self.started >= GC_BOOT_DELAY_S and now - self.last_stack >= STACK_IDLE_EVERY_S:
             self.last_stack = now
             self._safe("stack-idle", lambda: self.stack_idle(self.primary))
+            self._safe("disk-pressure", lambda: self.disk_pressure(self.primary))
         if now - self.started >= GC_BOOT_DELAY_S and now - self.last_plane >= PLANE_SYNC_EVERY_S:
             self.last_plane = now
             self._safe("plane-sync", lambda: self.plane_sync(self.primary))
@@ -393,7 +419,7 @@ def run_forever() -> int:
             held = inst is not None and inst == hold[0] and now < hold[1]
             # 받는 중(_updating)엔 끝내지 않는다 — 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1)
             if (not _is_dev() and stale_code(HERE, inst) and inst is not None and not held
-                    and not _updating.locked() and not _stack_idling.locked() and not _plane_syncing.locked() and (inst / "marina_runtimed.py").is_file()):
+                    and not _updating.locked() and not _stack_idling.locked() and not _plane_syncing.locked() and not _pressuring.locked() and (inst / "marina_runtimed.py").is_file()):
                 ok, wait = _new_code_ok(inst)
                 if ok:
                     _log(f"플러그인이 업데이트됨({HERE} → {inst}) — 끝내고 새 코드로 다시 뜬다")

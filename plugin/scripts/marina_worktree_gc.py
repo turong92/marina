@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -1121,9 +1122,10 @@ ARTIFACT_NAMES = frozenset({"node_modules", "build", ".next", "dist", ".gradle",
 ARTIFACT_MAX_DEPTH = 4
 
 
-def prune_artifacts(root: Path) -> list[str]:
+def prune_artifacts(root: Path, names: frozenset[str] = ARTIFACT_NAMES, keep=None) -> list[str]:
     """root 안(깊이 4까지)의 **gitignore 된** 산출물 폴더를 지우고 상대경로를 돌려준다. .git·.superpowers·.claude/worktrees 와
-    .git 을 가진 하위 디렉터리(중첩 레포·워크트리) 안은 들어가지 않는다 — 그쪽은 이번엔 건드리지 않는다."""
+    .git 을 가진 하위 디렉터리(중첩 레포·워크트리) 안은 들어가지 않는다 — 그쪽은 이번엔 건드리지 않는다.
+    names 는 지울 이름, keep(폴더) 이 참이면 그 폴더는 남긴다."""
     root = Path(root)
     found: list[str] = []
     for dirpath, dirnames, _ in os.walk(root):
@@ -1134,12 +1136,12 @@ def prune_artifacts(root: Path) -> list[str]:
             continue
         for d in list(dirnames):
             full = os.path.join(dirpath, d)
-            if d in (".git", ".superpowers") or os.path.lexists(os.path.join(full, ".git")) \
+            if d in (".git", ".superpowers", "vendor", "Pods", ".venv", "venv") or os.path.lexists(os.path.join(full, ".git")) \
                     or (d == "worktrees" and os.path.basename(dirpath) == ".claude"):
                 dirnames.remove(d)
             elif d in ARTIFACT_NAMES:
                 dirnames.remove(d)                     # 안으로 안 들어간다(지우거나, 그대로 두거나)
-                if not os.path.islink(full):
+                if d in names and not os.path.islink(full):
                     found.append(os.path.relpath(full, root))
     removed: list[str] = []
     for rel in found:
@@ -1150,6 +1152,8 @@ def prune_artifacts(root: Path) -> list[str]:
         code2, loose = _git(root, "ls-files", "--others", "--exclude-standard", "--", rel)
         if code != 0 or code2 != 0 or tracked.strip() or loose.strip():
             continue                                   # 모르면 보존
+        if keep and keep(root / rel):
+            continue
         shutil.rmtree(root / rel, ignore_errors=True)
         if not (root / rel).exists():                  # 못 지운 건 지운 걸로 세지 않는다
             removed.append(rel)
@@ -1197,6 +1201,172 @@ def prune_idle_artifacts(days: int, roots: list[Path] | None = None, refresh: bo
         if dirs:
             out.append({"root": str(root), "dirs": dirs})
     return out
+
+
+# ── 디스크 압박 ─────────────────────────────────────────────────────────────────
+PRESSURE_NAMES = ARTIFACT_NAMES - {"node_modules"}      # 다시 빌드하면 생기는 것만 — node_modules 는 dev 서버·설치가 걸린다
+PRESSURE_IDLE_S = 2 * 3600
+PRESSURE_EVERY_S = 30 * 60
+PRESSURE_LOOK_S = 5.0
+SWEEP_STATE_FILE = MARINA_HOME / "artifact-sweep.json"
+_pressure_at = 0.0
+
+
+def _written_since(folder: Path, since: float) -> bool:
+    """폴더 안에 since 뒤에 쓴 것이 있나(ctime 도 본다 — 옛 시각을 지닌 채 방금 복사한 것). 못 읽으면 있다고 본다(보존)."""
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    def fresh(path: str) -> bool:
+        st = os.lstat(path)
+        return max(st.st_mtime, st.st_ctime) >= since
+    try:
+        for dirpath, _, files in os.walk(folder, onerror=fail):
+            if fresh(dirpath) or any(fresh(os.path.join(dirpath, f)) for f in files):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _pressure_roots() -> list[Path]:
+    """마리나 워크트리 + 등록 레포와 그 안 중첩 레포(mdc 의 be-api 등)의 바깥 작업 폴더. 메인 체크아웃과 그 안은 뺀다."""
+    from marina_registry import load_projects
+    mains = [Path(p["root"]).resolve() for p in load_projects()]
+    homes = [r / ".claude" / "worktrees" for m in mains for r in [m, *(m / name for name in nested_repos(m))]]
+    out: dict[Path, None] = {Path(p).resolve(): None for p in discover_all_roots(True)}
+    for main in mains:
+        for repo in [main, *(main / name for name in nested_repos(main))]:
+            for item in _stray_listed(repo):
+                path = Path(item["path"]).resolve()
+                inside = any(path == m or m in path.parents for m in mains)
+                if item["bare"] or item["prunable"] or (inside and not any(h in path.parents for h in homes)):
+                    continue
+                out[path] = None
+    return [p for p in out if p.is_dir() and p not in mains and not is_source_checkout(p)]
+
+
+def _mounts() -> list[Path] | None:
+    """떠 있는 로컬 컨테이너가 마운트한 폴더들. 도커가 없거나 꺼져 있으면 None, 모르겠으면(시간 초과 등) 예외."""
+    from marina_state import _bin                      # launchd 의 짧은 PATH 에서도 찾는다
+    try:
+        ids = subprocess.run([_bin("docker"), "ps", "-q"], capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return None
+    if ids.returncode != 0:
+        if re.search(r"cannot connect|failed to connect|unable to start|is the docker daemon running", ids.stderr, re.I):
+            return None
+        raise RuntimeError(f"docker ps 실패: {ids.stderr[-200:]}")
+    if not ids.stdout.split():
+        return []
+    got = subprocess.run([_bin("docker"), "inspect", "-f", "{{range .Mounts}}{{.Source}}\n{{end}}", *ids.stdout.split()],
+                         capture_output=True, text=True, timeout=30)
+    if got.returncode != 0:                            # 그새 꺼진 컨테이너가 있다 — 다음에
+        raise RuntimeError("docker inspect 실패")
+    return [Path(os.path.realpath(re.sub(r"^/host_mnt(?=/)", "", line))) for line in got.stdout.splitlines() if line.strip()]
+
+
+def _nfc(path: Path) -> Path:
+    return Path(unicodedata.normalize("NFC", str(path)))
+
+
+def _mounted(folder: Path, holders: list[Path], mounts: list[Path]) -> bool:
+    """컨테이너가 이 산출물을 보나: 품은 작업 폴더 안을 마운트했거나, 산출물의 윗폴더를 통째로 마운트했다.
+    메인 체크아웃 마운트는 그 안 .claude/worktrees 의 워크트리까지 쓰는 것으로 치지 않는다."""
+    from marina_liveness import _crosses_nested_worktree
+    folder, holders = _nfc(folder), [_nfc(h) for h in holders]
+    for mount in map(_nfc, mounts):
+        if any(mount == h or h in mount.parents for h in holders):
+            return True
+        if mount != Path("/") and mount in folder.parents and not _crosses_nested_worktree(mount, folder):
+            return True
+    return False
+
+
+def _stack_up(root: Path, docker_off: bool) -> bool:
+    """_compose_running 과 같되, 로컬 도커가 꺼져 있으면 로컬 스택은 안 떠 있는 것이다."""
+    from marina_runtime_target import docker_env_for_root
+    if docker_off and not (docker_env_for_root(root, False) or {}).get("DOCKER_HOST"):
+        return False
+    return _compose_running(root)
+
+
+def _busy_text() -> str:
+    """지금 쓰는 경로가 적힌 글: 프로세스 명령줄과 작업 폴더. 하나라도 못 읽으면 예외."""
+    env = {**os.environ, "LC_ALL": "en_US.UTF-8"}      # 없으면 lsof 가 한글 경로를 \\x.. 로 적는다
+    ps = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace", timeout=20, env=env).stdout
+    cwd = subprocess.run(["lsof", "-w", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fn"], capture_output=True, text=True,
+                         errors="replace", timeout=60, env=env).stdout
+    if not ps.strip() or not cwd.strip():
+        raise RuntimeError("ps·lsof 실패")
+    return ps + "\n" + cwd
+
+
+def _swept_at() -> float:
+    try:
+        return float(json.loads(SWEEP_STATE_FILE.read_text(encoding="utf-8"))["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def pressure_tick(primary: bool, now: float | None = None, free_fn=None, roots_fn=None, busy_fn=None, running_fn=None, mounts_fn=None) -> str:
+    """모든 작업 폴더의 안 쓰는 빌드 산출물을 지운다 — 빈 자리가 disk_pressure_gb 아래면 두 시간 쉰 것까지(30분에 한 번까지),
+    넉넉하면 하루 한 번 worktree_artifact_days 넘게 쉰 것만(prune_idle_artifacts 는 마리나 워크트리만 본다).
+    그 폴더나 그것을 품은 작업 폴더를 쓰는 프로세스·컨테이너가 있으면 건너뛴다. *_fn 은 테스트 이음매."""
+    global _pressure_at
+    import marina_docker_gc as dgc
+    now = time.time() if now is None else now
+    policy = dgc.load_policy()
+    if not primary or not policy.get("enabled", True):
+        return "skipped:off"
+    limit, days = int(policy.get("disk_pressure_gb") or 0), int(policy.get("worktree_artifact_days") or 0)
+    free_fn = free_fn or (lambda: shutil.disk_usage(str(MARINA_HOME)).free)
+    before = free_fn()
+    short = before < limit * 1024 ** 3
+    if not (now - _pressure_at >= PRESSURE_EVERY_S if short else days > 0 and now - _swept_at() >= 86400):
+        return "skipped:ok"
+    busy_fn, running_fn, mounts_fn = busy_fn or _busy_text, running_fn or _stack_up, mounts_fn or _mounts
+    since = now - (PRESSURE_IDLE_S if short else days * 86400)
+    stamp = datetime.fromtimestamp(now, timezone.utc).astimezone().isoformat(timespec="seconds")
+    try:
+        busy_fn()
+        docker_off = mounts_fn() is None               # 못 읽는 상태면 시작도 안 한다
+        roots = (roots_fn or _pressure_roots)()
+        dirs = cleaned = 0
+        seen: dict[str, Any] = {"at": float("-inf")}
+        stacks: dict[Path, bool] = {}
+        for root in roots:
+            holders = [r for r in roots if r == root or r in root.parents]      # 스택은 W 에서 뜨고 산출물은 W/be-api 에 있다
+
+            def keep(folder: Path) -> bool:
+                if _written_since(folder, since):
+                    return True
+                for h in holders:                      # 도커에 묻는 값이 비싸 지울 게 있는 곳만, 한 곳에 한 번
+                    if h not in stacks:
+                        stacks[h] = running_fn(h, docker_off)
+                    if stacks[h]:
+                        return True
+                if time.monotonic() - seen["at"] > PRESSURE_LOOK_S:      # 지우기 직전에 새로 본다(산출물이 천 개라 몇 초는 같이 쓴다)
+                    text, mounts = unicodedata.normalize("NFC", busy_fn()), mounts_fn() or []
+                    seen.update(at=time.monotonic(), text=text, mounts=mounts)
+                text = seen["text"]
+                if _mounted(folder, holders, seen["mounts"]):
+                    return True
+                return any(re.search(re.escape(unicodedata.normalize("NFC", str(h))) + r"(?![\w.\-])", text) for h in holders)
+            try:
+                gone = prune_artifacts(root, PRESSURE_NAMES, keep=keep)
+            except Exception:
+                continue                               # 모르면 보존, 나머지는 계속
+            dirs, cleaned = dirs + len(gone), cleaned + bool(gone)
+        if short:
+            _pressure_at = now
+        SWEEP_STATE_FILE.write_text(json.dumps({"at": now}), encoding="utf-8")
+        dgc._append_log(f"{stamp} worktree  {'pressure' if short else 'sweep'} {dirs} dirs/{cleaned} worktrees  "
+                        f"free {before / 1024 ** 3:.0f}GB → {free_fn() / 1024 ** 3:.0f}GB (기준 {limit}GB)")
+        return f"ran:{dirs}"
+    except Exception as exc:
+        dgc._append_log(f"{stamp} worktree  pressure FAILED {exc}")
+        return f"failed:{exc}"
 
 
 def _auto_state() -> dict[str, Any]:

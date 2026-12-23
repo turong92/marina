@@ -296,7 +296,7 @@ assert wg.prune_idle_artifacts(2, roots=[repo], running_fn=run_boom) == [] and (
 # 기본 판정(_compose_running): docker ps 를 직접 물어 running 이 있으면 True, 0개면 False, **조회 실패는 예외**(=건너뜀)
 import marina_compose_svc, marina_cache, marina_runtime_target, subprocess
 marina_cache.compose_project_name_for = lambda root: "proj-x"
-marina_runtime_target.docker_env_for_root = lambda root: {}
+marina_runtime_target.docker_env_for_root = lambda root, *a, **k: {}
 asked = []
 def ps_ok(out):
     def f(argv, cwd, env, timeout): asked.append(argv); return out
@@ -388,6 +388,64 @@ wg.AUTO_MAX_PER_RUN = 7
 wg.auto_tick(3900, now=NOW + 20 * 86400, primary=True, plan_fn=lambda *a, **k: many, remove_fn=rm_all)
 assert picked == [40, 7], picked
 print("ok artifacts")
+
+# 디스크 압박: 두 시간 쉰 빌드 산출물만. ctime 은 못 돌리니 '지금'을 앞으로 옮겨 쉰 시간을 만든다
+import subprocess, tempfile, time
+import marina_registry
+T = Path(tempfile.mkdtemp()).resolve()
+def git(where, *a):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *a], check=True, capture_output=True)
+def repo_at(path):
+    path.mkdir(parents=True); git(path, "init", "-q")
+    (path / ".gitignore").write_text("build/\nnode_modules/\nvendor/\n.claude/\nbe-api/\n"); git(path, "add", "."); git(path, "commit", "-qm", "x")
+def fill(root):
+    for rel in ("build/libs/app.jar", "node_modules/a.js", "vendor/x/build/k"):
+        (root / rel).parent.mkdir(parents=True); (root / rel).write_text("x")
+    return root / "build"
+main, api = T / "main", T / "main/be-api"
+repo_at(main); repo_at(api)
+W, stray, inner = main / ".claude/worktrees/W", T / "api-wt/한글", main / "sub"
+git(main, "worktree", "add", "-q", str(W)); git(api, "worktree", "add", "-q", str(W / "be-api")); git(api, "worktree", "add", "-q", str(stray))
+git(api, "worktree", "add", "-q", str(inner))
+nested = fill(W / "be-api"); out = fill(stray); kept = [fill(main), fill(api), fill(inner)]
+marina_registry.load_projects = lambda: [{"id": "m", "root": main, "subrepos": []}]
+wg.discover_all_roots = lambda *a, **k: [W]
+wg.is_source_checkout = lambda p: False
+assert set(wg._pressure_roots()) == {W, W / "be-api", stray}, "메인 체크아웃과 그 안은 뺀다"
+dgc.set_policy("worktree_artifact_days", 2)
+G, NOW2 = 1024 ** 3, time.time()
+def tick(free, hours, busy="", primary=True, up=(), mounts=()):
+    return wg.pressure_tick(primary, now=NOW2 + hours * 3600, free_fn=lambda: free * G, busy_fn=lambda: busy, running_fn=lambda r, off: r in up, mounts_fn=lambda: list(mounts))
+assert dgc.load_policy()["disk_pressure_gb"] == 40
+assert tick(1, 3, primary=False) == "skipped:off"
+assert tick(1, 1) == "ran:0", "방금 쓴 것(ctime)은 남긴다"
+assert tick(1, 1.1) == "skipped:ok", "30분에 한 번"
+def boom(): raise RuntimeError("lsof")
+assert wg.pressure_tick(True, now=NOW2 + 3 * 3600, free_fn=lambda: G, busy_fn=boom, mounts_fn=lambda: []).startswith("failed") and out.exists(), "누가 쓰는지 모르면 안 지운다"
+assert tick(1, 3, busy=f"n{W}\nn{stray}/x\n") == "ran:0" and nested.exists() and out.exists(), "품은 폴더에서 뜬 서버도 쓰는 중"
+M = wg._mounted
+assert M(out, [stray], [T]) and M(out, [stray], [stray / "build/libs"]) and not M(out, [stray], [Path("/"), T / "api-w"])
+assert not M(nested, [W, W / "be-api"], [main]) and M(nested, [W, W / "be-api"], [W / "src"]), "메인 마운트는 워크트리를 쓰는 게 아니다"
+assert tick(1, 3.6, mounts=[T / "api-wt", W]) == "ran:0" and nested.exists() and out.exists()
+# 도커: 꺼짐 = None(로컬 스택도 안 떠 있음), 그 밖의 실패 = 예외
+import marina_state, os
+fake = T / "docker"; marina_state._bin = lambda name: str(fake)
+def docker(body): fake.write_text("#!/bin/sh\n" + body); fake.chmod(0o755)
+docker('echo "failed to connect to the docker API at unix:///x/docker.sock" >&2; exit 1\n')
+assert wg._mounts() is None and wg._stack_up(W, True) is False
+docker('echo "permission denied" >&2; exit 1\n')
+try: wg._mounts(); raise SystemExit("모르는 실패는 예외여야 한다")
+except RuntimeError: pass
+(T / "link").symlink_to(T / "api-wt")
+docker(f'[ "$1" = ps ] && echo c1 || printf "%s\\n\\n" "/host_mnt{T}/link"\n')
+assert wg._mounts() == [T / "api-wt"], wg._mounts()
+assert tick(1, 4.5, busy=f"n{T}\nn{stray}-other\n", up=[W]) == "ran:1" and nested.exists() and not out.exists()
+assert (stray / "node_modules/a.js").exists() and (stray / "vendor/x/build/k").exists()
+assert tick(100, 5) == "skipped:ok", "넉넉하면 하루 한 번"
+assert tick(100, 30) == "ran:0" and nested.exists(), "넉넉하면 이틀 쉰 것만"
+assert tick(100, 55) == "ran:1" and not nested.exists() and all(k.exists() for k in kept)
+assert "worktree  pressure 1 dirs/1 worktrees" in dgc.LOG_FILE.read_text() and "worktree  sweep 1 dirs" in dgc.LOG_FILE.read_text()
+print("ok pressure")
 PY
 
 # ── 마리나 밖 작업 폴더(stray) — 등록 프로젝트 레포의 `git worktree list` 에 있지만 .claude/worktrees/ 밖(형 2026-12-17) ──

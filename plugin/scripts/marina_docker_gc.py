@@ -78,6 +78,9 @@ DEFAULT_POLICY: dict[str, Any] = {
     "worktree_auto_days": 7,
     # 2026-11-30 디스크 압박: 2일 쉰 워크트리의 추적 안 된 빌드 산출물(node_modules·build 등)만 지운다(0 = 끔).
     "worktree_artifact_days": 2,
+    # 2026-12-23 맥미니 디스크 0: 작업 폴더 118개의 build 45GB 가 이틀 안에 쌓였다. 빈 자리가 이 GB 아래면 날짜를 안 기다리고
+    # 두 시간 쉰 빌드 산출물을 지운다(node_modules 제외, 0 = 이것만 끔 — 하루 한 번 정리는 worktree_artifact_days).
+    "disk_pressure_gb": 40,
     # agent-* (서브에이전트 isolation 워크트리) 는 유휴 기준을 이 값으로(0 = worktree_auto_days 그대로).
     "worktree_agent_days": 2,
     # 2026-12-04 빌드 박스 두 번 멈춤: 방 없는 워크트리(서브에이전트)의 스택이 안 내려져 쌓였다. 마지막 활동 후 이 분 넘게 쉰
@@ -98,6 +101,7 @@ _POLICY_TYPES: dict[str, str] = {
     "orphan_worktree_days": "int",
     "worktree_auto_days": "int",
     "worktree_artifact_days": "int",
+    "disk_pressure_gb": "int",
     "worktree_agent_days": "int",
     "stack_idle_minutes": "int",
     "stack_idle_pressure_minutes": "int",
