@@ -720,6 +720,54 @@ def meta_get(key: str, default: str = "") -> str:
         c.close()
 
 
+# ── 홈 화면(marina_modori_home)
+SEEN = "modori:seen:"      # + 채널 id → 형이 '확인했어요' 한 답의 줄 번호
+
+
+@_safe(dict)
+def home_rows(rooms: list[str], keys: list[str]) -> dict[str, Any]:
+    """홈이 한 번에 읽는 것 — owners(방→형의 마지막 글 줄 번호)·replies(방→마지막 답 줄)·seen(방→번호)·cards(key→줄+허브 글 id)."""
+    c = _open()
+    if c is None:
+        return {}
+    try:
+        marks = ",".join("?" * len(rooms))
+        last = c.execute(f"SELECT room,kind,MAX(id) FROM lines WHERE room IN ({marks}) AND kind IN ('owner','reply') "
+                         "AND key NOT LIKE '%:f' GROUP BY room,kind", rooms).fetchall()      # ':f' = 늦게 온 첨부 줄
+        ids = [r[2] for r in last if r[1] == "reply"]
+        replies = c.execute(f"SELECT id,room,at,text FROM lines WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        cards = c.execute("SELECT l.key,l.at,l.text,l.data,o.remote_id FROM lines l "
+                          "LEFT JOIN outbox o ON o.outlet='modori' AND o.line=l.id "
+                          f"WHERE l.key IN ({','.join('?' * len(keys))})", keys).fetchall()
+        seen = c.execute("SELECT key,value FROM meta WHERE substr(key,1,?)=?", (len(SEEN), SEEN)).fetchall()
+    finally:
+        c.close()
+    return {"owners": {r[0]: r[2] for r in last if r[1] == "owner"},
+            "replies": {r["room"]: dict(r) for r in replies},
+            "cards": {r["key"]: dict(r, data=json.loads(r["data"] or "{}")) for r in cards},
+            "seen": {r[0][len(SEEN):]: int(r[1]) for r in seen}}
+
+
+@_safe(dict)
+def route_rows(rooms: list[str], until: float, skip: str, n: int = 6,
+               kinds: tuple[str, ...] = ("owner", "reply")) -> dict[str, list[dict[str, Any]]]:
+    """task.route 가 모델에 보일 것 — 방 → until 앞의 형 글·방 답 마지막 n 개 [{kind, at, text}](옛것부터). skip 으로 시작하는 글은 뺀다."""
+    c = _open()
+    if c is None:
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    try:
+        for room in rooms:
+            rows = c.execute("SELECT kind,at,text FROM lines WHERE room=? AND kind IN (%s) AND key NOT LIKE '%%:f' AND at<? "
+                             "AND substr(text,1,?)!=? ORDER BY id DESC LIMIT ?" % ",".join("?" * len(kinds)),
+                             (room, *kinds, until, len(skip), skip, n)).fetchall()
+            if rows:
+                out[room] = [{"kind": r["kind"], "at": r["at"], "text": r["text"]} for r in reversed(rows)]
+    finally:
+        c.close()
+    return out
+
+
 # ── 형의 글·방의 답
 @_safe(None)
 def record_prompt(rec: dict[str, Any], prompt: str, sid: str = "") -> None:

@@ -626,11 +626,14 @@ def ensure(bridge: "Bridge | None") -> "Bridge | None":
     if bridge and not bridge.stopping.is_set() and not all(t.is_alive() for t in bridge.loops):
         _log("멈춘 스레드가 있어 다시 띄운다")
         bridge.stopping.set()                   # 하나만 죽어도 한쪽 길이 조용히 끊긴다 — 남은 것이 끝나면 새로 띄운다
+    old = None
     if bridge and bridge.stopping.is_set():
         if alive:
             return bridge                       # 옛 스레드가 끝나기 전에 새로 띄우면 같은 글을 두 곳에서 본다
-        bridge = None
+        old, bridge = bridge, None
     if bridge is None:
         bridge = Bridge()
+        if old:     # 아직 도는 조작이 있다 — cursor 가 그 앞에 남아야 그새 봇이 죽어도 '확인 못 함'으로 바뀐다
+            bridge.inflight, bridge.lock = old.inflight, old.lock
         bridge.start()
     return bridge

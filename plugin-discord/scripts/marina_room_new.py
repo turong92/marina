@@ -348,22 +348,28 @@ def _branches(project: str) -> "set[str]":
     return out
 
 
+def ask_small(prompt: str, timeout: float, model: str = "haiku") -> str:
+    """작은 모델에 한 번 — 깨끗한 env, 도구·설정·세션 저장 없음, 빈 폴더. 글은 stdin 으로(명령줄에 안 남게).
+    실패·시간 초과면 빈 값."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"      # 형의 claude.ai 커넥터를 끈다(chat_env 와 같게)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run(["claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+                                "--no-session-persistence"],
+                               input=prompt, capture_output=True, text=True, timeout=timeout, env=env, cwd=tmp)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ""
+    return (r.stdout or "") if r.returncode == 0 else ""
+
+
 def suggest_slug(text: str) -> str:
     """haiku 로 영문 slug 한 번(깨끗한 env, 20초). 실패·형식 불일치면 task-MMDD-HHMM."""
     fallback = time.strftime("task-%m%d-%H%M")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
-    env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"      # 형의 claude.ai 커넥터를 끈다(chat_env 와 같게)
     prompt = ("아래 작업을 나타내는 짧은 영어 이름을 하나만 답해. 영문 소문자·숫자·하이픈만, 40자 이내, 다른 말은 쓰지 마.\n"
               "예: refund-bug-fix\n\n작업: " + text)
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            r = subprocess.run(["claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-                                "--no-session-persistence", prompt],
-                               capture_output=True, text=True, timeout=20, env=env, cwd=tmp)
-    except (OSError, subprocess.SubprocessError):
-        return fallback
-    lines = (r.stdout or "").strip().splitlines()
-    cand = lines[0].strip().strip("`'\"").lower() if r.returncode == 0 and lines else ""
+    lines = ask_small(prompt, 20).strip().splitlines()
+    cand = lines[0].strip().strip("`'\"").lower() if lines else ""
     return cand if mrt._SLUG.fullmatch(cand) and cand not in RESERVED_SLUGS else fallback
 
 

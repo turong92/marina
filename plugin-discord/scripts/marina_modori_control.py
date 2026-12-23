@@ -28,6 +28,9 @@ import marina_discord_renew as mr
 KINDS = ("control", "task.new")
 KEY = "modori:ctl:"              # + clientId → {"state","message","room"}
 APPLY = "modori:apply"           # model·effort 를 바꿨는데 일하는 중이라 다시 띄우기를 미룬 방(채널 id → clientId)
+SLEEP = "modori:sleep"           # task.move 로 비운 새 방 — 쉬는 대로 재운다(채널 id → 그 전에는 안 재우는 시각)
+SLEEP_AFTER_S = 60.0             # 알림 글을 읽기 시작할 틈
+ROUTE_OPS = ("task.route", "task.move")
 MAX_AGE = 600.0
 _live: set[str] = set()          # 이 프로세스에서 지금 돌고 있는 것
 _threads: list[threading.Thread] = []
@@ -59,8 +62,9 @@ def _save(cid: str, value: str) -> bool:
     return True
 
 
-def _put(cid: str, state: str, message: str, room: Optional[str]) -> bool:
-    return _save(cid, json.dumps({"state": state, "message": message, "room": room}, ensure_ascii=False))
+def _put(cid: str, state: str, message: str, room: Optional[str], route: Optional[dict] = None) -> bool:
+    return _save(cid, json.dumps(dict({"state": state, "message": message, "room": room},
+                                      **({"route": route} if route else {})), ensure_ascii=False))
 
 
 def _room_id(e: dict[str, Any]) -> Optional[str]:
@@ -86,12 +90,12 @@ def accept(e: dict[str, Any], ident: str) -> Optional[bool]:
 
 
 def _finish(bridge: Any, e: dict[str, Any], ident: str, ok: bool, message: str) -> None:
-    _put(ident, "ok" if ok else "failed", message, _room_id(e))
+    _put(ident, "ok" if ok else "failed", message, _room_id(e), e.get("_route"))
     _live.discard(ident)
     with bridge.lock:
         bridge.inflight.discard(int(e.get("seq") or 0))
     room = _room_id(e)
-    if room:
+    if room and e.get("op") != "seen":
         bridge._note(room[len("room-"):], ident, ("⚙️ " if ok else "⚠️ ") + message)
 
 
@@ -118,17 +122,23 @@ def run(bridge: Any, e: dict[str, Any], ident: str) -> None:
         return
 
     new = e.get("kind") == "task.new" or e.get("op") == "task.new"
+    routed = str(e.get("op")) if e.get("op") in ROUTE_OPS else ""
 
     def go() -> None:
         try:
-            _finish(bridge, e, ident, True, _new_task(bridge, e, ident) if new else _execute(e, ident))
+            if routed:
+                import marina_modori_route as mrt
+                message = (mrt.route if routed == "task.route" else mrt.move)(bridge, e, ident)
+            else:
+                message = _new_task(bridge, e, ident) if new else _execute(e, ident)
+            _finish(bridge, e, ident, True, message)
         except (Refused, mst.SessionError) as exc:
             _finish(bridge, e, ident, False, str(exc)[:300])
         except Exception as exc:
             print(f"modori control {ident}: {exc!r}")
             _finish(bridge, e, ident, False, f"못 했어 — {exc}"[:300])
 
-    if new or e.get("op") == "compact":
+    if new or routed or e.get("op") == "compact":
         t = threading.Thread(target=go, daemon=True)
         _threads[:] = [x for x in _threads if x.is_alive()] + [t]
         t.start()
@@ -210,6 +220,8 @@ def _execute(e: dict[str, Any], ident: str) -> str:
     if not rec:
         raise Refused("이 방은 모도리 대화가 꺼져 있어")
     op, value = str(e.get("op") or ""), str(e.get("value") or "")
+    if op == "seen":                     # 자는 방도 되고 대화에 줄을 안 남긴다
+        return _seen(ch, value)
     alive = ms.tmux_alive(str(rec.get("tmux") or ""))
     if op not in ops(rec, alive):
         why = "이미 켜져 있어" if op == "wake" and alive else None
@@ -240,12 +252,27 @@ def _execute(e: dict[str, Any], ident: str) -> str:
             why = mdr.restart_blockers(rec)
             if why:
                 raise Refused("일하는 중이라 안 재웠어: " + ", ".join(why))
-            mrl.cli_stop(types.SimpleNamespace(ref=ref))
+            _stop(rec)
             return "재웠어"
         started = ms.start_with_launch_env(ref, sd) if ms.launched_by() == "daemon" else ms.cmd_start(ref)
         if started[1]:
             raise Refused("못 깨웠어: " + "; ".join(started[1]))
         return "깨웠어"
+
+
+def _stop(rec: dict[str, Any]) -> None:
+    mrl.cli_stop(types.SimpleNamespace(ref=f"{rec.get('project')}/{rec.get('task')}"))
+
+
+def _seen(ch: str, value: str) -> str:
+    """홈의 '확인했어요' — 본 답의 줄 번호. 뒤로 가지 않는다(같은 방 조작은 한 줄로 서서 겹치지 않는다)."""
+    if not re.fullmatch(r"[0-9]{1,18}", value):
+        raise Refused("확인할 줄 번호가 아니야")
+    n = max(int(value), int(mj.meta_get(mj.SEEN + ch, "") or 0))
+    mj.meta_set(mj.SEEN + ch, str(n))
+    if mj.meta_get(mj.SEEN + ch, "") != str(n):          # 쓰기 실패를 삼키므로 다시 읽어 확인
+        raise Refused("기록 DB 를 못 써서 확인 못 했어 — 다시 눌러 줘")
+    return "확인했어"
 
 
 def _pick(rec: dict[str, Any], ch: str, ident: str, op: str, value: str, alive: bool) -> str:
@@ -275,6 +302,51 @@ def _account(rec: dict[str, Any], ch: str, ident: str, value: str, alive: bool) 
     return f"계정: {label} — 쉬는 대로 다시 띄워서 적용할게(대화는 이어져)"
 
 
+# ── 쉬는 대로 재우기(task.move 가 비운 방) ──
+def _sleeping() -> dict[str, list[float]]:
+    """채널 → [이 뒤에 형 글이 있으면 취소, 이 전에는 안 재움]."""
+    try:
+        return json.loads(mj.meta_get(SLEEP, "") or "{}")
+    except ValueError:
+        return {}
+
+
+def sleep_later(ch: str, on: bool = True, since: Optional[float] = None) -> None:
+    """on=False 는 그 방에 새 일이 들어가 예약을 푸는 것."""
+    with _apply_lock:
+        items = _sleeping()
+        if on:
+            items[ch] = [since or time.time(), time.time() + SLEEP_AFTER_S]
+        elif items.pop(ch, None) is None:
+            return
+        mj.meta_set(SLEEP, json.dumps(items))
+
+
+def _sleep_idle() -> None:
+    due = {ch: since for ch, (since, after) in _sleeping().items() if time.time() >= after}
+    if not due:
+        return
+    import marina_modori_bridge
+    import marina_modori_route
+    rooms = marina_modori_bridge._rooms()
+    for ch, since in due.items():
+        said = mj.route_rows([ch], time.time() + 1, marina_modori_route.NOTICE_HEAD, 1, ("owner",)).get(ch) or []
+        if any(x["at"] > since for x in said):
+            sleep_later(ch, False)          # 예약 뒤에 형이 다시 썼다 — 쓰는 방은 안 재운다
+            continue
+        rec = rooms.get(ch)
+        if rec and ms.tmux_alive(str(rec.get("tmux") or "")):
+            with ms.room_lock(Path(str(rec.get("stateDir") or "/nonexistent")), wait=0) as got:
+                if not got or mdr.restart_blockers(rec):
+                    continue
+                try:
+                    _stop(rec)
+                except mst.SessionError as exc:
+                    print(f"modori sleep {ch}: {exc}")
+                    continue
+        sleep_later(ch, False)
+
+
 # ── 미룬 다시 띄우기 ──
 def _pending() -> dict[str, str]:
     try:
@@ -296,6 +368,9 @@ def apply_pending(bridge: Any) -> None:
     """쉬는 방만 이어서 다시 띄운다. 그새 잠든 방은 다음 기동에 저절로 적용된다. 못 적은 결과도 여기서 다시 적는다."""
     for cid, value in list(_unsaved.items()):
         _save(cid, value)
+    import marina_modori_route
+    marina_modori_route.flush()
+    _sleep_idle()
     if not _pending():
         return
     import marina_modori_bridge
@@ -426,12 +501,16 @@ def _room_row(ch: str, rec: dict[str, Any]) -> dict[str, Any]:
             "alive": alive, "ops": ops(rec, alive, wait=0.0)}
 
 
+def projects() -> list[str]:
+    try:
+        rows = json.loads((mst.marina_home() / "projects.json").read_text(encoding="utf-8")).get("projects") or []
+    except (OSError, ValueError):
+        return []
+    return [str(p["id"]) for p in rows if isinstance(p, dict) and p.get("id")]
+
+
 def options() -> dict[str, Any]:
     import marina_modori_bridge
-    try:
-        projects = json.loads((mst.marina_home() / "projects.json").read_text(encoding="utf-8")).get("projects") or []
-    except (OSError, ValueError):
-        projects = []
     for name in _READERS:
         _catalog(name)                                       # 셋을 함께 읽기 시작
     deadline = time.time() + 0.6                             # 처음 한 번만 — 앱은 1초 안에 답을 기다린다
@@ -439,7 +518,10 @@ def options() -> dict[str, Any]:
     for name in _READERS:
         have = _catalog(name, wait=max(0.0, deadline - time.time()))
         engines.append({"id": name, "title": TITLES[name], **have})
-    return {"projects": [{"id": p["id"], "title": p["id"]} for p in projects if isinstance(p, dict) and p.get("id")],
+    import marina_modori_route
+    movable = set(marina_modori_route.projects())            # "route" = task.route·task.move 가 보낼 수 있는 곳
+    return {"projects": [{"id": p, "title": p, "route": p in movable} for p in projects()],
             "engines": engines,
             "accounts": [{"id": a, "label": ms.account_label(a)} for a in ms.accounts()],
-            "rooms": [_room_row(ch, rec) for ch, rec in marina_modori_bridge._rooms().items() if not rec.get("archived")]}
+            "rooms": [dict(_room_row(ch, rec), route=bool(mst._is_dev_room(rec)))
+                      for ch, rec in marina_modori_bridge._rooms().items() if not rec.get("archived")]}

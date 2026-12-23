@@ -5,6 +5,8 @@ marina_journal
 marina_modori_reply
 marina_modori_bridge
 marina_modori_control
+marina_modori_home
+marina_modori_route
 marina_discord_outbox
 marina_code_server
 marina_discord_bot

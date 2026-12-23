@@ -81,7 +81,8 @@ def pending_asks(items: "list[dict[str, Any]] | None" = None) -> list[dict[str, 
         for i, q in enumerate(st["questions"]):
             done = i < len(answers) and answers[i] is not None
             qs.append({"n": i + 1, "question": str(q.get("question") or ""), "multi": bool(q.get("multiSelect")), "answered": done,
-                       "options": [str(o.get("label") or "") for o in ask._opts(q)]})
+                       "options": [str(o.get("label") or "") for o in ask._opts(q)],
+                       "details": [str(o.get("description") or "") for o in ask._opts(q)]})
         out.append({"room": _name(rec), "msg": str(st["msg"]), "questions": qs})
     return out
 
