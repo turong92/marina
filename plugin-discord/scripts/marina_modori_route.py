@@ -20,9 +20,11 @@ import marina_modori_home as home
 import marina_modori_reply as mr
 
 ASK_S = 25.0
+MODEL = "sonnet"
 SURE = 0.7
 ACTIVE_S = 7 * 86400.0
 MAX_ROOMS = 30
+TALK_CHARS = 350         # 후보마다 최근 대화 여섯 줄, 한 줄 이만큼
 TEXT_MAX = 3000          # 판단에 보이는 형 글
 NOTICE_HEAD = '방금 시킨 "'       # 옮김 알림 — 후보 설명에서 뺀다(그 글이 옛 방으로 다시 끌어당긴다)
 NOTICE = NOTICE_HEAD + '{}"은 다른 방으로 옮겼어. 그 일로 하던 게 있으면 멈추고, 바꾼 건 되돌리지 말고 그대로 둬.'
@@ -49,7 +51,7 @@ sure 는 0~1 — 조금이라도 헷갈리면 0.7 아래로.
 
 def ask_model(prompt: str) -> str:
     """시험·측정이 갈아 끼우는 자리."""
-    return marina_room_new.ask_small(prompt, ASK_S)
+    return marina_room_new.ask_small(prompt, ASK_S, MODEL)
 
 
 def _short(text: Any, n: int = 150) -> str:
@@ -62,14 +64,14 @@ def candidates(rooms: dict[str, dict[str, Any]], busy: "set[str]", now: float) -
     rows = mj.route_rows(list(rooms), now, NOTICE_HEAD) if rooms else {}
     out = []
     for ch, rec in rooms.items():
-        last = rows.get(ch) or {}
-        at = max([float(x["at"]) for x in last.values()] + [float(rec.get("createdAt") or 0)])
+        last = rows.get(ch) or []
+        at = spoke = max([float(x["at"]) for x in last] + [float(rec.get("createdAt") or 0)])
         if ch in busy:
             at = now
         if at > now - ACTIVE_S:
             out.append((at, ch, dict(home._who(ch, rec), name=br._name(rec), working=ch in busy,
-                                     owner=_short((last.get("owner") or {}).get("text", "")),
-                                     reply=_short((last.get("reply") or {}).get("text", "")))))
+                                     ago=max(0, int((now - spoke) / 60)),
+                                     talk=[("형: " if x["kind"] == "owner" else "방: ") + _short(x["text"], TALK_CHARS) for x in last])))
     return [row for _, _, row in sorted(out, key=lambda x: x[:2], reverse=True)[:MAX_ROOMS]]
 
 
@@ -81,7 +83,7 @@ def decide(text: str, rows: list[dict[str, Any]], names: list[str]) -> dict[str,
     """{"how": room|new|ask|say, "rooms": [후보 행…], "project": str}. 모델이 실패하거나 이상한 답이면 ask."""
     data = {"프로젝트": names,
             "후보": [{"번호": i + 1, "이름": r["name"], "제목": r["title"], "프로젝트": r["project"], "일하는 중": r["working"],
-                    "마지막 형 글": r["owner"], "마지막 답": r["reply"]} for i, r in enumerate(rows)],
+                    "마지막 대화가 몇 분 전": r["ago"], "최근 대화": r["talk"]} for i, r in enumerate(rows)],
             "새 글": text[:TEXT_MAX]}
     raw = ask_model(PROMPT.format(json.dumps(data, ensure_ascii=False, indent=1).replace("<", "\\u003c")))
     try:

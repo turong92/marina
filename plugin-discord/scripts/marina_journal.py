@@ -749,21 +749,20 @@ def home_rows(rooms: list[str], keys: list[str]) -> dict[str, Any]:
 
 
 @_safe(dict)
-def route_rows(rooms: list[str], until: float, skip: str) -> dict[str, dict[str, Any]]:
-    """task.route 가 모델에 보일 것 — 방 → {"owner"|"reply": {at, text}}(until 앞의 마지막 것). skip 으로 시작하는 글은 뺀다."""
+def route_rows(rooms: list[str], until: float, skip: str, n: int = 6) -> dict[str, list[dict[str, Any]]]:
+    """task.route 가 모델에 보일 것 — 방 → until 앞의 형 글·방 답 마지막 n 개 [{kind, at, text}](옛것부터). skip 으로 시작하는 글은 뺀다."""
     c = _open()
     if c is None:
         return {}
+    out: dict[str, list[dict[str, Any]]] = {}
     try:
-        ids = [r[0] for r in c.execute(
-            f"SELECT MAX(id) FROM lines WHERE room IN ({','.join('?' * len(rooms))}) AND kind IN ('owner','reply') "
-            "AND key NOT LIKE '%:f' AND at<? AND substr(text,1,?)!=? GROUP BY room,kind", [*rooms, until, len(skip), skip])]
-        rows = c.execute(f"SELECT room,kind,at,text FROM lines WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        for room in rooms:
+            rows = c.execute("SELECT kind,at,text FROM lines WHERE room=? AND kind IN ('owner','reply') AND key NOT LIKE '%:f' AND at<? "
+                             "AND substr(text,1,?)!=? ORDER BY id DESC LIMIT ?", (room, until, len(skip), skip, n)).fetchall()
+            if rows:
+                out[room] = [{"kind": r["kind"], "at": r["at"], "text": r["text"]} for r in reversed(rows)]
     finally:
         c.close()
-    out: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        out.setdefault(r["room"], {})[r["kind"]] = {"at": r["at"], "text": r["text"]}
     return out
 
 

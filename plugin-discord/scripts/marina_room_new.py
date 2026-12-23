@@ -348,14 +348,14 @@ def _branches(project: str) -> "set[str]":
     return out
 
 
-def ask_small(prompt: str, timeout: float) -> str:
-    """작은 모델(haiku)에 한 번 — 깨끗한 env, 도구·설정·세션 저장 없음, 빈 폴더. 글은 stdin 으로(명령줄에 안 남게).
+def ask_small(prompt: str, timeout: float, model: str = "haiku") -> str:
+    """작은 모델에 한 번 — 깨끗한 env, 도구·설정·세션 저장 없음, 빈 폴더. 글은 stdin 으로(명령줄에 안 남게).
     실패·시간 초과면 빈 값."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
     env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"      # 형의 claude.ai 커넥터를 끈다(chat_env 와 같게)
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            r = subprocess.run(["claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+            r = subprocess.run(["claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
                                 "--no-session-persistence"],
                                input=prompt, capture_output=True, text=True, timeout=timeout, env=env, cwd=tmp)
     except (OSError, subprocess.SubprocessError, UnicodeError):
