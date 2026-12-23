@@ -254,6 +254,7 @@ check(got["state"] == "failed" and not told, f"모르는 from: {got} {told}")
 
 # 방 → 방: 새 곳 먼저, 그다음 옛 방에 알림
 (sd["102"] / "question.json").unlink()
+alive.add("101")                                            # 자는 방에는 안 알린다
 got = do_move("m5", "r1", "room-102")
 check(got["state"] == "ok" and [t[0] for t in told] == ["proj/b", "proj/a"], f"순서: {got} {told}")
 check(told[1][1] == "방금 시킨 \"결제 버튼 색도 바꿔\"은 다른 방으로 옮겼어. 그 일로 하던 게 있으면 멈추고, 바꾼 건 되돌리지 말고 그대로 둬.", f"알림 글: {told[1][1]}")
@@ -271,13 +272,14 @@ tell_error.clear()
 
 # route 가 만든 새 방에서 옮기면 쉬는 대로 재운다
 told.clear()
+alive.add("900")
 got = do_move("m7", "n1", "room-101")
 check(got["state"] == "ok" and [t[0] for t in told] == ["proj/a", "other/job-0"], f"새 방에서 옮기기: {got} {told}")
 check(list(mc._sleeping()) == ["900"], f"재울 예약: {mc._sleeping()}")
-alive.add("900")
 mc.apply_pending(bridge)
 check(not stopped, "알림을 읽기도 전에 재우면 안 된다")
-mj.meta_set(mc.SLEEP, json.dumps({"900": time.time() - 1}))
+mc.SLEEP_AFTER_S = 0.0
+mj.meta_set(mc.SLEEP, json.dumps({"900": time.time()}))
 busy.add("900")
 mc.apply_pending(bridge)
 check(not stopped and mc._sleeping(), "일하는 중이면 두고 본다")
@@ -348,6 +350,110 @@ mc.join()
 states = [mc.stored(c)["state"] for c in ("o2", "o3")]
 check(states == ["ok", "failed"] and len(told) == 1, f"겹친 옮기기: {states} {told}")
 mr.tell = fake_tell
+
+# ── 전달 뒤 기록이 실패해도 failed 로 만들지 않고 나중에 다시 적는다
+import marina_modori_home as home
+
+alive.clear()
+real_set, broken = mj.meta_set, []
+mj.meta_set = lambda k, v: None if broken and k == home.ROUTES else real_set(k, v)
+
+
+def breaking_tell(ref, message, **kw):
+    broken.append(1)                                        # 전달된 순간부터 기록이 안 써진다
+    return fake_tell(ref, message, **kw)
+
+
+def row(cid):
+    return next(r for r in json.loads(mj.meta_get(home.ROUTES, "[]")) if r["id"] == cid)
+
+
+mr.tell = breaking_tell
+told.clear()
+say_model("room", ["에이 방"])
+got = do_route("k1", "기록이 깨져도")
+check(got["state"] == "ok" and got["route"]["room"] == "room-101" and len(told) == 1, f"넣은 뒤 기록 실패(route): {got} {told}")
+check(recent("k1")["route"] == got["route"] and recent("k1")["state"] == "ok", f"recent: {recent('k1')}")
+broken.clear()
+mc.apply_pending(bridge)
+check(row("k1").get("route") == got["route"], f"다시 적기: {row('k1')}")
+mr.tell = fake_tell
+say_model("ask")
+do_route("k2", "옮길 것")
+mr.tell = breaking_tell
+told.clear()
+got = do_move("km", "k2", "room-101")
+check(got["state"] == "ok" and len(told) == 1 and now_route("k2") == got["route"], f"넣은 뒤 기록 실패(move): {got} {told}")
+check(recent("k2")["route"] == got["route"], f"recent(move): {recent('k2')}")
+got = do_move("km2", "k2", "room-101")
+check(got["message"] == "이미 그 방이야" and len(told) == 1, f"두 번 넣기: {got} {told}")
+broken.clear()
+mc.apply_pending(bridge)
+check(row("k2")["route"]["room"] == "room-101", f"다시 적기(move): {row('k2')}")
+mj.meta_set = real_set
+
+# ── 넣다가 죽었을 때 — 넣는 중 표시, 새 곳에 넣자마자 기록
+alive.update({"101", "102"})
+snap: "list[str]" = []
+
+
+def spying_tell(ref, message, **kw):
+    snap.append(mj.meta_get(home.ROUTES, "[]"))
+    if message.startswith("방금 시킨"):
+        snap.append(json.dumps(now_route("d2")))            # 알리는 동안 홈이 보는 것
+    return fake_tell(ref, message, **kw)
+
+
+def crash_row(cid, raw):
+    """넣은 직후 봇이 죽은 모양 — 전달 순간의 기록만 남는다."""
+    rows = [r for r in json.loads(mj.meta_get(home.ROUTES, "[]")) if r["id"] != cid]
+    rows += [r for r in json.loads(raw) if r["id"] == cid]
+    real_set(home.ROUTES, json.dumps(rows, ensure_ascii=False))
+    mc._put(cid, "unknown", "하다가 다시 켜졌어", None)
+
+
+mr.tell = spying_tell
+say_model("room", ["에이 방"])
+do_route("d1", "죽는 글")
+crash_row("d1", snap[0])
+told.clear()
+got = do_move("dm1", "d1", "room-101")
+check(got["state"] == "failed" and "끊겨" in got["message"] and not told, f"넣는 중이던 방: {got} {told}")
+got = do_move("dm2", "d1", "room-101")
+check(got["state"] == "ok" and [t[0] for t in told] == ["proj/a"], f"확인하고 다시: {got} {told}")
+snap.clear()
+say_model("room", ["에이 방"])
+do_route("d3", "죽는 글 둘")
+crash_row("d3", snap[0])
+told.clear()
+got = do_move("dm3", "d3", "room-102")
+check(got["state"] == "ok" and [t[0] for t in told] == ["proj/b", "proj/a"], f"넣는 중이던 방에도 알린다: {got} {told}")
+say_model("room", ["에이 방"])
+do_route("d2", "옮길 글")
+snap.clear()
+got = do_move("dm4", "d2", "room-102")
+check(json.loads(snap[-1])["room"] == "room-102", f"알리기 전에 기록: {snap[-1]}")
+mr.tell = fake_tell
+alive.clear()
+
+# ── 안 고른 되물음은 5개 제한에 안 밀린다
+now = time.time()
+keep = mj.meta_get(home.ROUTES, "[]")
+real_set(home.ROUTES, json.dumps(
+    [{"id": f"q{i}", "text": "t", "at": now - 1000 + i, "route": {"how": "ask", "moved": False}} for i in range(22)]
+    + [{"id": f"s{i}", "text": "t", "at": now - 100 + i, "route": {"how": "say", "moved": False}} for i in range(6)]))
+ids = [r["id"] for r in home.recent()]
+check(ids == [f"s{i}" for i in (5, 4, 3, 2, 1)] + [f"q{i}" for i in range(21, 1, -1)], f"recent: {ids}")
+real_set(home.ROUTES, keep)
+
+# ── 옮길 수 있는 곳 표시
+(tmp / "marina" / "projects.json").write_text(
+    '{"projects": [{"id": "proj"}, {"id": "other"}, {"id": "비서", "profile": "chat"}, {"id": "chat"}]}')
+mc._catalog = lambda *a, **k: {"models": [], "efforts": []}
+opts = mc.options()
+check({p["id"]: p["route"] for p in opts["projects"]} == {"proj": True, "other": True, "비서": False, "chat": False}, f"{opts['projects']}")
+flags = {r["id"]: r["route"] for r in opts["rooms"]}
+check(flags["room-101"] is True and flags["room-201"] is False and flags["room-202"] is False, f"{flags}")
 
 # ── 늦게 온 것·하다가 죽은 것
 old_e = event("late", "task.route", text="늦은 글")

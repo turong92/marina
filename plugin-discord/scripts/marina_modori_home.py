@@ -22,6 +22,7 @@ import marina_modori_reply as mr
 DAY_S = 86400.0
 ROUTES = "modori:routes"
 TEXT_MAX = 160
+RECENT, ASKS_MAX, RECENT_CHARS = 5, 20, 4000
 
 
 def _iso(t: float) -> str:
@@ -111,16 +112,28 @@ def busy_rooms(rooms: dict[str, dict[str, Any]]) -> "set[str]":
 
 
 def recent() -> list[dict[str, Any]]:
-    """24시간 안의 task.route 최대 5개. 쓰는 쪽(marina_modori_route)은 meta `modori:routes` 에
-    [{"id": clientId, "text", "at": epoch, "route"}] 를 두고 쓸 때 24시간 지난 것을 뺀다. 상태·말은 조작 결과에서."""
+    """24시간 안의 task.route — 최신 5개 + 아직 안 고른 ask 전부(최대 20), 최신이 위. 쓰는 쪽(marina_modori_route)은
+    meta `modori:routes` 에 [{"id": clientId, "text", "at": epoch, "route"}] 를 두고 쓸 때 24시간 지난 것을 뺀다.
+    상태·말·route 는 조작 결과가 먼저(그쪽은 못 적어도 들고 있다)."""
     try:
         rows = json.loads(mj.meta_get(ROUTES, "") or "[]")
     except ValueError:
         return []
-    rows = sorted((r for r in rows if r["at"] > time.time() - DAY_S), key=lambda r: r["at"], reverse=True)[:5]
-    return [{"id": r["id"], "text": r["text"], "at": _iso(r["at"]), "state": done.get("state"),
-             "message": done.get("message"), "route": r.get("route")}
-            for r in rows for done in [mc.stored(r["id"]) or {}]]
+    rows = sorted((r for r in rows if r["at"] > time.time() - DAY_S), key=lambda r: r["at"], reverse=True)
+    out, asks = [], 0
+    for i, r in enumerate(rows):
+        done = mc.stored(r["id"]) or {}
+        to = done.get("route") or r.get("route")
+        unchosen = bool(to) and to.get("how") == "ask" and not to.get("moved") and asks < ASKS_MAX
+        asks += unchosen
+        if i >= RECENT and not unchosen:
+            continue
+        item = {"id": r["id"], "text": r["text"][:RECENT_CHARS], "at": _iso(r["at"]), "state": done.get("state"),
+                "message": done.get("message"), "route": to}
+        if len(r["text"]) > RECENT_CHARS:
+            item["cut"] = True                  # 옮길 때는 저장한 원문을 쓴다
+        out.append(item)
+    return out
 
 
 def dev_rooms() -> dict[str, dict[str, Any]]:

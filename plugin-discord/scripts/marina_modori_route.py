@@ -124,6 +124,7 @@ def _facts() -> str:
 # ── 저장(meta modori:routes — home.recent 가 읽는다) ──
 _lock = threading.Lock()
 _moving: "set[str]" = set()
+_late: "dict[str, dict[str, Any]]" = {}       # 못 적은 값 — flush 가 다시 적는다
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -131,15 +132,17 @@ def _rows() -> list[dict[str, Any]]:
         rows = json.loads(mj.meta_get(home.ROUTES, "") or "[]")
     except ValueError:
         return []
-    return [r for r in rows if r["at"] > time.time() - home.DAY_S]
+    return [dict(r, **_late.get(r["id"], {})) for r in rows if r["at"] > time.time() - home.DAY_S]
 
 
 def _row(cid: str) -> Optional[dict[str, Any]]:
     return next((r for r in _rows() if r["id"] == cid), None)
 
 
-def _keep(cid: str, **values: Any) -> None:
+def _keep(cid: str, must: bool = False, **values: Any) -> None:
+    """must = 아직 아무것도 안 넣었을 때만 — 못 적으면 안 한다. 그 밖에는 들고 있다가 다시 적는다."""
     with _lock:
+        values = dict(_late.get(cid, {}), **values)
         rows = _rows()
         row = next((r for r in rows if r["id"] == cid), None)
         if row is None:
@@ -147,8 +150,17 @@ def _keep(cid: str, **values: Any) -> None:
         row.update(values)
         raw = json.dumps(rows, ensure_ascii=False)
         mj.meta_set(home.ROUTES, raw)
-        if mj.meta_get(home.ROUTES, "") != raw:          # 쓰기 실패를 삼키므로 다시 읽어 확인
+        if mj.meta_get(home.ROUTES, "") == raw:          # 쓰기 실패를 삼키므로 다시 읽어 확인
+            _late.pop(cid, None)
+        elif must:
             raise mc.Refused("기록 DB 를 못 써서 안 했어 — 다시 보내 줘")
+        else:
+            _late[cid] = values
+
+
+def flush() -> None:
+    for cid in list(_late):
+        _keep(cid)
 
 
 def _route(how: str, moved: bool, ch: str = "", choices: "list[dict[str, Any]] | None" = None) -> dict[str, Any]:
@@ -158,18 +170,28 @@ def _route(how: str, moved: bool, ch: str = "", choices: "list[dict[str, Any]] |
             "moved": moved}
 
 
-def _deliver(bridge: Any, e: dict[str, Any], ident: str, how: str, moved: bool, **to: Any) -> "tuple[str, dict[str, Any]]":
-    """지금 있는 _new_task 길 그대로(folder=room-… 또는 new). (말, route)."""
+def _deliver(bridge: Any, e: dict[str, Any], ident: str, how: str, moved: bool, keep: str,
+             **to: Any) -> "tuple[str, dict[str, Any]]":
+    """지금 있는 _new_task 길 그대로(folder=room-… 또는 new). (말, route).
+    keep = 형 글을 든 줄 — 넣기 직전에 '넣는 중'(sending)을 남기고, 넣자마자 route 를 적는다(그 사이 봇이 죽어도 흔적이 남게)."""
     ev = dict(e, engine="auto", model=None, effort=None, **to)
     if how == "room":
         rec = br._rooms().get(ev["folder"][len("room-"):])
         if rec and ms.tmux_alive(str(rec.get("tmux") or "")) and mr._waiting_on_owner(rec):
             raise mc.Refused(WAITING)
-    message = mc._new_task(bridge, ev, ident)
-    e["channelId"] = ev["channelId"]
+    before = (_row(keep) or {}).get("sending")
+    _keep(keep, must=True, sending={"to": ev["folder"]})
+    try:
+        message = mc._new_task(bridge, ev, ident)
+    except BaseException:
+        _keep(keep, sending=before)
+        raise
+    e["channelId"] = ev["channelId"]          # 여기부터는 이미 넣었다 — 무엇이 안 적혀도 failed 로 만들지 않는다
     ch = str(ev["channelId"])[len("room-"):]
+    value = e["_route"] = _route(how, moved, ch)
+    _keep(keep, route=value, sending=None)
     mc.sleep_later(ch, False)
-    return message, _route(how, moved, ch)
+    return message, value
 
 
 def route(bridge: Any, e: dict[str, Any], ident: str) -> str:
@@ -178,7 +200,7 @@ def route(bridge: Any, e: dict[str, Any], ident: str) -> str:
     text, files = str(e.get("text") or ""), e.get("attachments") or []
     if not text.strip() and not files:
         raise mc.Refused("보낼 글이 비었어")
-    _keep(ident, text=text, attachments=files)          # 옮길 때 쓴다(24시간). 첨부는 허브가 준 경로 그대로
+    _keep(ident, must=True, text=text, attachments=files)    # 옮길 때 쓴다(24시간). 첨부는 허브가 준 경로 그대로
     if text.strip():
         rooms = home.dev_rooms()
         got = decide(text, candidates(rooms, home.busy_rooms(rooms), time.time()), projects())
@@ -191,7 +213,7 @@ def route(bridge: Any, e: dict[str, Any], ident: str) -> str:
         message, value = "어디로 보낼지 골라 줘", _route(how, False, choices=got["rooms"])
     else:
         to = {"folder": got["rooms"][0]["room"]} if how == "room" else {"folder": "new", "project": got["project"]}
-        message, value = _deliver(bridge, e, ident, how, False, **to)
+        return _deliver(bridge, e, ident, how, False, ident, **to)[0]
     _keep(ident, route=value)
     e["_route"] = value
     return message
@@ -229,35 +251,41 @@ def _move(bridge: Any, e: dict[str, Any], ident: str, frm: str) -> str:
     else:
         if target not in {f"room-{ch}" for ch in home.dev_rooms()}:
             raise mc.Refused(f"옮길 수 없는 방이야: {target}")
-        if state == "ok" and old.get("room") == target:
-            e["channelId"], e["_route"] = target, old
-            return "이미 그 방이야"
         how, to = "room", {"folder": target}
+    sending = row.get("sending") or {}          # 넣다가 봇이 죽은 흔적 — 들어갔는지 모른다
+    if sending.get("to") == to["folder"] and not sending.get("warned"):
+        _keep(frm, sending=dict(sending, warned=True))
+        raise mc.Refused("아까 넣다가 끊겨서 들어갔는지 몰라 — 그쪽을 확인하고, 안 들어갔으면 한 번 더 눌러 줘")
+    if how == "room" and state == "ok" and old.get("room") == target:
+        e["channelId"], e["_route"] = target, old
+        return "이미 그 방이야"
     text, files = str(row.get("text") or ""), row.get("attachments") or []
     if not text.strip() and not any(Path(str(a.get("path") or "/nonexistent")).is_file() for a in files):
         raise mc.Refused("첨부 파일이 사라져서 못 옮겼어")
-    message, value = _deliver(bridge, dict(e, text=text, attachments=files), ident, how, True, **to)
-    e["channelId"] = value["room"]
-    left = str(old.get("room") or "")[len("room-"):]
-    if left and value["room"] != old["room"]:
-        why = _notify(left, text)
+    message, value = _deliver(bridge, dict(e, text=text, attachments=files), ident, how, True, frm, **to)
+    e["channelId"], e["_route"] = value["room"], value
+    mc._put(frm, "ok", message, value["room"], value)       # 알림(수십 초 걸릴 수 있다)보다 먼저
+    for left in dict.fromkeys([old.get("room"), sending.get("to")]):
+        if not str(left or "").startswith("room-") or left == value["room"]:
+            continue
+        why = _notify(left[len("room-"):], text)
         if why:
             message += f" · 옛 방에는 못 알렸어 — {why}"
-        if old.get("how") == "new":
-            mc.sleep_later(left)
-    _keep(frm, route=value)
-    mc._put(frm, "ok", message, value["room"], value)
-    e["_route"] = value
+            mc._put(frm, "ok", message, value["room"], value)
+        if left == old.get("room") and old.get("how") == "new":
+            mc.sleep_later(left[len("room-"):])
     return message
 
 
 def _notify(ch: str, text: str) -> str:
-    """옛 방에 형 글로 알린다. 못 알리면 이유."""
-    rec = br._rooms().get(ch)
-    if not rec:
-        return "모도리 대화가 꺼진 방이야"
+    """옛 방에 형 글로 알린다. 못 알리면 이유. 자는 방은 깨우지 않는다(하던 것이 없다)."""
     first = _short((text.strip().splitlines() or ["(첨부)"])[0], 60)
     try:
+        rec = br._rooms().get(ch)
+        if not rec:
+            return "모도리 대화가 꺼진 방이야"
+        if not ms.tmux_alive(str(rec.get("tmux") or "")):
+            return ""
         mr.tell(br._name(rec), NOTICE.format(first), origin=mj.APP)
     except Exception as exc:
         return str(exc)[:200]

@@ -322,12 +322,17 @@ def sleep_later(ch: str, on: bool = True) -> None:
 
 
 def _sleep_idle() -> None:
-    due = [ch for ch, after in _sleeping().items() if time.time() >= after]
+    due = {ch: after for ch, after in _sleeping().items() if time.time() >= after}
     if not due:
         return
     import marina_modori_bridge
+    import marina_modori_route
     rooms = marina_modori_bridge._rooms()
-    for ch in due:
+    for ch, after in due.items():
+        said = mj.route_rows([ch], time.time() + 1, marina_modori_route.NOTICE_HEAD, 20).get(ch) or []
+        if any(x["kind"] == "owner" and x["at"] > after - SLEEP_AFTER_S for x in said):
+            sleep_later(ch, False)          # 예약 뒤에 형이 다시 썼다 — 쓰는 방은 안 재운다
+            continue
         rec = rooms.get(ch)
         if rec and ms.tmux_alive(str(rec.get("tmux") or "")):
             with ms.room_lock(Path(str(rec.get("stateDir") or "/nonexistent")), wait=0) as got:
@@ -362,6 +367,8 @@ def apply_pending(bridge: Any) -> None:
     """쉬는 방만 이어서 다시 띄운다. 그새 잠든 방은 다음 기동에 저절로 적용된다. 못 적은 결과도 여기서 다시 적는다."""
     for cid, value in list(_unsaved.items()):
         _save(cid, value)
+    import marina_modori_route
+    marina_modori_route.flush()
     _sleep_idle()
     if not _pending():
         return
@@ -510,7 +517,10 @@ def options() -> dict[str, Any]:
     for name in _READERS:
         have = _catalog(name, wait=max(0.0, deadline - time.time()))
         engines.append({"id": name, "title": TITLES[name], **have})
-    return {"projects": [{"id": p, "title": p} for p in projects()],
+    import marina_modori_route
+    movable = set(marina_modori_route.projects())            # "route" = task.route·task.move 가 보낼 수 있는 곳
+    return {"projects": [{"id": p, "title": p, "route": p in movable} for p in projects()],
             "engines": engines,
             "accounts": [{"id": a, "label": ms.account_label(a)} for a in ms.accounts()],
-            "rooms": [_room_row(ch, rec) for ch, rec in marina_modori_bridge._rooms().items() if not rec.get("archived")]}
+            "rooms": [dict(_room_row(ch, rec), route=bool(mst._is_dev_room(rec)))
+                      for ch, rec in marina_modori_bridge._rooms().items() if not rec.get("archived")]}
