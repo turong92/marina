@@ -531,6 +531,9 @@ def chat_tool(name: str, args: dict[str, Any]) -> str:
     import marina_engine
     sdir = os.environ.get("DISCORD_STATE_DIR") or ""
     rec = next((s for s in ms.load_sessions() if sdir and s.get("stateDir") == sdir), None)
+    if name == "media_pipeline":
+        import marina_media_pipeline as mmp
+        return mmp.call(rec, args)    # 호출 때 실제 상태 폴더로 기록·호스트 설정을 다시 확인한다
     eng = marina_engine.engine_of(rec)
     if name in {t["name"] for t in eng.DISCORD_TOOLS}:      # 공식 플러그인이 없는 엔진(코덱스)만 이 서버가 답·반응 도구를 받는다
         return eng.discord_tool(rec, name, args)

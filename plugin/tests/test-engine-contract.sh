@@ -1239,4 +1239,5 @@ if fails:
     print("FAIL:\n  " + "\n  ".join(fails))
     sys.exit(1)
 PY
+PYTHONPATH="$DSCRIPTS:$SCRIPTS" python3 "$(dirname -- "${BASH_SOURCE[0]}")/lib/media_pipeline_checks.py"
 echo "PASS test-engine-contract"

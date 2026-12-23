@@ -33,7 +33,8 @@ def chat_tools_for(rec: "dict[str, Any] | None") -> list[dict[str, Any]]:
         mine = dt.DISCORD_TOOLS[:1]
     import marina_local_model as mlm
     if rec and mlm.involved(rec):         # 로컬 모델 방은 reply 만 — share_file 은 파일이 자료실로 나가고, progress 는 실패를 끝없이 다시 부른다
-        tools = []
+        import marina_media_pipeline as mmp
+        tools = [mmp.TOOL] if mmp.enabled(rec) else []
     return tools + mine
 
 

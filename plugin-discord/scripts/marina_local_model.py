@@ -225,14 +225,21 @@ def _prepare_home(cwd: Path) -> Path:
 # ── 띄우기 ──
 def _rules(rec: dict[str, Any], folder: Path) -> str:
     import marina_room_rules as mru
+    import marina_media_pipeline as mmp
+    pipeline = ("\n- 이 방은 media_pipeline 고정 작업 도구로만 미디어 서버를 쓸 수 있다. 토큰·명령·임의 주소는 받지 않는다. "
+                "먼저 usage를 확인하고 생성은 미리보기부터 한다. 도구의 실제 응답을 본 범위만 성공이라고 말한다. "
+                "도구를 부르지 않았으면 연결·완료라고 말하지 않는다. POLICY_REJECTED면 멈추고 사람에게 알린다. "
+                "쓰기는 request_key를 정하고 같은 요청 재시도에 같은 키를 쓴다. 결과는 방 안에 download한 뒤 reply에 첨부한다."
+                if mmp.enabled(rec) else "")
+    access = ("명령 실행·다른 폴더·일반 인터넷은 안 된다. media_pipeline 고정 도구만 예외다." if pipeline else
+              "명령 실행·인터넷·다른 폴더는 안 된다 — 그런 부탁에는 못 한다고 답한다.")
     return (
         "이 세션은 Discord 채널에 연결돼 있다. 상대는 Discord 만 보고 이 터미널은 보지 않는다.\n"
         "- 답은 반드시 marina MCP 의 reply 도구(mcp__marina__reply)로 한국어로 보낸다. "
-        f"chat_id 는 {rec.get('channelId')}, reply_to 는 받은 글의 message_id(있으면).\n"
-        f"- 너는 이 폴더({folder}) 안의 파일만 읽고 고칠 수 있다. 명령 실행·인터넷·다른 폴더는 안 된다 — "
-        "그런 부탁에는 못 한다고 답한다.\n"
+        f"chat_id 는 숫자 채널 ID {rec.get('channelId')}만 쓴다(방 이름은 안 된다). reply_to 는 받은 글의 message_id(있으면).\n"
+        f"- 너는 이 폴더({folder}) 안의 파일만 읽고 고칠 수 있다. {access}\n"
         "- Discord 에 붙인 첨부는 여기서 받을 수 없다 — 받은 글에 첨부가 있으면 \"파일은 앱에서 올려 줘\"라고 답한다.\n"
-        "- 파일을 고치거나 만들었으면 reply 의 files 에 그 절대 경로를 넣어 첨부한다."
+        "- 파일을 고치거나 만들었으면 reply 의 files 에 그 절대 경로를 넣어 첨부한다." + pipeline
     )
 
 
@@ -244,6 +251,9 @@ def _write_settings(rec: dict[str, Any], sdir: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     data.pop("enabledPlugins", None)
     data["permissions"]["allow"] = list(_ALLOW)
+    import marina_media_pipeline as mmp
+    if mmp.enabled(rec):
+        data["permissions"]["allow"].append("mcp__marina__media_pipeline")
     hook = shlex.join(ms._hook_entry(fast=True) + ["hook-local-tunnel"]) + " || true"
     data["hooks"]["UserPromptSubmit"][0]["hooks"].insert(0, {"type": "command", "command": hook, "timeout": 90})
     mst._write_json(path, data)
