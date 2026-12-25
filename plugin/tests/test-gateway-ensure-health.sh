@@ -32,6 +32,7 @@ ml.ensure_gateway()
 
 runs=[e for e in events if e[0]=="run"]
 assert runs and runs[0][1][-1]=="start", events
+assert runs[0][2].get("start_new_session") is True, "caddy 는 runtimed 와 다른 프로세스 그룹 — launchd 가 runtimed 를 갈아 끼울 때 같이 죽지 않게"
 assert any(e[0]=="write" for e in events), events
 assert ("apply", 3902, True) in events, events
 print("PASS test-gateway-ensure-health")

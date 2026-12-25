@@ -132,7 +132,8 @@ NEW = Path(rd.MARINA_HOME) / "new" / "scripts"
 NEW.mkdir(parents=True); (NEW / "marina_runtimed.py").write_text("")
 RealLoop = rd.Loop
 rd._is_dev = lambda: False
-rd._log = lambda line: None
+logs = []
+rd._log = logs.append
 
 class Stop(Exception): pass
 
@@ -183,14 +184,22 @@ assert at == 260 and not busy, f"도는 일이 끝나길 기다렸다가 바로 
 assert max(names(calls, "plane")) <= 120, f"기다리는 동안 새 일을 시작하지 않는다: {names(calls, 'plane')}"
 assert max(names(calls, "gw")) >= 250, "기다리는 동안에도 게이트웨이는 갱신한다"
 
+logs.clear()
 at, calls, _, _ = run(4000, new_at=100, stack_takes=1e9)
 assert at is None, "안 끝나는 일을 끊지 않는다"
+late = [l for l in logs if "stack-idle" in l]
+assert len(late) == 1 and "plane" not in late[0], f"무엇이 갈아타기를 잡고 있는지 한 번만 남긴다: {late}"
 assert max(names(calls, "plane")) >= 3900, f"안 끝나는 일 하나 때문에 다른 일까지 멈추지 않는다: {names(calls, 'plane')[-3:]}"
 
 at, calls, checks, _ = run(3000, ok=False)
 assert at is None and len(checks) == 1, f"검증에 떨어진 설치본은 정한 시간 뒤에야 다시 본다: {checks}"
 gaps = [b - a for a, b in zip(names(calls, "plane"), names(calls, "plane")[1:])]
 assert max(gaps) <= 61, f"그동안 평소처럼 일한다: {gaps}"
+
+for lock in (rd._worklogging, rd._transcript_gcing):
+    assert not rd._busy()
+    with lock:
+        assert rd._busy(), "업무일지·대화 기록 GC 도중에는 갈아타지 않는다"
 PYSWAP
 
 # 게이트웨이 부팅 — 대시보드를 영구히 내린 맥에서 재부팅 뒤 caddy(3902)가 안 떴다. refresh_gateway 는 "이미 떠 있을 때만"

@@ -936,7 +936,8 @@ def ensure_gateway() -> None:
             _GW_PORT_FILE.write_text(str(port))
             # 신규 기동과 PID-only 드리프트 복구 모두 desired config를 먼저 기록한다.
             _gw().write_config(_gw().build_caddyfile(snap, port), _GATEWAY_STATE)
-            subprocess.run(["bash", str(_GW_CONTROL), "start"],
+            # 새 세션으로 — runtimed 안에서 띄운 caddy 가 같은 그룹이면 runtimed 가 갈아탈 때 launchd 가 함께 죽인다. 다음 runtimed 는 pid 파일로 이어 쓴다
+            subprocess.run(["bash", str(_GW_CONTROL), "start"], start_new_session=True,
                            env={**os.environ, "MARINA_GATEWAY_PORT": str(port), "MARINA_HOME": str(MARINA_HOME)},
                            timeout=20, capture_output=True)
         _gw().apply(snap, port, _GATEWAY_STATE, force=running and not listener_ready)

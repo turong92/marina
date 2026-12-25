@@ -289,9 +289,12 @@ RECHECK_UNAVAILABLE_S = 600.0  # 검증을 못 돌림(타임아웃 등) — 곧 
 SWAP_DRAIN_MAX_S = 600.0      # 갈아타려고 새 일을 미루는 한도 — 도는 일이 안 끝나면 다른 일은 다시 한다
 
 
-def _busy() -> bool:
-    """끝낼 때 끊기면 안 되는 일이 도는 중인가. 받는 중(_updating)이면 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1)."""
-    return _updating.locked() or _stack_idling.locked() or _plane_syncing.locked() or _pressuring.locked()
+def _busy() -> list[str]:
+    """끝낼 때 끊기면 안 되는 일이 도는 중인가. 받는 중(_updating)이면 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1).
+    → 도는 일의 이름들."""
+    jobs = {"update": _updating, "stack-idle": _stack_idling, "plane-sync": _plane_syncing, "disk-pressure": _pressuring,
+            "worklog": _worklogging, "transcript-gc": _transcript_gcing}
+    return [name for name, lock in jobs.items() if lock.locked()]
 
 
 def _new_code_ok(inst: Path) -> "tuple[bool, float]":
@@ -421,6 +424,7 @@ def run_forever() -> int:
     hold: "tuple[Optional[Path], float]" = (None, 0.0)   # (검증에 떨어진 설치본, 다시 볼 시각) — 매분 다시 검증하지 않는다
     swap: Optional[Path] = None       # 갈아탈 새 설치본
     swap_since = 0.0
+    swap_late = False                 # 한도를 넘겼다고 이미 남겼나
     while True:
         now = time.time()
         if now - last_check >= CODE_CHECK_EVERY_S:
@@ -430,7 +434,7 @@ def run_forever() -> int:
             ready = (not _is_dev() and stale_code(HERE, inst) and inst is not None and not held
                      and (inst / "marina_runtimed.py").is_file())
             if ready and swap is None:
-                swap_since = now
+                swap_since, swap_late = now, False
             swap = inst if ready else None
         # step 보다 먼저 본다 — 뒤에서 보면 같은 회차에 막 띄운 60초 주기 Plane 동기화 때문에 매번 미뤄진다(2026-12, 이틀 넘게 옛 코드)
         if swap is not None and not _busy():
@@ -440,7 +444,11 @@ def run_forever() -> int:
                 return 0
             hold = (swap, time.time() + wait)
             swap = None
-        loop.step(now, jobs=swap is None or now - swap_since >= SWAP_DRAIN_MAX_S)
+        late = swap is not None and now - swap_since >= SWAP_DRAIN_MAX_S
+        if late and not swap_late:
+            swap_late = True
+            _log(f"새 설치본({swap})으로 갈아타지 못한 지 {SWAP_DRAIN_MAX_S / 60:g}분 — 아직 도는 일: {', '.join(_busy())}. 다른 일은 다시 시작한다")
+        loop.step(now, jobs=swap is None or late)
         time.sleep(1.0)
 
 
