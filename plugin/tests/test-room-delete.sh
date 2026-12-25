@@ -137,6 +137,53 @@ for 이름 in (":colon.txt", "-leading.txt", "space name.txt"):
     assert 이름 in 담김, f"{이름} 이 안 담겼다: {담김}"
 assert "355\\225\\234" in 담김 or "한글" in 담김, 담김   # git 이 인용해서 내보낸다
 
+# ⑧ 진짜 폴더인 .workspace 의 git 밖 파일도 담는다(ignore 됐어도, 중첩 레포 안이어도) — 마리나 자기 파일은 뺀다(2026-12-25)
+def 새레포(곳):
+    subprocess.run(["git", "init", "-q", str(곳)], check=True)
+    for k, v in (("user.email", "t@t"), ("user.name", "t")):
+        subprocess.run(["git", "-C", str(곳), "config", k, v], check=True)
+    (곳 / ".gitignore").write_text(".workspace/\n/inner/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(곳), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(곳), "commit", "-qm", "b"], check=True)
+    (곳 / ".workspace/share").mkdir(parents=True)
+    (곳 / ".workspace/share/art.png").write_text("그림", encoding="utf-8")
+
+
+def 담긴파일(곳, 브랜치):
+    return subprocess.run(["git", "-C", str(곳), "show", "--name-only", "--format=", 브랜치],
+                          capture_output=True, text=True, check=True).stdout.split()
+
+
+ws = repo.parent / "ws"
+새레포(ws); 새레포(ws / "inner")
+(ws / ".workspace/marina").mkdir(); (ws / ".workspace/marina/x.log").write_text("log", encoding="utf-8")
+
+# 뒤 레포에서 실패하면 앞에서 담은 .workspace 파일도 제자리로 돌아온다
+(ws / ".git/index.lock").write_text("", encoding="utf-8")
+try:
+    stash_before_delete(ws, "되돌림")
+    raise SystemExit("FAIL: 실패했어야 한다")
+except ValueError:
+    pass
+(ws / ".git/index.lock").unlink()
+assert (ws / "inner/.workspace/share/art.png").read_text() == "그림" and not wip목록(ws / "inner")
+
+# 담을 수 없는 것(.workspace 안의 git 레포)이면 아무것도 옮기지 않고 거절한다
+subprocess.run(["git", "init", "-q", str(ws / ".workspace/clone")], check=True)
+subprocess.run(["git", "-C", str(ws / ".workspace/clone"), "-c", "user.email=t@t", "-c", "user.name=t",
+                "commit", "-q", "--allow-empty", "-m", "c"], check=True)
+try:
+    stash_before_delete(ws, "담을 수 없음")
+    raise SystemExit("FAIL: 거절했어야 한다")
+except ValueError as exc:
+    assert ".workspace/clone" in str(exc), exc
+assert (ws / ".workspace/share/art.png").exists() and not wip목록(ws) and not wip목록(ws / "inner")
+shutil.rmtree(ws / ".workspace/clone")
+
+보관됨 = stash_before_delete(ws, "작업 폴더")
+assert 담긴파일(ws, 보관됨["branch"]) == [".workspace/share/art.png"], 담긴파일(ws, 보관됨["branch"])
+assert 담긴파일(ws / "inner", 보관됨["subrepos"]["inner"]) == [".workspace/share/art.png"], 보관됨
+
 print("ok 보관: wip·untracked·제자리 복귀·머지 안 됨·빈 방·부분 실패 롤백·까다로운 이름")
 PY
 

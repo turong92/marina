@@ -94,4 +94,20 @@ SW="$(create agent-s "$SP" 2>/dev/null)"
 git -C "$SP/sub" show-ref --verify --quiet refs/heads/agent-s || fail "서브레포에 같은 이름 브랜치(실측 전제)"
 remove "$SW" 2>/dev/null || fail "remove sproj"
 git -C "$SP/sub" show-ref --verify --quiet refs/heads/agent-s && fail "서브레포 브랜치 agent-s 가 남았다"
+# .workspace 가 진짜 작업 폴더면 그 안의 git 밖 파일을 지키려고 거절한다 — ignore 돼 있으면 Claude 눈엔 '변경 없음'이라 묻지 않고 부른다
+# (2026-12-25). 마리나가 모르는 레포도 같다(목록을 못 읽을 때 기본 경로로 떨어져 --force 로 지운다).
+for repo in "$MP" "$OTHER"; do
+  echo ".workspace/" >> "$repo/.git/info/exclude"
+  w="$(create ws-1 "$repo" 2>/dev/null)"
+  mkdir -p "$w/.workspace/share"; echo work > "$w/.workspace/share/art.png"
+  set +e; msg="$(remove "$w" 2>&1)"; rc=$?; set -e
+  [ "$rc" = 2 ] && [ -f "$w/.workspace/share/art.png" ] || fail ".workspace 작업 파일이 있으면 거절(rc=$rc)"
+  case "$msg" in *".workspace/share/art.png"*) ;; *) fail "거절 이유에 파일이 없다: $msg" ;; esac
+  chmod 0 "$w/.workspace/share"
+  set +e; remove "$w" 2>/dev/null; rc=$?; set -e
+  chmod 755 "$w/.workspace/share"
+  [ "$rc" = 2 ] && [ -f "$w/.workspace/share/art.png" ] || fail "못 읽으면 남긴다(rc=$rc)"
+  rm "$w/.workspace/share/art.png"
+  remove "$w" 2>/dev/null && [ ! -d "$w" ] || fail "작업 파일이 없으면 지운다"
+done
 echo "PASS test-worktree-hooks"

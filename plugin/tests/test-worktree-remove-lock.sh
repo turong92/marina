@@ -46,6 +46,34 @@ lc.remove_worktree(W("wd"), keep_images=True)
 check(not W("wd").exists(), "죽은 프로세스의 낡은 잠금은 막지 않는다")
 lc.remove_worktree(W("ws"), keep_images=True)
 check(not W("ws").exists(), "잠금 없으면 그대로 지운다")
+# 진짜 폴더인 .workspace 의 git 밖 파일(ignore 된 것 포함)도 '변경사항' — 비강제 삭제는 스택을 내리기 전에 거절한다(2026-12-25)
+import subprocess
+def with_ws(name):
+    subprocess.run(["git", "-C", str(src), "worktree", "add", "-q", "--detach", str(W(name)), "HEAD"], check=True)
+    discover_all_roots(refresh=True)
+    (W(name) / ".gitignore").write_text(".gitignore\n.workspace/\n")
+    art = W(name) / ".workspace" / "share" / "art.png"
+    art.parent.mkdir(parents=True); art.write_text("work")
+    return art
+art = with_ws("wa")
+stops = []
+lc.stop_all = lambda root: stops.append(root) or {"stoppedAll": True}
+try:
+    lc.remove_worktree(W("wa"), keep_images=True); check(False, ".workspace 작업 파일이 있는데 지웠다")
+except ValueError as exc:
+    check(".workspace/share/art.png" in str(exc) and "force" in str(exc), f"무엇 때문인지 말한다: {exc}")
+check(art.exists() and not stops, f"파일은 남고 스택도 안 내린다: {stops}")
+import marina_worktree_gc as wg
+_real_ws = wg.workspace_work_files
+wg.workspace_work_files = lambda root: (_ for _ in ()).throw(RuntimeError("못 읽음"))
+try:
+    lc.remove_worktree(W("wa"), keep_images=True); check(False, "판정에 실패했는데 지웠다")
+except Exception as exc:
+    check("못 읽음" in str(exc), f"판정 실패 이유: {exc}")
+check(art.exists(), "판정 실패면 남긴다")
+lc.remove_worktree(W("wa"), force=True, keep_images=True)
+check(not W("wa").exists(), "force 는 판정과 무관하게 폐기하고 지운다")
+wg.workspace_work_files = _real_ws
 check("marina_session" not in Path(lc.__file__).read_text(), "runtime 은 Discord 코드를 안 부른다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)

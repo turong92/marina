@@ -130,6 +130,17 @@ def remove(payload: dict[str, Any]) -> tuple[int, str]:
     if held:
         _log(f"remove 거절 {path}: {held['reason']}")
         return 2, f"잠김: {held['reason']} — 쓰는 중이라 워크트리를 남깁니다"
+    # Claude 는 루트의 git status 만 보고 부른다 — ignore 된 .workspace 작업 파일은 못 본다. 아래 어느 길이든 --force 로 지우므로 여기서 막는다.
+    try:
+        from marina_worktree_gc import workspace_work_files
+        ws_work = workspace_work_files(path)
+    except Exception as exc:
+        _log(f"remove 거절 {path}: .workspace 판정 실패 {exc!r}")
+        return 2, f".workspace 를 확인하지 못해 남깁니다: {str(exc)[-200:]}"
+    if ws_work:
+        names = ", ".join(ws_work[:3]) + (" …" if len(ws_work) > 3 else "")
+        _log(f"remove 거절 {path}: .workspace 작업 파일 {len(ws_work)}개 {names}")
+        return 2, f".workspace 안에 작업 파일 {len(ws_work)}개가 있어 남깁니다: {names}"
     main = _main_checkout(path)
     branch = _git(path, "branch", "--show-current", check=False)
     proj = None
