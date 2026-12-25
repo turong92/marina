@@ -286,6 +286,12 @@ def _update(primary: bool) -> None:
 
 RECHECK_BAD_S = 3600.0        # 안 뜨는 설치본 — 한 시간 뒤 다시 본다(영영 안 갈아타는 일이 없게)
 RECHECK_UNAVAILABLE_S = 600.0  # 검증을 못 돌림(타임아웃 등) — 곧 다시
+SWAP_DRAIN_MAX_S = 600.0      # 갈아타려고 새 일을 미루는 한도 — 도는 일이 안 끝나면 다른 일은 다시 한다
+
+
+def _busy() -> bool:
+    """끝낼 때 끊기면 안 되는 일이 도는 중인가. 받는 중(_updating)이면 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1)."""
+    return _updating.locked() or _stack_idling.locked() or _plane_syncing.locked() or _pressuring.locked()
 
 
 def _new_code_ok(inst: Path) -> "tuple[bool, float]":
@@ -351,7 +357,8 @@ class Loop:
         self.lockf = fh
         return True
 
-    def step(self, now: float) -> bool:
+    def step(self, now: float, jobs: bool = True) -> bool:
+        """jobs=False 면 게이트웨이만 갱신하고 청소·동기화는 시작하지 않는다(새 설치본으로 갈아타기 직전)."""
         if not self.own():
             return False
         if self.started is None:
@@ -359,6 +366,8 @@ class Loop:
         if self.gateway_on and now - self.last_gw >= _gateway_every():
             self.last_gw = now
             self._safe("gateway", self.gateway)
+        if not jobs:
+            return True
         if now - self.started >= GC_BOOT_DELAY_S and now - self.last_gc >= GC_EVERY_S:
             self.last_gc = now
             self._safe("update", lambda: self.update(self.primary))   # 새 버전 받기 — 대시보드가 꺼져 있어도 최신으로. GC 보다 먼저:
@@ -410,21 +419,28 @@ def run_forever() -> int:
             _log(f"remote-watch 기동 실패(무시): {exc!r}")
     last_check = time.time()
     hold: "tuple[Optional[Path], float]" = (None, 0.0)   # (검증에 떨어진 설치본, 다시 볼 시각) — 매분 다시 검증하지 않는다
+    swap: Optional[Path] = None       # 갈아탈 새 설치본
+    swap_since = 0.0
     while True:
         now = time.time()
-        loop.step(now)
         if now - last_check >= CODE_CHECK_EVERY_S:
             last_check = now
             inst = installed_scripts_dir()
             held = inst is not None and inst == hold[0] and now < hold[1]
-            # 받는 중(_updating)엔 끝내지 않는다 — 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1)
-            if (not _is_dev() and stale_code(HERE, inst) and inst is not None and not held
-                    and not _updating.locked() and not _stack_idling.locked() and not _plane_syncing.locked() and not _pressuring.locked() and (inst / "marina_runtimed.py").is_file()):
-                ok, wait = _new_code_ok(inst)
-                if ok:
-                    _log(f"플러그인이 업데이트됨({HERE} → {inst}) — 끝내고 새 코드로 다시 뜬다")
-                    return 0
-                hold = (inst, time.time() + wait)
+            ready = (not _is_dev() and stale_code(HERE, inst) and inst is not None and not held
+                     and (inst / "marina_runtimed.py").is_file())
+            if ready and swap is None:
+                swap_since = now
+            swap = inst if ready else None
+        # step 보다 먼저 본다 — 뒤에서 보면 같은 회차에 막 띄운 60초 주기 Plane 동기화 때문에 매번 미뤄진다(2026-12, 이틀 넘게 옛 코드)
+        if swap is not None and not _busy():
+            ok, wait = _new_code_ok(swap)
+            if ok:
+                _log(f"플러그인이 업데이트됨({HERE} → {swap}) — 끝내고 새 코드로 다시 뜬다")
+                return 0
+            hold = (swap, time.time() + wait)
+            swap = None
+        loop.step(now, jobs=swap is None or now - swap_since >= SWAP_DRAIN_MAX_S)
         time.sleep(1.0)
 
 

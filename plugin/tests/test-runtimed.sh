@@ -121,6 +121,78 @@ su.preflight = lambda d: (False, su.UNAVAILABLE + "timeout")
 assert rd._new_code_ok(Path("/x")) == (False, rd.RECHECK_UNAVAILABLE_S)
 PY2
 
+# 새 설치본으로 갈아타기 — 60초 확인과 60초 Plane 동기화가 같은 회차에 걸려 "방금 띄운 동기화가 돈다"며 매번 미뤘다(2026-12, 이틀 넘게 옛 코드).
+# 진짜 run_forever 를 가짜 시계로 돌린다(1초 자면 1초 흐른다). 뒤에서 도는 일은 잠금을 쥐었다가 정한 시간 뒤 놓는 것으로 흉내 낸다.
+env -u MARINA_RUNTIMED_NOOP PYTHONPATH="$SCRIPTS" python3 - <<'PYSWAP'
+import types
+from pathlib import Path
+import marina_runtimed as rd
+
+NEW = Path(rd.MARINA_HOME) / "new" / "scripts"
+NEW.mkdir(parents=True); (NEW / "marina_runtimed.py").write_text("")
+RealLoop = rd.Loop
+rd._is_dev = lambda: False
+rd._log = lambda line: None
+
+class Stop(Exception): pass
+
+def run(limit, new_at=0, plane_takes=5, stack_takes=5, ok=True):
+    """→ (갈아탄 시각 또는 None, [(시각, 부른 일)], 검증 횟수, 갈아탈 때 도는 일)"""
+    clock, calls, held, checks = [0.0], [], {}, []
+    def job(name, lock, takes):
+        def fn(primary):
+            if lock.acquire(blocking=False):
+                calls.append((clock[0], name)); held[lock] = clock[0] + takes
+        return fn
+    def sleep(s):
+        clock[0] += s
+        for lock, until in list(held.items()):
+            if clock[0] >= until:
+                lock.release(); del held[lock]
+        if clock[0] >= limit:
+            raise Stop
+    rd.time = types.SimpleNamespace(time=lambda: clock[0], sleep=sleep)
+    noop = lambda *a: None
+    loops = []
+    def make():
+        loops.append(RealLoop(gateway=lambda: calls.append((clock[0], "gw")), docker_gc=noop, worktree_gc=noop, transcript_gc=noop,
+                              worklog=noop, primary=False, gateway_on=True, update=noop, disk_pressure=noop,
+                              stack_idle=job("stack", rd._stack_idling, stack_takes), plane_sync=job("plane", rd._plane_syncing, plane_takes)))
+        return loops[-1]
+    rd.Loop = make
+    rd.installed_scripts_dir = lambda: NEW if clock[0] >= new_at else rd.HERE
+    def verify(inst):
+        checks.append(clock[0]); return ok, rd.RECHECK_BAD_S
+    rd._new_code_ok = verify
+    try:
+        rd.run_forever(); at = clock[0]
+    except Stop:
+        at = None
+    busy = len(held)
+    for lock in held: lock.release()
+    loops[0].lockf.close()
+    return at, calls, checks, busy
+
+names = lambda calls, name: [t for t, n in calls if n == name]
+
+at, calls, _, busy = run(1000)
+assert at is not None and at <= 120 and not busy, f"동기화와 확인이 겹쳐도 곧 갈아탄다: {at}"
+
+at, calls, _, busy = run(2000, new_at=100, stack_takes=200)     # 60초에 뜬 stack 이 260초에 끝난다
+assert at == 260 and not busy, f"도는 일이 끝나길 기다렸다가 바로 갈아탄다: {at} busy={busy}"
+assert max(names(calls, "plane")) <= 120, f"기다리는 동안 새 일을 시작하지 않는다: {names(calls, 'plane')}"
+assert max(names(calls, "gw")) >= 250, "기다리는 동안에도 게이트웨이는 갱신한다"
+
+at, calls, _, _ = run(4000, new_at=100, stack_takes=1e9)
+assert at is None, "안 끝나는 일을 끊지 않는다"
+assert max(names(calls, "plane")) >= 3900, f"안 끝나는 일 하나 때문에 다른 일까지 멈추지 않는다: {names(calls, 'plane')[-3:]}"
+
+at, calls, checks, _ = run(3000, ok=False)
+assert at is None and len(checks) == 1, f"검증에 떨어진 설치본은 정한 시간 뒤에야 다시 본다: {checks}"
+gaps = [b - a for a, b in zip(names(calls, "plane"), names(calls, "plane")[1:])]
+assert max(gaps) <= 61, f"그동안 평소처럼 일한다: {gaps}"
+PYSWAP
+
 # 게이트웨이 부팅 — 대시보드를 영구히 내린 맥에서 재부팅 뒤 caddy(3902)가 안 떴다. refresh_gateway 는 "이미 떠 있을 때만"
 # 갱신하므로, runtimed 가 뜰 때(그리고 틱에서) 켜도록 설정돼 있고 caddy 가 있는데 꺼져 있으면 띄운다.
 # `marina gateway stop` 으로 일부러 끈 건 표시 파일(gateway/stopped-by-user)로 구분해 존중한다(start 가 지운다).
