@@ -354,6 +354,27 @@ def _stash_one(repo: Path, room_name: str, label: str = "") -> str:
     return 이름
 
 
+def undo_delete_stash(root: Path, 보관: dict[str, Any]) -> str:
+    """stash_before_delete 를 되돌린다(지우지 않게 됐을 때). → 되돌리지 못해 남긴 자리 안내(없으면 빈 문자열).
+    .workspace 묶음은 파일이 디스크에 그대로라 거두되, staged.patch 가 있으면 남긴다 — index 에만 있던 내용은 되돌려도 안 돌아온다."""
+    남은: list[str] = []
+    곳들 = [(root / repo, 이름) for repo, 이름 in 보관["subrepos"].items()] + ([(root, 보관["branch"])] if 보관["branch"] else [])
+    for repo_path, 브랜치 in reversed(곳들):
+        try:
+            _undo_stash(repo_path, 브랜치)
+            if git_output(["branch", "--list", 브랜치], repo_path).strip() and git_output(["branch", "--show-current"], repo_path).strip() != 브랜치:
+                남은.append(f"{repo_path} 의 {브랜치} 브랜치")
+        except Exception:
+            # 되돌리다 실패해도 **나머지는 계속** 되돌리고, 원래 실패 원인을 덮지 않는다.
+            남은.append(f"{repo_path} 의 {브랜치} 브랜치")
+    for 곳 in 보관["archived"]:
+        if (Path(곳) / "staged.patch").exists():
+            남은.append(곳)
+        else:
+            shutil.rmtree(곳, ignore_errors=True)
+    return f" · 되돌리지 못한 것은 여기 있어요: {', '.join(남은)}" if 남은 else ""
+
+
 def stash_before_delete(root: Path, room_name: str = "") -> dict[str, Any]:
     """지우기 전에 **잃을 게 없는 상태로 만든다** — 미커밋 변경을 wip 브랜치로 보관한다(스펙 §7).
 
@@ -370,10 +391,9 @@ def stash_before_delete(root: Path, room_name: str = "") -> dict[str, Any]:
     보관이 살아남는 근거: remove_worktree 의 브랜치 정리는 delete_merged_branch 라 **머지 안 된
     브랜치는 지우지 않는다**. 폴더가 사라져도 작업은 브랜치에 남는다."""
     # 진짜 작업 폴더인 .workspace 는 커밋하지 않고 묶어 둔다(status 판정에서도 빠진다). 못 묶으면 예외 — 아직 아무것도 안 바꿨다.
-    from marina_worktree_gc import archive_workspace
-    묶음 = archive_workspace(root)
-    보관: dict[str, str] = {}
-    성공한곳: list[tuple[Path, str]] = []
+    from marina_worktree_gc import archive_workspace, room_fingerprint
+    묶음, 장면 = archive_workspace(root)
+    보관: dict[str, Any] = {"branch": "", "saved": False, "subrepos": {}, "archived": 묶음}
     try:
         for repo in _nested_repos(root):
             target = root / repo
@@ -381,25 +401,16 @@ def stash_before_delete(root: Path, room_name: str = "") -> dict[str, Any]:
                 이름 = _stash_one(target, room_name,
                                   label=re.sub(r"[^0-9A-Za-z]+", "-", repo).strip("-"))
                 if 이름:
-                    보관[repo] = 이름
-                    성공한곳.append((target, 이름))
-        branch = _stash_one(root, room_name)
-        if branch:
-            성공한곳.append((root, branch))
-    except Exception:
+                    보관["subrepos"][repo] = 이름
+        보관["branch"] = _stash_one(root, room_name)
+        보관["fp"] = room_fingerprint(root, 장면)      # 삭제 직전 재확인용
+    except Exception as exc:
         # **하나라도 실패하면 전부 되돌린다.** 안 그러면 앞서 보관한 레포는 커밋+체크아웃 백으로
         # 워킹트리가 깨끗해지는데 삭제는 거부되어, 형 눈엔 그 폴더의 작업만 증발한 것으로 보인다
         # (그 안에서 CLI 가 돌고 있었다면 발밑에서 파일이 바뀐다). 전부 되거나 전부 아니거나다.
-        for repo_path, 브랜치 in reversed(성공한곳):
-            try:
-                _undo_stash(repo_path, 브랜치)
-            except Exception:
-                # 되돌리다 실패해도 **나머지는 계속** 되돌리고, 원래 실패 원인을 덮지 않는다.
-                pass
-        for 곳 in 묶음:
-            shutil.rmtree(곳, ignore_errors=True)
-        raise
-    return {"branch": branch, "saved": bool(성공한곳 or 묶음), "subrepos": 보관, "archived": 묶음}
+        raise ValueError(f"{exc}{undo_delete_stash(root, 보관)}") from exc
+    보관["saved"] = bool(보관["branch"] or 보관["subrepos"] or 묶음)
+    return 보관
 
 
 def reclaim_worktree_docker(root: Path, volumes: str = "all") -> dict[str, Any]:
@@ -479,8 +490,8 @@ def reclaim_worktree_docker(root: Path, volumes: str = "all") -> dict[str, Any]:
 def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, volumes: str = "all", root_guard=None) -> dict[str, Any]:
     """워크트리 삭제. keep_images=False(기본)면 그 compose 프로젝트의 이미지·볼륨도 함께 회수한다
     (결과 `reclaim` — freedMb·errors). 회수가 실패해도 삭제는 진행한다.
-    root_guard(자동 정리): 미커밋 검사를 대신해 도커 회수 뒤·삭제 직전에 부르는 확인 — 예외를 던지면 지우지 않는다(results.root.error).
-    루트에만 git --force 를 쓰고(보관한 미커밋·untracked 를 폐기), 남의 잠금 검사·서브레포 삭제·rmtree 폴백은 force 를 따르지 않는다."""
+    root_guard: 미커밋 검사를 대신해 도커 회수 뒤·삭제 직전에 부르는 확인 — 예외를 던지면 지우지 않는다(results.root.error).
+    방 지우기는 force 와 함께 준다(확인만 더해지고 나머지는 force 그대로). force 없이 주는 자동 정리는 루트에만 git --force 를 쓰고(보관한 미커밋·untracked 를 폐기), 남의 잠금 검사·서브레포 삭제·rmtree 폴백은 force 를 따르지 않는다."""
     # 전역 대시보드는 프로젝트 worktree 밖(marina 레포)에서 돌므로 "자기 세션 삭제" 가드 불요.
     # 원본(main) 보호 — 레지스트리 root 일치(subrepos=[] 단일레포도 커버) 또는 서브레포 .git 존재.
     project = project_for(root)
@@ -550,7 +561,7 @@ def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, 
             results["subrepos"][repo] = {"error": f"source repo not found: {source_repo}", "path": str(target)}
 
     # 자동 정리(root_guard)의 루트 --force 는 남은 중첩 레포까지 지운다 — 서브레포 삭제가 하나라도 실패했으면 루트를 지우지 않는다.
-    if root_guard is not None and any("error" in (v or {}) for v in results["subrepos"].values()):
+    if root_guard is not None and not force and any("error" in (v or {}) for v in results["subrepos"].values()):
         results["root"] = {"error": "서브레포 삭제 실패 — 루트를 지우지 않음", "path": str(root)}
         return results
 

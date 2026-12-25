@@ -293,7 +293,7 @@ def _busy() -> list[str]:
     """끝낼 때 끊기면 안 되는 일이 도는 중인가. 받는 중(_updating)이면 같은 프로세스 그룹의 `claude plugin …` 자식이 함께 죽는다(재리뷰 M-1).
     → 도는 일의 이름들."""
     jobs = {"update": _updating, "stack-idle": _stack_idling, "plane-sync": _plane_syncing, "disk-pressure": _pressuring,
-            "worklog": _worklogging, "transcript-gc": _transcript_gcing}
+            "worklog": _worklogging}      # 대화 기록 GC 는 뺀다 — 잠금을 무제한 기다릴 수 있고, 끊겨도 잃는 게 없다
     return [name for name, lock in jobs.items() if lock.locked()]
 
 

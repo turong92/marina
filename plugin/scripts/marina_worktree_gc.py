@@ -42,7 +42,7 @@ import tarfile
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from marina_state import MARINA_HOME, _env
 from marina_registry import discover_all_roots, external_repos_for, is_source_checkout, project_label, source_root_for, subrepos_of, project_for
@@ -474,9 +474,15 @@ def _archive_files(root: Path, ignored: list[str]) -> list[str]:
 _MARINA_WS_DIRS = (".workspace/marina/", ".workspace/dev-sessions/")    # 마리나가 쓰는 자리(marina_paths.session_dir) — 로그·별칭
 
 
+def _kept_ignored(repo: Path, entry: str) -> bool:
+    """외부 레포의 ignore 된 항목이 지우면 잃는 것인가. _regenerable_path 는 .workspace·로그도 다시 만든다고 치므로 쓰지 않는다."""
+    parts = entry.rstrip("/").split("/")
+    return not (any(p in _REGENERABLE_DIRS for p in parts) or parts[-1] in _REGENERABLE_FILES or (repo / entry.rstrip("/")).is_symlink())
+
+
 def _clean_external(root: Path, rel: str) -> bool:
     """rel(`.workspace/external/<이름>/`)이 프로젝트에 등록된 외부 레포를 마리나가 붙인 worktree 이고, 지워도 잃을 게 없는가 —
-    미커밋·untracked 가 없고 HEAD 가 어느 브랜치에든 있다(브랜치는 원본 레포에 남는다). 모르면 False(막는다)."""
+    미커밋·untracked·ignore 된 파일(재생성 폴더 빼고)이 없고 HEAD 가 어느 브랜치에든 있다(브랜치는 원본 레포에 남는다). 모르면 False(막는다)."""
     source = next((e["source"] for e in external_repos_for(root) if rel == f".workspace/external/{e['name']}/"), "")
     if not source:
         return False
@@ -485,6 +491,7 @@ def _clean_external(root: Path, rel: str) -> bool:
                   for p in (root / rel, Path(source))]
         return (common[0] == common[1] and os.path.realpath(root / rel) != os.path.realpath(source)
                 and not _git_bytes(root / rel, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", timeout=120).strip()
+                and not any(_kept_ignored(root / rel, e) for e in _ignored_entries(root / rel))
                 and bool(_git_bytes(root / rel, "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes", timeout=60).strip()))
     except (RuntimeError, OSError, subprocess.SubprocessError):
         return False
@@ -612,20 +619,47 @@ def _workspace_changes(repo: Path, work: list[str]) -> dict[str, Any] | None:
         patch = _git_bytes(repo, "diff", "--cached", *_ARCHIVE_DIFF_OPTS, "--no-renames", "--diff-filter=d", base, "--", ".workspace")
     if size + len(patch) > ARCHIVE_MAX_BYTES:
         raise RuntimeError(f".workspace 가 보관 크기 상한({ARCHIVE_MAX_BYTES // (1024 * 1024)}MB)을 넘어 보관할 수 없다")
-    return {"files": files, "patch": patch, "modified": sorted(changed | staged)} if files or patch else None
+    return {"files": files, "patch": patch, "modified": sorted(changed | staged), "stats": _file_stats(repo, files)} if files or patch else None
 
 
-def archive_workspace(root: Path) -> list[str]:
-    """사람이 방을 지우기 전 .workspace(루트·서브레포)의 작업 파일을 CLEANUP_ARCHIVE_DIR 에 묶는다 — 레포마다 보관 폴더 하나, 그 경로 목록.
-    커밋하지 않는 이유: ignore 된 것·비밀·큰 파일이 섞인다. 하나라도 못 담으면 아무것도 남기지 않고 예외."""
+def _file_stats(repo: Path, files: list[str]) -> list[list[Any]]:
+    out: list[list[Any]] = []
+    for rel in files:
+        st = os.lstat(repo / rel) if os.path.lexists(repo / rel) else None
+        out.append([rel, st.st_size, st.st_mtime_ns] if st else [rel])
+    return out
+
+
+def _workspace_snapshot(root: Path) -> list[tuple[str, dict[str, Any]]]:
+    """레포(루트 "" + 중첩)별로 .workspace 에서 지우면 잃는 것. 잃을 게 없는 레포는 뺀다."""
     work = workspace_work_files(root)
-    names = nested_repos(root)
     todo: list[tuple[str, dict[str, Any]]] = []
-    for name in [""] + names:
+    for name in [""] + nested_repos(root):
         prefix = f"{name}/" if name else ""
         found = _workspace_changes(root / name, [p[len(prefix):] for p in work if p.startswith(prefix + ".workspace/")])
         if found:
             todo.append((name, found))
+    return todo
+
+
+def room_fingerprint(root: Path, workspace: list[tuple[str, dict[str, Any]]] | None = None) -> str:
+    """사람이 방을 지울 때 쓰는 지문 — .workspace 작업 파일 + 레포마다 HEAD 와 미커밋 변경. 보관(wip 커밋·묶음)이 끝난 뒤 한 번,
+    삭제 직전에 _unchanged_since_archive 로 한 번 더 뜬다. workspace = 묶을 때 뜬 장면(묶는 사이 바뀐 것도 잡게 그것을 쓴다)."""
+    from marina_worktrees import own_changed_paths
+    found = _workspace_snapshot(root) if workspace is None else workspace
+    repos = []
+    for name in [""] + nested_repos(root):
+        repo = root / name
+        status = _git_bytes(repo, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none", timeout=120)
+        repos.append([name, _git_ok(repo, "rev-parse", "--verify", "-q", "HEAD"), _file_stats(repo, own_changed_paths(os.fsdecode(status), repo))])
+    marks = [[name, f["stats"]] for name, f in found if f["stats"]]
+    return hashlib.sha256(json.dumps([marks, repos], ensure_ascii=True).encode()).hexdigest()
+
+
+def archive_workspace(root: Path) -> tuple[list[str], list[tuple[str, dict[str, Any]]]]:
+    """사람이 방을 지우기 전 .workspace(루트·서브레포)의 작업 파일을 CLEANUP_ARCHIVE_DIR 에 묶는다 — 레포마다 보관 폴더 하나.
+    → (보관 폴더 경로들, 묶은 장면). 커밋하지 않는 이유: ignore 된 것·비밀·큰 파일이 섞인다. 하나라도 못 담으면 아무것도 남기지 않고 예외."""
+    todo = _workspace_snapshot(root)
     project = project_for(root)
     done: list[str] = []
     try:
@@ -641,7 +675,7 @@ def archive_workspace(root: Path) -> list[str]:
         for d in done:
             shutil.rmtree(d, ignore_errors=True)
         raise
-    return done
+    return done, todo
 
 
 def _archive_losable(root: Path, project_id: str, branch: str | None, head: str, backup: str | None) -> dict[str, Any]:
@@ -663,9 +697,10 @@ def _archive_losable(root: Path, project_id: str, branch: str | None, head: str,
     return {"path": str(dest), "force": force, "fp": snap["fp"]}
 
 
-def _unchanged_since_archive(root: Path, fp: str) -> None:
-    """삭제 바로 앞 재확인 — 보관 뒤 파일이 바뀌었으면(방이 열려 고침) RuntimeError. 보관에 없는 변경을 지우지 않는다."""
-    if _loss_snapshot(root)["fp"] != fp:
+def _unchanged_since_archive(root: Path, fp: str, fingerprint: Callable[[Path], str] | None = None) -> None:
+    """삭제 바로 앞 재확인 — 보관 뒤 파일이 바뀌었으면(방이 열려 고침) RuntimeError. 보관에 없는 변경을 지우지 않는다.
+    fingerprint = fp 를 뜬 함수(없으면 자동 정리의 _loss_snapshot)."""
+    if (fingerprint(root) if fingerprint else _loss_snapshot(root)["fp"]) != fp:
         raise RuntimeError("보관 뒤 파일이 바뀌어 지우지 않음(보관에 없는 변경)")
 
 

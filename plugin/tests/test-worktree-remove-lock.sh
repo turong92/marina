@@ -95,6 +95,16 @@ check(wg.workspace_work_files(W("we")) == [".workspace/external/lib/"], "안에 
 git(lib, "checkout", "-q", "--detach"); git(lib, "commit", "-q", "--allow-empty", "-m", "loose")
 check(wg.workspace_work_files(W("we")) == [".workspace/external/lib/"], "어느 브랜치에도 없는 커밋이 있으면 막는다")
 git(lib, "checkout", "-q", "marina/we")
+# ignore 된 파일도 지우면 사라진다 — 다시 만드는 폴더(node_modules 등)만 뺀다
+(Path(git(lib, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / "info/exclude").write_text(".env\n.workspace/\nnode_modules/\n")
+(lib / "node_modules").mkdir(); (lib / "node_modules/a.js").write_text("x")
+check(wg.workspace_work_files(W("we")) == [], "재생성 폴더만 있으면 안 센다")
+for rel in (".env", ".workspace/share/art.png"):
+    (lib / rel).parent.mkdir(parents=True, exist_ok=True); (lib / rel).write_text("secret")
+    check(wg.workspace_work_files(W("we")) == [".workspace/external/lib/"], f"ignore 된 {rel} 이 있으면 막는다")
+    (lib / rel).unlink()
+import shutil
+shutil.rmtree(lib / ".workspace")
 other = W("we") / ".workspace/external/other"
 git(ext, "worktree", "add", "-q", "-b", "marina/other", str(other), "HEAD")
 check(wg.workspace_work_files(W("we")) == [".workspace/external/other/"], "등록 안 된 외부 레포는 막는다")
@@ -117,6 +127,37 @@ check("못 읽음" in str(res.get("error")) and art.exists(), f"판정 실패면
 wg.workspace_work_files = _real_ws
 res = lc.detach_subrepo_action(W("wsub"), "api", force=True)
 check(res.get("ok") and not sub.exists(), f"force 는 뗀다: {res}")
+
+# 방 지우기 — 묶은 뒤 스택을 내리는 사이 쓴 파일이 있으면 지우지 않고 되돌린다. 삭제 실패도 ok 로 돌려주지 않는다
+import marina_mobile as mm
+mm.safe_root = lambda raw: Path(raw)
+lc.reclaim_worktree_docker = lambda root, volumes="all": {}
+_stop_all, _remove = lc.stop_all, lc.remove_git_worktree
+def room(name, during):
+    git(src, "worktree", "add", "-q", "-b", name, str(W(name)), "HEAD"); discover_all_roots(refresh=True)
+    f = W(name) / ".workspace/share/art.png"; f.parent.mkdir(parents=True); f.write_text("work")
+    (W(name) / "code.py").write_text("code")
+    lc.stop_all = lambda root: during(W(name)) or {"stoppedAll": True}
+    before = set(wg.CLEANUP_ARCHIVE_DIR.glob("*/*/*"))
+    try:
+        res = mm.mobile_remove_room({"root": str(W(name)), "name": name})
+    except ValueError as exc:
+        res = str(exc)
+    return res, [str(d) for d in set(wg.CLEANUP_ARCHIVE_DIR.glob("*/*/*")) - before], git(src, "branch", "--list", f"wip/{name}*").strip()
+for name, during in (("rnew", lambda r: (r / ".workspace/late.txt").write_text("late") and None),
+                     ("redit", lambda r: (r / ".workspace/share/art.png").write_text("work2") and None),
+                     ("rcode", lambda r: (r / "late.py").write_text("late") and None)):
+    res, kept, wip = room(name, during)
+    check(isinstance(res, str) and "바뀌어" in res, f"{name}: 묶은 뒤 바뀌었으면 지우지 않는다: {res}")
+    check((W(name) / "code.py").read_text() == "code" and (W(name) / ".workspace/share/art.png").exists(), f"{name}: 하던 작업이 제자리에")
+    check(not kept and not wip, f"{name}: 보관 흔적을 거둔다: {kept} {wip}")
+lc.remove_git_worktree = lambda *a, **k: {"error": "boom"}
+res, kept, wip = room("rfail", lambda r: None)
+check(isinstance(res, str) and "boom" in res and len(kept) == 1 and kept[0] in res and wip and wip in res, f"삭제 실패를 알리고 보관 자리를 남긴다: {res} {kept} {wip}")
+lc.remove_git_worktree = _remove
+res, kept, wip = room("rok", lambda r: None)
+check(isinstance(res, dict) and res["ok"] and res["archived"] == kept and not W("rok").exists() and wip, f"그대로면 지운다: {res}")
+lc.stop_all = _stop_all
 check("marina_session" not in Path(lc.__file__).read_text(), "runtime 은 Discord 코드를 안 부른다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)

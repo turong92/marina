@@ -208,8 +208,17 @@ wg.tarfile.open = 진짜열기
 # 뒤이은 wip 보관이 실패해도 묶어 둔 것을 거둔다
 (ws / "code.py").write_text("코드", encoding="utf-8")
 (ws / ".git/index.lock").write_text("", encoding="utf-8")
-거절(ws, "되돌림", "index.lock")
+새것 = 보관소()
+try:
+    stash_before_delete(ws, "되돌림"); raise SystemExit("FAIL: 거절했어야 한다(되돌림)")
+except ValueError as exc:
+    말 = str(exc)
 (ws / ".git/index.lock").unlink()
+남음 = [d for d in 보관소() if d not in 새것]
+# index 에만 있던 내용(staged.md)은 되돌려도 안 돌아온다 — 그 묶음만 남기고 자리를 알린다. 나머지(inner)는 거둔다
+assert "index.lock" in 말 and len(남음) == 1 and 남음[0] in 말, (말, 남음)
+assert "올린것" in (Path(남음[0]) / "staged.patch").read_text(encoding="utf-8") and not wip목록(ws), 남음
+shutil.rmtree(남음[0])
 
 보관됨 = stash_before_delete(ws, "작업 폴더")
 assert g(ws, "show", "--name-only", "--format=", 보관됨["branch"]).split() == ["code.py"], "git add 해 둔 .workspace 파일도 wip 커밋에 안 들어간다"
@@ -231,7 +240,7 @@ assert not 결과["saved"] and not 결과["archived"], 결과
 import marina_lifecycle
 import marina_mobile
 marina_mobile.safe_root = lambda raw: Path(raw)
-marina_lifecycle.remove_worktree = lambda root, force=False: {}
+marina_lifecycle.remove_worktree = lambda root, force=False, root_guard=None: {}
 import marina_registry
 marina_registry.is_source_checkout = lambda root: False
 답 = marina_mobile.mobile_remove_room({"root": str(ws), "name": "알림"})

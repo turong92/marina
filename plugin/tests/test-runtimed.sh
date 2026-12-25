@@ -196,10 +196,11 @@ assert at is None and len(checks) == 1, f"검증에 떨어진 설치본은 정�
 gaps = [b - a for a, b in zip(names(calls, "plane"), names(calls, "plane")[1:])]
 assert max(gaps) <= 61, f"그동안 평소처럼 일한다: {gaps}"
 
-for lock in (rd._worklogging, rd._transcript_gcing):
-    assert not rd._busy()
-    with lock:
-        assert rd._busy(), "업무일지·대화 기록 GC 도중에는 갈아타지 않는다"
+assert not rd._busy()
+with rd._worklogging:
+    assert rd._busy(), "업무일지 도중에는 갈아타지 않는다"
+with rd._transcript_gcing:
+    assert not rd._busy(), "대화 기록 GC 는 잠금을 무제한 기다릴 수 있고 끊겨도 잃는 게 없다 — 갈아타기를 잡지 않는다"
 PYSWAP
 
 # 게이트웨이 부팅 — 대시보드를 영구히 내린 맥에서 재부팅 뒤 caddy(3902)가 안 떴다. refresh_gateway 는 "이미 떠 있을 때만"
