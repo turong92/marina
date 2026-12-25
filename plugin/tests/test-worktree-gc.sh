@@ -349,7 +349,7 @@ wc3 = W("wt-c3")
 subprocess.run(["git", "-C", str(src), "worktree", "add", "-q", "--detach", str(wc3), "HEAD"], check=True)
 subprocess.run(["git", "-C", str(src), "worktree", "lock", "--reason", "other-tool build 1", str(wc3)], check=True)
 try:
-    real_remove_worktree(wc3, root_guard=lambda: None)
+    real_remove_worktree(wc3, root_guard=lambda last=True: None)
     c3 = "지웠다"
 except Exception as exc:
     c3 = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
@@ -468,7 +468,7 @@ check(gc._newest_mtime(wm, ["gone.txt"], 123.0) == 0.0, "Minor: 삭제된 파일
 wr1 = mk_dirty("wt-r1")
 subprocess.run(["git", "-C", str(src / "sub"), "worktree", "add", "-q", "-b", "codex/wt-r1", str(wr1 / "sub"), "main"], check=True)
 (wr1 / "sub" / "junk.txt").write_text("sub 안 untracked — force 없는 서브레포 삭제가 막힌다\n")
-res_r1 = real_remove_worktree(wr1, root_guard=lambda: None)
+res_r1 = real_remove_worktree(wr1, root_guard=lambda last=True: None)
 check(wr1.exists() and (wr1 / "sub" / "junk.txt").exists() and "error" in (res_r1.get("root") or {}),
       f"R1: 서브레포 삭제가 실패했는데 루트를 지웠다: {res_r1}")
 # R2(Critical): 등록 안 된 깊이 1 중첩 클론·.workspace/external 은 보관 불가

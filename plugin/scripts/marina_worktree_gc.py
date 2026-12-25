@@ -1034,11 +1034,11 @@ def gc_remove(roots: list[Path], days: int | None = None, volumes: str = "all", 
                         undo.append(lambda root=root, why=lock0["reason"]: subprocess.run(
                             ["git", "-C", str(root), "worktree", "lock", "--reason", why, str(root)], capture_output=True, timeout=10))
                 fp = kept["fp"]
-                def guard(root=root, fp=fp):                     # remove_worktree 가 도커 회수 뒤·git 삭제 직전에 부른다
+                def guard(last=True, root=root, fp=fp):   # remove_worktree 가 도커 회수 전(last=False)과 git 삭제 직전에 부른다
                     if _in_use(root):
                         raise RuntimeError("지우기 직전 방이 깨어났다(에이전트·tmux 창)")
                     _unchanged_since_archive(root, fp)
-                    deleting["started"] = True                   # 여기를 지나면 삭제가 시작된다 — 일부만 지우고 실패해도 보관본이 유일한 사본
+                    deleting["started"] = last                   # 여기를 지나면 삭제가 시작된다 — 일부만 지우고 실패해도 보관본이 유일한 사본
             for rel in regenerable_untracked(root):   # 다시 만들 수 있는 untracked 만 먼저 지운다 — 그래야 force 없이 지워진다(auto 는 보관 성공 뒤에야)
                 target = root / rel
                 if target.is_dir() and not target.is_symlink():

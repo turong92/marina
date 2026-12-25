@@ -131,12 +131,14 @@ check(res.get("ok") and not sub.exists(), f"force 는 뗀다: {res}")
 # 방 지우기 — 묶은 뒤 스택을 내리는 사이 쓴 파일이 있으면 지우지 않고 되돌린다. 삭제 실패도 ok 로 돌려주지 않는다
 import marina_mobile as mm
 mm.safe_root = lambda raw: Path(raw)
-lc.reclaim_worktree_docker = lambda root, volumes="all": {}
+reclaimed, reclaim_hook = [], []
+lc.reclaim_worktree_docker = lambda root, volumes="all": reclaimed.append(root.name) or [h(root) for h in reclaim_hook] and {}
 _stop_all, _remove = lc.stop_all, lc.remove_git_worktree
-def room(name, during):
+def room(name, during, prep=lambda r: None):
     git(src, "worktree", "add", "-q", "-b", name, str(W(name)), "HEAD"); discover_all_roots(refresh=True)
     f = W(name) / ".workspace/share/art.png"; f.parent.mkdir(parents=True); f.write_text("work")
     (W(name) / "code.py").write_text("code")
+    prep(W(name))
     lc.stop_all = lambda root: during(W(name)) or {"stoppedAll": True}
     before = set(wg.CLEANUP_ARCHIVE_DIR.glob("*/*/*"))
     try:
@@ -150,7 +152,25 @@ for name, during in (("rnew", lambda r: (r / ".workspace/late.txt").write_text("
     res, kept, wip = room(name, during)
     check(isinstance(res, str) and "바뀌어" in res, f"{name}: 묶은 뒤 바뀌었으면 지우지 않는다: {res}")
     check((W(name) / "code.py").read_text() == "code" and (W(name) / ".workspace/share/art.png").exists(), f"{name}: 하던 작업이 제자리에")
-    check(not kept and not wip, f"{name}: 보관 흔적을 거둔다: {kept} {wip}")
+    check(not wip and len(kept) == 1 and kept[0] in res, f"{name}: wip 는 풀고, 묶음은 유일한 옛 사본일 수 있으니 남기고 알린다: {kept} {wip} {res}")
+    check(name not in reclaimed, f"{name}: 거절이면 볼륨도 회수하지 않는다")
+# 회수하는 사이 바뀐 것은 마지막 확인이 잡는다 — 아직 지우기 전이므로 되돌린다
+reclaim_hook.append(lambda r: (r / "late.py").write_text("late"))
+res, kept, wip = room("rlast", lambda r: None)
+reclaim_hook.clear()
+check(isinstance(res, str) and "지우지 않았어요" in res and (W("rlast") / "code.py").exists() and not wip, f"마지막 확인: {res} {wip}")
+# 되돌릴 때 다시 ignore 된 파일에 새로 쓴 내용을 옛 내용으로 덮지 않는다 — wip 를 남기고 알린다
+def unignore(r):
+    (r / ".gitignore").write_text("cfg.txt\n"); git(r, "add", ".gitignore"); git(r, "commit", "-qm", "ig")
+    (r / ".gitignore").write_text("#\n"); (r / "cfg.txt").write_text("old")
+res, kept, wip = room("rign", lambda r: (r / "cfg.txt").write_text("new") and (r / "late.py").write_text("late") and None, unignore)
+check((W("rign") / "cfg.txt").read_text() == "new" and wip and wip in res, f"새로 쓴 ignore 파일을 덮지 않는다: {(W('rign') / 'cfg.txt').read_text()} {wip} {res}")
+# 그사이 원래 브랜치에 커밋이 생겨 못 돌아가면 어느 브랜치에 있는지 알린다
+def moved(r):
+    (r / "code.py").write_text("other"); git(r, "add", "code.py"); git(r, "commit", "-qm", "moved")
+res, kept, wip = room("rback", moved)
+now = git(W("rback"), "branch", "--show-current").strip()
+check(now.startswith("wip/") and now in res and "rback 브랜치로" in res and (W("rback") / "code.py").read_text() == "code", f"못 돌아간 것을 알린다: {now} {res}")
 lc.remove_git_worktree = lambda *a, **k: {"error": "boom"}
 res, kept, wip = room("rfail", lambda r: None)
 check(isinstance(res, str) and "boom" in res and len(kept) == 1 and kept[0] in res and wip and wip in res, f"삭제 실패를 알리고 보관 자리를 남긴다: {res} {kept} {wip}")

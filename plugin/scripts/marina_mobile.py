@@ -842,19 +842,20 @@ def mobile_remove_room(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         # 보관에 실패하면 **지우지 않는다.** 여기서 밀고 나가면 작업이 사라진다.
         raise ValueError(f"보관하지 못해 지우지 않았어요 · {exc}")
-    지우는중 = False
+    지우는중 = 달라짐 = False
 
-    def 확인() -> None:                  # 스택을 내리는 사이 방에서 더 쓴 것은 보관에 없다 — 삭제 직전에 다시 본다
-        nonlocal 지우는중
+    def 확인(last: bool = True) -> None:   # 스택을 내리는 사이 방에서 더 쓴 것은 보관에 없다 — 삭제 직전에 다시 본다
+        nonlocal 지우는중, 달라짐
+        달라짐 = True
         _unchanged_since_archive(root, 보관["fp"], room_fingerprint)
-        지우는중 = True
+        달라짐, 지우는중 = False, last
 
     try:
         오류 = str(((remove_worktree(root, force=True, root_guard=확인) or {}).get("root") or {}).get("error") or "")
     except Exception as exc:
         오류 = str(exc) or type(exc).__name__
     if 오류 and not 지우는중:             # 아직 아무것도 안 지웠다 — 보관을 풀어 하던 작업을 제자리로
-        raise ValueError(f"지우지 않았어요 · {오류}{undo_delete_stash(root, 보관)}")
+        raise ValueError(f"지우지 않았어요 · {오류}{undo_delete_stash(root, 보관, keep_archived=달라짐)}")
     if 오류:                             # 일부가 지워졌을 수 있다 — 보관본이 유일한 사본이니 남긴다
         자리 = [이름 for 이름 in [보관["branch"], *보관["subrepos"].values(), *보관["archived"]] if 이름]
         raise ValueError(f"다 지우지 못했어요 · {오류}" + (f" · 하던 작업은 여기 있어요: {', '.join(자리)}" if 자리 else ""))

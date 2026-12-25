@@ -260,7 +260,7 @@ def _nested_repos(root: Path) -> list[str]:
     return names
 
 
-def _undo_stash(repo: Path, branch: str) -> None:
+def _undo_stash(repo: Path, branch: str) -> str:
     """보관을 되돌린다 — 커밋을 풀어 워킹트리를 원래대로 돌리고 보관 브랜치를 지운다.
 
     **모든 단계의 반환코드를 확인한다.** 예전엔 무시했는데, 그러면 이런 일이 난다:
@@ -270,7 +270,8 @@ def _undo_stash(repo: Path, branch: str) -> None:
     실증했다. 게다가 롤백이 도는 상황이 바로 "다른 레포에서 git 이 실패했다"라, 필요한 순간에
     정확히 이 경로를 밟는다.
 
-    되돌리지 못하면 **아무것도 건드리지 않고 보관 브랜치를 남긴다.** 작업은 거기 있다."""
+    되돌리지 못하면 **아무것도 건드리지 않고 보관 브랜치를 남긴다.** 작업은 거기 있다.
+    → 못 되돌린 것의 안내(다 되돌렸으면 빈 문자열)."""
     def run(*args: str) -> bool:
         try:
             out = subprocess.run(["git", "-C", str(repo), *args],
@@ -282,15 +283,19 @@ def _undo_stash(repo: Path, branch: str) -> None:
     앞 = subprocess.run(["git", "-C", str(repo), "branch", "--show-current"],
                         capture_output=True, text=True).stdout.strip()
     돌아갈곳 = 앞 if 앞 and 앞 != branch else ""
-    if not run("checkout", "-q", branch):
-        return          # 못 갔으면 손대지 않는다 — 여기서 밀면 남의 브랜치를 되감는다
+    남음 = f"{repo} 의 {branch} 브랜치"
+    # --no-overwrite-ignore: 보관 뒤 .gitignore 가 되돌아가 다시 ignore 된 파일에 그사이 새로 쓴 내용을 말없이 덮지 않는다
+    if not run("checkout", "-q", "--no-overwrite-ignore", branch):
+        return 남음     # 못 갔으면 손대지 않는다 — 여기서 밀면 남의 브랜치를 되감는다
     # 첫 커밋이면 HEAD~1 이 없다. 그때는 커밋을 못 풀지만 파일은 디스크에 그대로다.
     if not run("rev-parse", "--verify", "-q", "HEAD~1") or not run("reset", "-q", "--mixed", "HEAD~1"):
-        return          # 보관 브랜치를 남겨둔다 — 작업은 거기 있다
+        return 남음     # 보관 브랜치를 남겨둔다 — 작업은 거기 있다
     if not 돌아갈곳:
-        return          # detached 였다 — 돌아갈 이름이 없으니 브랜치도 안 지운다
-    if run("checkout", "-q", 돌아갈곳):
-        run("branch", "-q", "-D", branch)     # 떠난 뒤에만 지운다
+        return ""       # detached 였다 — 돌아갈 이름이 없으니 브랜치도 안 지운다
+    if not run("checkout", "-q", 돌아갈곳):
+        return f"{남음}(파일은 폴더에 있고, {돌아갈곳} 브랜치로 못 돌아감)"
+    run("branch", "-q", "-D", branch)     # 떠난 뒤에만 지운다
+    return ""
 
 
 def _stash_one(repo: Path, room_name: str, label: str = "") -> str:
@@ -354,25 +359,26 @@ def _stash_one(repo: Path, room_name: str, label: str = "") -> str:
     return 이름
 
 
-def undo_delete_stash(root: Path, 보관: dict[str, Any]) -> str:
+def undo_delete_stash(root: Path, 보관: dict[str, Any], keep_archived: bool = False) -> str:
     """stash_before_delete 를 되돌린다(지우지 않게 됐을 때). → 되돌리지 못해 남긴 자리 안내(없으면 빈 문자열).
-    .workspace 묶음은 파일이 디스크에 그대로라 거두되, staged.patch 가 있으면 남긴다 — index 에만 있던 내용은 되돌려도 안 돌아온다."""
+    .workspace 묶음은 파일이 디스크에 그대로라 거두되, staged.patch 가 있으면 남긴다 — index 에만 있던 내용은 되돌려도 안 돌아온다.
+    keep_archived = 보관 뒤 파일이 바뀌었다 — 묶음이 옛 내용의 유일한 사본일 수 있어 모두 남긴다."""
     남은: list[str] = []
     곳들 = [(root / repo, 이름) for repo, 이름 in 보관["subrepos"].items()] + ([(root, 보관["branch"])] if 보관["branch"] else [])
     for repo_path, 브랜치 in reversed(곳들):
         try:
-            _undo_stash(repo_path, 브랜치)
-            if git_output(["branch", "--list", 브랜치], repo_path).strip() and git_output(["branch", "--show-current"], repo_path).strip() != 브랜치:
-                남은.append(f"{repo_path} 의 {브랜치} 브랜치")
+            못되돌림 = _undo_stash(repo_path, 브랜치)
+            if 못되돌림:
+                남은.append(못되돌림)
         except Exception:
             # 되돌리다 실패해도 **나머지는 계속** 되돌리고, 원래 실패 원인을 덮지 않는다.
             남은.append(f"{repo_path} 의 {브랜치} 브랜치")
     for 곳 in 보관["archived"]:
-        if (Path(곳) / "staged.patch").exists():
+        if keep_archived or (Path(곳) / "staged.patch").exists():
             남은.append(곳)
         else:
             shutil.rmtree(곳, ignore_errors=True)
-    return f" · 되돌리지 못한 것은 여기 있어요: {', '.join(남은)}" if 남은 else ""
+    return f" · 남겨 둔 보관본: {', '.join(남은)}" if 남은 else ""
 
 
 def stash_before_delete(root: Path, room_name: str = "") -> dict[str, Any]:
@@ -490,7 +496,7 @@ def reclaim_worktree_docker(root: Path, volumes: str = "all") -> dict[str, Any]:
 def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, volumes: str = "all", root_guard=None) -> dict[str, Any]:
     """워크트리 삭제. keep_images=False(기본)면 그 compose 프로젝트의 이미지·볼륨도 함께 회수한다
     (결과 `reclaim` — freedMb·errors). 회수가 실패해도 삭제는 진행한다.
-    root_guard: 미커밋 검사를 대신해 도커 회수 뒤·삭제 직전에 부르는 확인 — 예외를 던지면 지우지 않는다(results.root.error).
+    root_guard: 미커밋 검사를 대신하는 확인. 스택을 내린 뒤·도커 회수 전에 root_guard(last=False), 회수 뒤·삭제 직전에 root_guard() — 예외를 던지면 지우지 않는다(results.root.error).
     방 지우기는 force 와 함께 준다(확인만 더해지고 나머지는 force 그대로). force 없이 주는 자동 정리는 루트에만 git --force 를 쓰고(보관한 미커밋·untracked 를 폐기), 남의 잠금 검사·서브레포 삭제·rmtree 폴백은 force 를 따르지 않는다."""
     # 전역 대시보드는 프로젝트 worktree 밖(marina 레포)에서 돌므로 "자기 세션 삭제" 가드 불요.
     # 원본(main) 보호 — 레지스트리 root 일치(subrepos=[] 단일레포도 커버) 또는 서브레포 .git 존재.
@@ -524,6 +530,15 @@ def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, 
     # 이미지·볼륨 회수는 **세션 폴더가 지워지기 전에** — 원격 타깃(세션 계층 설정)과 "이 박스에 띄운 기록"이 거기 있다.
     # cleanup_session 뒤에 하면 세션 계층에만 원격 설정이 있던 워크트리의 회수가 로컬 데몬을 보고, 기록도 읽지 못한다.
     reclaim_result = None
+    def refused(exc: Exception) -> dict[str, Any]:
+        return {"subrepos": {}, "branches": {}, "reclaim": reclaim_result,
+                "root": {"error": f"삭제 직전 확인 실패 — 지우지 않음: {str(exc)[-200:]}", "path": str(root)}}
+
+    if root_guard is not None:               # 볼륨은 되살릴 수 없다 — 지우지 않을 거면 회수도 하지 않는다
+        try:
+            root_guard(last=False)
+        except Exception as exc:
+            return refused(exc)
     if not keep_images:
         try:
             reclaim_result = reclaim_worktree_docker(root, volumes=volumes)
@@ -533,8 +548,7 @@ def remove_worktree(root: Path, force: bool = False, keep_images: bool = False, 
         try:
             root_guard()
         except Exception as exc:
-            return {"subrepos": {}, "branches": {}, "reclaim": reclaim_result,
-                    "root": {"error": f"삭제 직전 확인 실패 — 지우지 않음: {str(exc)[-200:]}", "path": str(root)}}
+            return refused(exc)
     cleanup_session(root)
     bootout_session_dashboard(sid)
 
