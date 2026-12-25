@@ -74,8 +74,58 @@ check(art.exists(), "판정 실패면 남긴다")
 lc.remove_worktree(W("wa"), force=True, keep_images=True)
 check(not W("wa").exists(), "force 는 판정과 무관하게 폐기하고 지운다")
 wg.workspace_work_files = _real_ws
+
+# 등록된 외부 레포(externalRepos)를 마리나가 붙인 것은 깨끗하면 작업 파일이 아니다 — 안에서 고쳤거나 등록 안 된 것이면 막는다
+import json
+def git(where, *args):
+    return subprocess.run(["git", "-C", str(where), "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True, capture_output=True, text=True).stdout
+ext = src.parent / "ext"; ext.mkdir()
+git(ext, "init", "-q", "-b", "main"); git(ext, "commit", "-q", "--allow-empty", "-m", "init")
+reg = Path(lc.MARINA_HOME) / "projects.json"
+data = json.loads(reg.read_text()); data["projects"][0]["externalRepos"] = [{"name": "lib", "source": str(ext)}]; reg.write_text(json.dumps(data))
+import marina_registry
+git(src, "worktree", "add", "-q", "--detach", str(W("we")), "HEAD"); discover_all_roots(refresh=True)
+(W("we") / ".gitignore").write_text(".gitignore\n.workspace/\n")
+lib = W("we") / ".workspace/external/lib"
+git(ext, "worktree", "add", "-q", "-b", "marina/we", str(lib), "HEAD")
+check(wg.workspace_work_files(W("we")) == [], f"깨끗한 등록 외부 레포는 안 센다: {wg.workspace_work_files(W('we'))}")
+(lib / "edit.txt").write_text("x")
+check(wg.workspace_work_files(W("we")) == [".workspace/external/lib/"], "안에 고친 것이 있으면 막는다")
+(lib / "edit.txt").unlink()
+git(lib, "checkout", "-q", "--detach"); git(lib, "commit", "-q", "--allow-empty", "-m", "loose")
+check(wg.workspace_work_files(W("we")) == [".workspace/external/lib/"], "어느 브랜치에도 없는 커밋이 있으면 막는다")
+git(lib, "checkout", "-q", "marina/we")
+other = W("we") / ".workspace/external/other"
+git(ext, "worktree", "add", "-q", "-b", "marina/other", str(other), "HEAD")
+check(wg.workspace_work_files(W("we")) == [".workspace/external/other/"], "등록 안 된 외부 레포는 막는다")
+git(ext, "worktree", "remove", str(other))
+lc.remove_worktree(W("we"), keep_images=True)
+check(not W("we").exists(), "깨끗한 외부 레포만 있으면 force 없이 지운다")
+
+# 서브레포 떼기도 같은 판정 — force 없이는 묻고, 못 읽으면 거절한다
+sub_src = src / "api"; sub_src.mkdir()
+git(sub_src, "init", "-q", "-b", "main"); (sub_src / ".gitignore").write_text(".workspace/\n"); git(sub_src, "add", "-A"); git(sub_src, "commit", "-q", "-m", "init")
+git(src, "worktree", "add", "-q", "--detach", str(W("wsub")), "HEAD"); discover_all_roots(refresh=True)
+sub = W("wsub") / "api"
+git(sub_src, "worktree", "add", "-q", "-b", "t", str(sub), "HEAD")
+art = sub / ".workspace/share/art.png"; art.parent.mkdir(parents=True); art.write_text("work")
+res = lc.detach_subrepo_action(W("wsub"), "api")
+check(res.get("needsConfirm") and any("art.png" in str(c) for c in res.get("changes") or []) and art.exists(), f"떼기 거절: {res}")
+wg.workspace_work_files = lambda root: (_ for _ in ()).throw(RuntimeError("못 읽음"))
+res = lc.detach_subrepo_action(W("wsub"), "api")
+check("못 읽음" in str(res.get("error")) and art.exists(), f"판정 실패면 거절: {res}")
+wg.workspace_work_files = _real_ws
+res = lc.detach_subrepo_action(W("wsub"), "api", force=True)
+check(res.get("ok") and not sub.exists(), f"force 는 뗀다: {res}")
 check("marina_session" not in Path(lc.__file__).read_text(), "runtime 은 Discord 코드를 안 부른다")
 if fails:
     print("FAIL:\n  " + "\n  ".join(fails)); sys.exit(1)
 PY
+# CLI — .workspace 를 못 읽어도 트레이스백 대신 한 줄
+WU="$SRC/.claude/worktrees/wu"; git -C "$SRC" worktree add -q --detach "$WU" HEAD
+mkdir -p "$WU/.workspace/locked"; chmod 000 "$WU/.workspace/locked"
+rc=0; out="$(bash "$SCRIPTS/marina.sh" worktree rm "$WU" 2>&1)" || rc=$?
+chmod 755 "$WU/.workspace/locked"
+[[ $rc -ne 0 && -d "$WU" && "$out" == *"marina: "*".workspace"* && "$out" != *Traceback* && "$(printf '%s\n' "$out" | wc -l)" -eq 1 ]] \
+  || { echo "FAIL: 못 읽는 .workspace 안내(rc=$rc): $out"; exit 1; }
 echo "PASS test-worktree-remove-lock"

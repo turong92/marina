@@ -137,52 +137,105 @@ for 이름 in (":colon.txt", "-leading.txt", "space name.txt"):
     assert 이름 in 담김, f"{이름} 이 안 담겼다: {담김}"
 assert "355\\225\\234" in 담김 or "한글" in 담김, 담김   # git 이 인용해서 내보낸다
 
-# ⑧ 진짜 폴더인 .workspace 의 git 밖 파일도 담는다(ignore 됐어도, 중첩 레포 안이어도) — 마리나 자기 파일은 뺀다(2026-12-25)
-def 새레포(곳):
+# ⑧ 진짜 폴더인 .workspace 의 파일은 커밋하지 않고 자동 정리와 같은 보관소(cleanup-archive)에 묶는다 — ignore·비밀·큰 파일이 섞인다(2026-12-25)
+import os
+import tarfile
+
+import marina_worktree_gc as wg
+
+
+def g(곳, *args):
+    return subprocess.run(["git", "-C", str(곳), *args], capture_output=True, text=True, check=True).stdout
+
+
+def 새레포(곳, 추적=()):
     subprocess.run(["git", "init", "-q", str(곳)], check=True)
-    for k, v in (("user.email", "t@t"), ("user.name", "t")):
-        subprocess.run(["git", "-C", str(곳), "config", k, v], check=True)
+    g(곳, "config", "user.email", "t@t"); g(곳, "config", "user.name", "t")
     (곳 / ".gitignore").write_text(".workspace/\n/inner/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(곳), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(곳), "commit", "-qm", "b"], check=True)
     (곳 / ".workspace/share").mkdir(parents=True)
-    (곳 / ".workspace/share/art.png").write_text("그림", encoding="utf-8")
+    for 이름 in 추적:
+        (곳 / ".workspace" / 이름).write_text("v1", encoding="utf-8")
+        g(곳, "add", "-f", ".workspace/" + 이름)
+    g(곳, "add", ".gitignore"); g(곳, "commit", "-qm", "b")
 
 
-def 담긴파일(곳, 브랜치):
-    return subprocess.run(["git", "-C", str(곳), "show", "--name-only", "--format=", 브랜치],
-                          capture_output=True, text=True, check=True).stdout.split()
+def 묶음(d):
+    f = Path(d) / "untracked.tgz"
+    if not f.exists():
+        return {}
+    with tarfile.open(f) as tf:
+        return {m.name: tf.extractfile(m).read().decode() for m in tf.getmembers()}
+
+
+def 보관소():
+    return sorted(str(p.parent) for p in wg.CLEANUP_ARCHIVE_DIR.glob("*/*/*/meta.json"))
+
+
+def 거절(곳, 방, 말):
+    앞 = (g(곳, "status", "--porcelain", "--ignored"), 보관소())
+    try:
+        stash_before_delete(곳, 방)
+    except (ValueError, RuntimeError, OSError) as exc:
+        assert 말 in str(exc), exc
+    else:
+        raise SystemExit(f"FAIL: 거절했어야 한다({방})")
+    assert (g(곳, "status", "--porcelain", "--ignored"), 보관소()) == 앞 and not wip목록(곳), f"거절은 아무것도 안 바꾼다: {방}"
 
 
 ws = repo.parent / "ws"
-새레포(ws); 새레포(ws / "inner")
+새레포(ws, ("doc.md", "gone.md", "staged.md")); 새레포(ws / "inner")
+(ws / ".workspace/share/art.png").write_text("그림", encoding="utf-8")
+(ws / "inner/.workspace/share/art.png").write_text("안쪽", encoding="utf-8")
 (ws / ".workspace/marina").mkdir(); (ws / ".workspace/marina/x.log").write_text("log", encoding="utf-8")
+(ws / ".workspace/doc.md").write_text("고침", encoding="utf-8")                         # 추적 파일 수정
+(ws / ".workspace/gone.md").unlink()                                                   # 추적 파일 삭제
+(ws / ".workspace/new.md").write_text("새것", encoding="utf-8"); g(ws, "add", "-f", ".workspace/new.md")          # git add 만
+(ws / ".workspace/staged.md").write_text("올린것", encoding="utf-8"); g(ws, "add", "-f", ".workspace/staged.md")
+(ws / ".workspace/staged.md").unlink()                                                 # 올린 뒤 지움 — 내용은 index 에만 있다
 
-# 뒤 레포에서 실패하면 앞에서 담은 .workspace 파일도 제자리로 돌아온다
-(ws / ".git/index.lock").write_text("", encoding="utf-8")
-try:
-    stash_before_delete(ws, "되돌림")
-    raise SystemExit("FAIL: 실패했어야 한다")
-except ValueError:
-    pass
-(ws / ".git/index.lock").unlink()
-assert (ws / "inner/.workspace/share/art.png").read_text() == "그림" and not wip목록(ws / "inner")
-
-# 담을 수 없는 것(.workspace 안의 git 레포)이면 아무것도 옮기지 않고 거절한다
+# 상한을 넘거나 담을 수 없으면 아무것도 바꾸지 않고 거절한다
+상한, wg.ARCHIVE_MAX_BYTES = wg.ARCHIVE_MAX_BYTES, 4
+거절(ws, "상한", "상한")
+wg.ARCHIVE_MAX_BYTES = 상한
 subprocess.run(["git", "init", "-q", str(ws / ".workspace/clone")], check=True)
-subprocess.run(["git", "-C", str(ws / ".workspace/clone"), "-c", "user.email=t@t", "-c", "user.name=t",
-                "commit", "-q", "--allow-empty", "-m", "c"], check=True)
-try:
-    stash_before_delete(ws, "담을 수 없음")
-    raise SystemExit("FAIL: 거절했어야 한다")
-except ValueError as exc:
-    assert ".workspace/clone" in str(exc), exc
-assert (ws / ".workspace/share/art.png").exists() and not wip목록(ws) and not wip목록(ws / "inner")
+g(ws / ".workspace/clone", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c")
+거절(ws, "담을 수 없음", ".workspace/clone")
 shutil.rmtree(ws / ".workspace/clone")
+진짜열기 = wg.tarfile.open
+wg.tarfile.open = lambda *a, **k: (_ for _ in ()).throw(OSError("디스크 참"))
+거절(ws, "묶기 실패", "디스크 참")
+wg.tarfile.open = 진짜열기
+# 뒤이은 wip 보관이 실패해도 묶어 둔 것을 거둔다
+(ws / "code.py").write_text("코드", encoding="utf-8")
+(ws / ".git/index.lock").write_text("", encoding="utf-8")
+거절(ws, "되돌림", "index.lock")
+(ws / ".git/index.lock").unlink()
 
 보관됨 = stash_before_delete(ws, "작업 폴더")
-assert 담긴파일(ws, 보관됨["branch"]) == [".workspace/share/art.png"], 담긴파일(ws, 보관됨["branch"])
-assert 담긴파일(ws / "inner", 보관됨["subrepos"]["inner"]) == [".workspace/share/art.png"], 보관됨
+assert g(ws, "show", "--name-only", "--format=", 보관됨["branch"]).split() == ["code.py"], "git add 해 둔 .workspace 파일도 wip 커밋에 안 들어간다"
+assert not 보관됨["subrepos"] and len(보관됨["archived"]) == 2 and 보관됨["saved"], 보관됨
+겉, 속 = 보관됨["archived"]
+if "안쪽" in 묶음(겉).values():
+    겉, 속 = 속, 겉
+assert 묶음(겉) == {".workspace/share/art.png": "그림", ".workspace/doc.md": "고침", ".workspace/new.md": "새것"}, 묶음(겉)
+assert "올린것" in (Path(겉) / "staged.patch").read_text(encoding="utf-8"), os.listdir(겉)
+assert 묶음(속) == {".workspace/share/art.png": "안쪽"}, 묶음(속)
+
+# 추적 파일 삭제만 있으면 잃을 게 없다 — 거절도 보관도 없이 지나간다
+지움만 = repo.parent / "delonly"
+새레포(지움만, ("a.md",)); (지움만 / ".workspace/a.md").unlink()
+결과 = stash_before_delete(지움만, "삭제만")
+assert not 결과["saved"] and not 결과["archived"], 결과
+
+# 방 지우기 결과가 보관된 자리를 wip 브랜치 옆에 알린다
+import marina_lifecycle
+import marina_mobile
+marina_mobile.safe_root = lambda raw: Path(raw)
+marina_lifecycle.remove_worktree = lambda root, force=False: {}
+import marina_registry
+marina_registry.is_source_checkout = lambda root: False
+답 = marina_mobile.mobile_remove_room({"root": str(ws), "name": "알림"})
+assert 답["ok"] and len(답["archived"]) == 2 and all(Path(d).is_dir() for d in 답["archived"]), 답
 
 print("ok 보관: wip·untracked·제자리 복귀·머지 안 됨·빈 방·부분 실패 롤백·까다로운 이름")
 PY

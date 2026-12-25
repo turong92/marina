@@ -843,7 +843,8 @@ def mobile_remove_room(body: dict[str, Any]) -> dict[str, Any]:
         # 보관에 실패하면 **지우지 않는다.** 여기서 밀고 나가면 작업이 사라진다.
         raise ValueError(f"보관하지 못해 지우지 않았어요 · {exc}")
     remove_worktree(root, force=True)   # 보관했으므로 폐기해도 잃을 게 없다
-    return {"ok": True, "root": str(root), "stashed": 보관.get("branch") or ""}
+    return {"ok": True, "root": str(root), "stashed": 보관.get("branch") or "",
+            "archived": 보관.get("archived") or []}      # .workspace 작업 파일을 묶어 둔 폴더(cleanup-archive)
 
 
 def mobile_close_chat(body: dict[str, Any]) -> dict[str, Any]:

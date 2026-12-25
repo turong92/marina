@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from marina_state import MARINA_HOME, _env
-from marina_registry import discover_all_roots, is_source_checkout, project_label, source_root_for, subrepos_of, project_for
+from marina_registry import discover_all_roots, external_repos_for, is_source_checkout, project_label, source_root_for, subrepos_of, project_for
 from marina_paths import read_meta, session_dir, session_id
 
 GC_DAYS_DEFAULT = int(_env("GC_DAYS", "7"))      # 2026-09-17 형: "7일 사용 안 한 거 자동 gc" (배지·CLI·자동 정리가 같은 기준)
@@ -474,6 +474,22 @@ def _archive_files(root: Path, ignored: list[str]) -> list[str]:
 _MARINA_WS_DIRS = (".workspace/marina/", ".workspace/dev-sessions/")    # 마리나가 쓰는 자리(marina_paths.session_dir) — 로그·별칭
 
 
+def _clean_external(root: Path, rel: str) -> bool:
+    """rel(`.workspace/external/<이름>/`)이 프로젝트에 등록된 외부 레포를 마리나가 붙인 worktree 이고, 지워도 잃을 게 없는가 —
+    미커밋·untracked 가 없고 HEAD 가 어느 브랜치에든 있다(브랜치는 원본 레포에 남는다). 모르면 False(막는다)."""
+    source = next((e["source"] for e in external_repos_for(root) if rel == f".workspace/external/{e['name']}/"), "")
+    if not source:
+        return False
+    try:
+        common = [os.path.realpath(os.fsdecode(_git_bytes(p, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=60)).strip())
+                  for p in (root / rel, Path(source))]
+        return (common[0] == common[1] and os.path.realpath(root / rel) != os.path.realpath(source)
+                and not _git_bytes(root / rel, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", timeout=120).strip()
+                and bool(_git_bytes(root / rel, "for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/remotes", timeout=60).strip()))
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return False
+
+
 def workspace_work_files(root: Path) -> list[str]:
     """진짜 폴더인 .workspace(루트·서브레포) 안에서 git 에 없는 작업 파일(ignore 된 것 포함). 레포에 따라 .workspace 가 공용 폴더 링크가 아니라
     작업 폴더다 — 여기 것은 보관 목록에서 빠지므로 있으면 폴더를 지우지 않는다(2026-12-25 pixel-game 의 .workspace/share 가 보관 없이 사라졌다)."""
@@ -488,7 +504,8 @@ def workspace_work_files(root: Path) -> list[str]:
             raise RuntimeError(f".workspace 를 다 읽지 못함: {os.fsdecode(cp.stderr)[-120:].strip()}")
         for raw in cp.stdout.split(b"\0"):
             rel = os.fsdecode(raw)
-            if rel and not rel.startswith(_MARINA_WS_DIRS) and not (repo / rel.rstrip("/")).is_symlink() and rel.rsplit("/", 1)[-1] not in _REGENERABLE_FILES:
+            if rel and not rel.startswith(_MARINA_WS_DIRS) and not (repo / rel.rstrip("/")).is_symlink() and rel.rsplit("/", 1)[-1] not in _REGENERABLE_FILES \
+                    and (name or not _clean_external(root, rel)):
                 found.append(f"{name}/{rel}" if name else rel)
     return found
 
@@ -541,6 +558,92 @@ def _loss_snapshot(root: Path) -> dict[str, Any]:
             "diff": diff, "staged": staged, "fp": h.hexdigest()}
 
 
+def _archive_dest(project_id: str, name: str) -> Path:
+    slug = re.sub(r"[^0-9A-Za-z._-]+", "-", str(project_id or "")).strip("-.") or "project"
+    base = CLEANUP_ARCHIVE_DIR / time.strftime("%Y%m%d") / slug
+    dest = base / name
+    n = 1
+    while dest.exists():                      # 같은 날 같은 이름이 또 있으면 덮지 않는다
+        n += 1
+        dest = base / f"{name}-{n}"
+    return dest
+
+
+def _write_archive(dest: Path, root: Path, files: list[str], patches: dict[str, bytes], ws_meta: list[Path], meta: dict[str, Any]) -> None:
+    """보관 폴더 하나를 쓴다. 실패하면 흔적을 지우고 예외."""
+    try:
+        dest.mkdir(parents=True)
+        for name, data in patches.items():
+            (dest / name).write_bytes(data)
+        if files:
+            with tarfile.open(dest / "untracked.tgz", "w:gz") as tf:
+                for rel in files:
+                    tf.add(str(root / rel), arcname=rel, recursive=False)
+        if ws_meta:
+            (dest / "workspace-meta").mkdir()
+            for f in ws_meta:
+                shutil.copy2(f, dest / "workspace-meta" / f.name)
+        (dest / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def _workspace_changes(repo: Path, work: list[str]) -> dict[str, Any] | None:
+    """진짜 폴더인 .workspace 에서 repo 를 지우면 잃는 것 — git 밖 파일(work) + 추적 파일의 수정·추가. 없으면 None, 담을 수 없으면 RuntimeError.
+    추적 파일 삭제는 내용이 HEAD 에 있어 뺀다. 고친 추적 파일은 patch 대신 파일째 담는다(filter·LFS 에 흔들리지 않게).
+    index 에만 있는 내용(올린 뒤 또 고치거나 지움)은 staged.patch 로 남긴다."""
+    base = _git_ok(repo, "rev-parse", "--verify", "-q", "HEAD") or _git_ok(repo, "hash-object", "-t", "tree", "/dev/null")   # 첫 커밋 전이면 빈 트리
+
+    def names(*args: str) -> set[str]:
+        out = _git_bytes(repo, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", *args, "--", ".workspace")
+        return {os.fsdecode(raw) for raw in out.split(b"\0") if raw}
+
+    changed = names(base)
+    staged = names("--cached", "--diff-filter=d", base)
+    bad = [p for p in work if p.endswith("/")] + sorted(p for p in changed | staged if (repo / p).is_dir() and not (repo / p).is_symlink())
+    if bad:
+        raise RuntimeError(f".workspace 안의 git 레포는 보관할 수 없음: {', '.join(bad[:3])}")
+    modified = sorted(p for p in changed | staged if os.path.lexists(repo / p))
+    files = sorted({*work, *modified})
+    size = sum(os.lstat(repo / p).st_size for p in files)
+    patch = b""
+    if size <= ARCHIVE_MAX_BYTES and staged & names():
+        patch = _git_bytes(repo, "diff", "--cached", *_ARCHIVE_DIFF_OPTS, "--no-renames", "--diff-filter=d", base, "--", ".workspace")
+    if size + len(patch) > ARCHIVE_MAX_BYTES:
+        raise RuntimeError(f".workspace 가 보관 크기 상한({ARCHIVE_MAX_BYTES // (1024 * 1024)}MB)을 넘어 보관할 수 없다")
+    return {"files": files, "patch": patch, "modified": sorted(changed | staged)} if files or patch else None
+
+
+def archive_workspace(root: Path) -> list[str]:
+    """사람이 방을 지우기 전 .workspace(루트·서브레포)의 작업 파일을 CLEANUP_ARCHIVE_DIR 에 묶는다 — 레포마다 보관 폴더 하나, 그 경로 목록.
+    커밋하지 않는 이유: ignore 된 것·비밀·큰 파일이 섞인다. 하나라도 못 담으면 아무것도 남기지 않고 예외."""
+    work = workspace_work_files(root)
+    names = nested_repos(root)
+    todo: list[tuple[str, dict[str, Any]]] = []
+    for name in [""] + names:
+        prefix = f"{name}/" if name else ""
+        found = _workspace_changes(root / name, [p[len(prefix):] for p in work if p.startswith(prefix + ".workspace/")])
+        if found:
+            todo.append((name, found))
+    project = project_for(root)
+    done: list[str] = []
+    try:
+        for name, found in todo:
+            repo = root / name
+            dest = _archive_dest(str(project["id"]) if project else "", "-".join([session_id(root), *([re.sub(r"[^0-9A-Za-z._-]+", "-", name)] if name else [])]))
+            _write_archive(dest, repo, found["files"], {"staged.patch": found["patch"]} if found["patch"] else {}, [],
+                           {"root": str(repo), "branch": _git_ok(repo, "branch", "--show-current") or None,
+                            "head": _git_ok(repo, "rev-parse", "--verify", "-q", "HEAD"), "backup": None,
+                            "modified": found["modified"], "kept": found["files"]})
+            done.append(str(dest))
+    except BaseException:
+        for d in done:
+            shutil.rmtree(d, ignore_errors=True)
+        raise
+    return done
+
+
 def _archive_losable(root: Path, project_id: str, branch: str | None, head: str, backup: str | None) -> dict[str, Any]:
     """지우기 직전 미커밋 수정(diff.patch·staged.patch)·untracked·다시 못 만드는 ignored(untracked.tgz, 파일 단위)를 CLEANUP_ARCHIVE_DIR 에 묶는다.
     {"path": 보관 폴더 또는 None(보관할 것 없음), "force": 삭제에 force 가 필요한가(stray 용), "fp": 삭제 직전 재확인용 지문}.
@@ -553,33 +656,10 @@ def _archive_losable(root: Path, project_id: str, branch: str | None, head: str,
     ws_meta = [sdir / n for n in ("meta.json", "overrides.env") if (sdir / n).is_file()] + [f for f in (sdir.parent / "local.env",) if f.is_file()]
     if not (modified or kept or snap["files"] or snap["diff"] or snap["staged"] or ws_meta):   # 보관 여부는 스냅샷(ls-files·diff)으로도 — status 파싱이 비어도 파일을 잃지 않게
         return {"path": None, "force": force, "fp": snap["fp"]}
-    slug = re.sub(r"[^0-9A-Za-z._-]+", "-", str(project_id or "")).strip("-.") or "project"
-    base = CLEANUP_ARCHIVE_DIR / time.strftime("%Y%m%d") / slug
-    name = session_id(root)
-    dest = base / name
-    n = 1
-    while dest.exists():                      # 같은 날 같은 이름이 또 있으면 덮지 않는다
-        n += 1
-        dest = base / f"{name}-{n}"
-    try:
-        dest.mkdir(parents=True)
-        if modified or snap["diff"]:
-            (dest / "diff.patch").write_bytes(snap["diff"])
-        if snap["staged"]:
-            (dest / "staged.patch").write_bytes(snap["staged"])
-        if snap["files"]:
-            with tarfile.open(dest / "untracked.tgz", "w:gz") as tf:
-                for rel in snap["files"]:
-                    tf.add(str(root / rel), arcname=rel, recursive=False)
-        if ws_meta:
-            (dest / "workspace-meta").mkdir()
-            for f in ws_meta:
-                shutil.copy2(f, dest / "workspace-meta" / f.name)
-        (dest / "meta.json").write_text(json.dumps({"root": str(root), "branch": branch or None, "head": head, "backup": backup,
-                                                    "modified": modified, "kept": kept}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except BaseException:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise
+    dest = _archive_dest(project_id, session_id(root))
+    patches = {**({"diff.patch": snap["diff"]} if modified or snap["diff"] else {}), **({"staged.patch": snap["staged"]} if snap["staged"] else {})}
+    _write_archive(dest, root, snap["files"], patches, ws_meta,
+                   {"root": str(root), "branch": branch or None, "head": head, "backup": backup, "modified": modified, "kept": kept})
     return {"path": str(dest), "force": force, "fp": snap["fp"]}
 
 

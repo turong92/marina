@@ -485,13 +485,13 @@ except Exception:
           if [[ ! -d "$_wt" ]]; then _wt="${SOURCE_ROOT:-$ROOT}/.claude/worktrees/$(printf '%s' "$_wt" | tr '/:' '--')"; fi
           [[ -d "$_wt" ]] || die "워크트리 없음: $_wt"
           PYTHONPATH="$SCRIPT_DIR" MARINA_HOME="$MARINA_HOME" python3 - "$(cd "$_wt" && pwd -P)" "$_force" <<'PY' ;;
-import sys
+import subprocess, sys
 from pathlib import Path
 from marina_lifecycle import remove_worktree
 try:
     res = remove_worktree(Path(sys.argv[1]), force=sys.argv[2] == "1")
-except ValueError as exc:
-    print(f"marina: {exc}", file=sys.stderr); sys.exit(1)
+except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:   # RuntimeError = .workspace 를 못 읽음
+    print("marina: " + " ".join(str(exc).split()), file=sys.stderr); sys.exit(1)
 root = res.get("root") or {}
 print(f"✓ 지움: {sys.argv[1]}" if ("removed" in root or "missing" in root) else f"⚠ {root}")
 sys.exit(0 if ("removed" in root or "missing" in root) else 1)

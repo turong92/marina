@@ -293,9 +293,8 @@ def _undo_stash(repo: Path, branch: str) -> None:
         run("branch", "-q", "-D", branch)     # 떠난 뒤에만 지운다
 
 
-def _stash_one(repo: Path, room_name: str, label: str = "", extra: list[str] | None = None) -> str:
-    """레포 하나를 wip 브랜치로 보관한다. 담을 게 없으면 빈 문자열.
-    extra = 변경 목록에 안 잡히지만 담을 파일(.workspace 작업 파일 — ignore 됐을 수 있어 add -f 로 담는다)."""
+def _stash_one(repo: Path, room_name: str, label: str = "") -> str:
+    """레포 하나를 wip 브랜치로 보관한다. 담을 게 없으면 빈 문자열."""
     def git(*args: str) -> str:
         out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=120)
         if out.returncode != 0:
@@ -309,7 +308,7 @@ def _stash_one(repo: Path, room_name: str, label: str = "", extra: list[str] | N
     from marina_worktrees import own_changed_paths
 
     변경 = own_changed_paths(git("status", "--porcelain", "-z"), repo)
-    if not (변경 or extra):
+    if not 변경:
         return ""
     현재 = git("branch", "--show-current").strip()
     슬러그 = re.sub(r"[^0-9A-Za-z가-힣]+", "-", str(room_name or "")).strip("-")[:24] or "room"
@@ -326,15 +325,15 @@ def _stash_one(repo: Path, room_name: str, label: str = "", extra: list[str] | N
         #   · 파일이 아주 많으면 argv 한계 — 실측 2만 개 근처에서 "Argument list too long"
         # --literal-pathspecs: `:` 로 시작하는 이름을 pathspec magic 으로 읽지 않게 한다.
         # (--pathspec-file-nul 만으로는 안 꺼진다 — 실측)
-        for 옵션, 경로들 in (([], 변경), (["-f"], extra)):
-            if not 경로들:
-                continue
-            add = subprocess.run(["git", "-C", str(repo), "--literal-pathspecs",
-                                  "add", *옵션, "--pathspec-from-file=-", "--pathspec-file-nul"],
-                                 input="\0".join(경로들).encode("utf-8"),
-                                 capture_output=True, timeout=120)
-            if add.returncode != 0:
-                raise ValueError((add.stderr or b"").decode("utf-8", "replace").strip()[:300])
+        add = subprocess.run(["git", "-C", str(repo), "--literal-pathspecs",
+                              "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                             input="\0".join(변경).encode("utf-8"),
+                             capture_output=True, timeout=120)
+        if add.returncode != 0:
+            raise ValueError((add.stderr or b"").decode("utf-8", "replace").strip()[:300])
+        # 사람이 미리 올려 둔(git add) .workspace 파일은 커밋에서 뺀다 — archive_workspace 가 이미 묶었다
+        if not (repo / ".workspace").is_symlink():
+            git("reset", "-q", "--", ".workspace")
         # --no-verify: 훅(pre-commit/lint)이 1을 반환하면 영영 못 지운다. 여기 커밋은 형의
         # 작업물이 아니라 **보관본**이라 훅을 태울 이유가 없다.
         git("-c", "user.email=marina@local", "-c", "user.name=marina",
@@ -370,17 +369,9 @@ def stash_before_delete(root: Path, room_name: str = "") -> dict[str, Any]:
 
     보관이 살아남는 근거: remove_worktree 의 브랜치 정리는 delete_merged_branch 라 **머지 안 된
     브랜치는 지우지 않는다**. 폴더가 사라져도 작업은 브랜치에 남는다."""
-    # 진짜 작업 폴더인 .workspace 의 git 밖 파일 — status 판정에서는 빠지므로 따로 찾아 같이 담는다. 못 읽으면 예외(지우지 않는다).
-    from marina_worktree_gc import workspace_work_files
-    작업폴더 = workspace_work_files(root)
-    못담음 = [p for p in 작업폴더 if p.endswith("/")]      # .workspace 안의 git 레포 — 커밋하면 링크 한 줄만 남는다
-    if 못담음:
-        raise ValueError(f".workspace 안의 git 레포는 보관할 수 없음: {', '.join(못담음[:3])}")
-
-    def 작업파일(repo: str) -> list[str]:
-        앞 = f"{repo}/" if repo else ""
-        return [p[len(앞):] for p in 작업폴더 if p.startswith(f"{앞}.workspace/")]
-
+    # 진짜 작업 폴더인 .workspace 는 커밋하지 않고 묶어 둔다(status 판정에서도 빠진다). 못 묶으면 예외 — 아직 아무것도 안 바꿨다.
+    from marina_worktree_gc import archive_workspace
+    묶음 = archive_workspace(root)
     보관: dict[str, str] = {}
     성공한곳: list[tuple[Path, str]] = []
     try:
@@ -388,11 +379,11 @@ def stash_before_delete(root: Path, room_name: str = "") -> dict[str, Any]:
             target = root / repo
             if (target / ".git").exists():
                 이름 = _stash_one(target, room_name,
-                                  label=re.sub(r"[^0-9A-Za-z]+", "-", repo).strip("-"), extra=작업파일(repo))
+                                  label=re.sub(r"[^0-9A-Za-z]+", "-", repo).strip("-"))
                 if 이름:
                     보관[repo] = 이름
                     성공한곳.append((target, 이름))
-        branch = _stash_one(root, room_name, extra=작업파일(""))
+        branch = _stash_one(root, room_name)
         if branch:
             성공한곳.append((root, branch))
     except Exception:
@@ -405,8 +396,10 @@ def stash_before_delete(root: Path, room_name: str = "") -> dict[str, Any]:
             except Exception:
                 # 되돌리다 실패해도 **나머지는 계속** 되돌리고, 원래 실패 원인을 덮지 않는다.
                 pass
+        for 곳 in 묶음:
+            shutil.rmtree(곳, ignore_errors=True)
         raise
-    return {"branch": branch, "saved": bool(성공한곳), "subrepos": 보관}
+    return {"branch": branch, "saved": bool(성공한곳 or 묶음), "subrepos": 보관, "archived": 묶음}
 
 
 def reclaim_worktree_docker(root: Path, volumes: str = "all") -> dict[str, Any]:
@@ -614,6 +607,14 @@ def detach_subrepo_action(root: Path, subrepo: str, force: bool = False, stop_se
     entry = next((r for r in status["repos"] if r["name"] == subrepo), None)
     if entry and entry.get("dirty") and not force:
         return {"needsConfirm": True, "changes": entry.get("changes", [])}
+    if not force:                    # worktree_status 는 .workspace 를 안 본다 — 진짜 작업 폴더면 그 안의 파일도 변경이다
+        from marina_worktree_gc import workspace_work_files
+        try:
+            ws_work = workspace_work_files(target)
+        except Exception as exc:
+            return {"error": f"서브레포를 떼지 않았습니다 — {exc}"}
+        if ws_work:
+            return {"needsConfirm": True, "changes": ws_work}
     source_repo = source_root_for(root) / subrepo
     if not source_repo.exists():
         return {"error": f"source repo not found: {source_repo}"}
