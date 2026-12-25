@@ -77,7 +77,7 @@ def _git_ok(repo: Path, *args: str, timeout: float = 60) -> str:
 #     원본 체크아웃의 같은 경로와 내용이 같은 파일(links copy 로 들어온 .env*.local·*local.yml 등).
 _REGENERABLE_DIRS = {"node_modules", ".next", "dist", "build", "out", "target", ".gradle", ".venv", "venv", "__pycache__",
                      ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".turbo", ".cache", "coverage", ".parcel-cache",
-                     ".nuxt", ".svelte-kit", ".expo", "DerivedData", "Pods", ".workspace",
+                     ".nuxt", ".svelte-kit", ".expo", "DerivedData", "Pods",
                      # 형(2026-12-17, 맥미니 디스크 98%): 빌드 생성물·패키지 저장소만 남은 워크트리도 자동 삭제 대상
                      ".generated", ".pnpm-store"}
 _REGENERABLE_FILES = {".DS_Store"}
@@ -106,7 +106,7 @@ def _has_prefix(parts: list[str]) -> bool:
 
 def _regenerable_path(rel: str) -> bool:
     parts = [p for p in rel.split("/") if p]
-    return (not parts or any(p in _REGENERABLE_DIRS for p in parts) or _has_prefix(parts) or parts[-1] in _REGENERABLE_FILES
+    return (not parts or parts[0] == ".workspace" or any(p in _REGENERABLE_DIRS for p in parts) or _has_prefix(parts) or parts[-1] in _REGENERABLE_FILES
             or parts[-1].endswith(".log") or parts[-1].endswith(_REGENERABLE_SUFFIXES))
 
 
@@ -428,9 +428,11 @@ def _hidden_nested(root: Path, status_text: str) -> str | None:
         if rec[:1] in ("R", "C"):
             i += 1
         path = rec[3:] if len(rec) > 3 else ""
-        if not path or path.rstrip("/") == ".workspace" or path.startswith(".workspace/"):
+        if not path:
             continue
         if rec.startswith("?? "):
+            if path.rstrip("/") == ".workspace" or path.startswith(".workspace/"):
+                continue                       # git 밖 파일은 workspace_work_files 가 본다 — 서브모듈 변경은 아래에서 막는다
             if path.endswith("/") and path.rstrip("/") not in known and not _untracked_regenerable(root, path) and _contains_git(root / path):
                 return path
             continue
@@ -448,7 +450,7 @@ def _archive_files(root: Path, ignored: list[str]) -> list[str]:
     files: set[str] = set()
     for raw in _git_bytes(root, "ls-files", "-z", "--others", "--exclude-standard").split(b"\0"):
         rel = os.fsdecode(raw)
-        if rel and not rel.endswith("/") and not _untracked_regenerable_path(rel) and ".workspace" not in rel.split("/"):
+        if rel and not rel.endswith("/") and not _untracked_regenerable_path(rel) and rel.split("/")[0] != ".workspace":   # 루트 .workspace 만 — workspace_work_files 가 따로 막는다
             files.add(rel)
     for entry in ignored:
         rel = entry.rstrip("/")
@@ -469,6 +471,28 @@ def _archive_files(root: Path, ignored: list[str]) -> list[str]:
     return sorted(files)
 
 
+_MARINA_WS_DIRS = (".workspace/marina/", ".workspace/dev-sessions/")    # 마리나가 쓰는 자리(marina_paths.session_dir) — 로그·별칭
+
+
+def workspace_work_files(root: Path) -> list[str]:
+    """진짜 폴더인 .workspace(루트·서브레포) 안에서 git 에 없는 작업 파일(ignore 된 것 포함). 레포에 따라 .workspace 가 공용 폴더 링크가 아니라
+    작업 폴더다 — 여기 것은 보관 목록에서 빠지므로 있으면 폴더를 지우지 않는다(2026-12-25 pixel-game 의 .workspace/share 가 보관 없이 사라졌다)."""
+    found: list[str] = []
+    for name in [""] + list(nested_repos(root)):
+        repo = root / name if name else root
+        ws = repo / ".workspace"
+        if ws.is_symlink() or not ws.is_dir():
+            continue
+        cp = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "--others", "--", ".workspace"], capture_output=True, timeout=120)
+        if cp.returncode != 0 or cp.stderr.strip():        # 못 읽는 폴더는 경고만 내고 0 으로 끝난다 — 모르면 막는다
+            raise RuntimeError(f".workspace 를 다 읽지 못함: {os.fsdecode(cp.stderr)[-120:].strip()}")
+        for raw in cp.stdout.split(b"\0"):
+            rel = os.fsdecode(raw)
+            if rel and not rel.startswith(_MARINA_WS_DIRS) and not (repo / rel.rstrip("/")).is_symlink() and rel.rsplit("/", 1)[-1] not in _REGENERABLE_FILES:
+                found.append(f"{name}/{rel}" if name else rel)
+    return found
+
+
 def _loss_snapshot(root: Path) -> dict[str, Any]:
     """지우면 잃는 것의 한 장면 — 보관할 것(modified·untracked·ignored·files·diff·staged)과 지문(fp). 보관할 수 없으면 RuntimeError.
     같은 함수로 삭제 직전에 다시 떠서 지문이 같을 때만 지운다."""
@@ -484,6 +508,9 @@ def _loss_snapshot(root: Path) -> dict[str, Any]:
     external = root / ".workspace" / "external"
     if not (root / ".workspace").is_symlink() and external.is_dir() and any(external.iterdir()):   # 링크면 공용 폴더 — 그 안은 이 방 것이 아니다
         raise RuntimeError(".workspace/external 에 외부 레포가 있어 보관할 수 없다")
+    ws_work = workspace_work_files(root)
+    if ws_work:
+        raise RuntimeError(f".workspace 안에 작업 파일 {len(ws_work)}개({ws_work[0]})가 있어 지우지 않는다")
     heads: dict[str, str] = {}
     for name in nested_repos(root):
         if _git_bytes(root / name, "status", "--porcelain", "-z", "-unormal", timeout=120).strip(b"\0"):
@@ -523,7 +550,7 @@ def _archive_losable(root: Path, project_id: str, branch: str | None, head: str,
     force = bool(modified or snap["untracked_all"])
     kept = untracked + ignored
     sdir = session_dir(root)                  # 쉴 때마다 cleanup_session 이 지우는 방 별칭(meta.json)·overrides.env — 되살릴 때 돌려놓게 같이 담는다
-    ws_meta = [sdir / n for n in ("meta.json", "overrides.env") if (sdir / n).is_file()]
+    ws_meta = [sdir / n for n in ("meta.json", "overrides.env") if (sdir / n).is_file()] + [f for f in (sdir.parent / "local.env",) if f.is_file()]
     if not (modified or kept or snap["files"] or snap["diff"] or snap["staged"] or ws_meta):   # 보관 여부는 스냅샷(ls-files·diff)으로도 — status 파싱이 비어도 파일을 잃지 않게
         return {"path": None, "force": force, "fp": snap["fp"]}
     slug = re.sub(r"[^0-9A-Za-z._-]+", "-", str(project_id or "")).strip("-.") or "project"
@@ -664,6 +691,13 @@ def guard_report(root: Path, apply: bool = False, date: str | None = None, stric
         out["eligible"] = False
         out["reasons"].append(f"git status 실패 — 변경 여부를 몰라 제외: {str(exc)[-120:]}")
         return out
+    try:                                                                   # .workspace 는 위 변경 목록에서 빠진다 — 작업 파일이 있으면 어느 길로도 안 지운다
+        ws_work = workspace_work_files(root)
+    except Exception as exc:
+        ws_work = [f"판단 불가: {str(exc)[-80:]}"]
+    if ws_work:
+        out["eligible"] = False
+        out["reasons"].append(f".workspace 안 작업 파일 {len(ws_work)}개: " + ", ".join(ws_work[:3]) + (" …" if len(ws_work) > 3 else ""))
     regen = [p for p in untracked if _untracked_regenerable(root, p)]       # untracked 생성물(.generated 등)은 다시 만든다
     if regen:
         out["regenUntracked"] = regen                                      # 사람이 고를 때도 보이게 — 삭제 직전 gc_remove 가 지운다
@@ -997,6 +1031,11 @@ def _stray_check(path: Path, panes: set[Path], live: set[Path], days: int, now: 
         return "git status 실패", "", 0.0
     if (modified or untracked) and now - _newest_mtime(path, modified + untracked, now) <= days * 86400:
         return "미커밋·untracked 를 최근에 만짐", "", 0.0       # 안 올린 파일은 지우기 전에 보관하지만(stray_remove), 쓰는 중인 건 남긴다
+    try:
+        if workspace_work_files(path):
+            return ".workspace 안에 작업 파일", "", 0.0
+    except Exception:
+        return ".workspace 를 못 읽음", "", 0.0
     if nested_repos(path) or unrecoverable_ignored(path):
         return "중첩 레포·다시 못 만드는 ignored", "", 0.0
     head = _git_ok(path, "rev-parse", "--verify", "-q", "HEAD")
@@ -1123,7 +1162,7 @@ ARTIFACT_MAX_DEPTH = 4
 
 
 def prune_artifacts(root: Path, names: frozenset[str] = ARTIFACT_NAMES, keep=None) -> list[str]:
-    """root 안(깊이 4까지)의 **gitignore 된** 산출물 폴더를 지우고 상대경로를 돌려준다. .git·.superpowers·.claude/worktrees 와
+    """root 안(깊이 4까지)의 **gitignore 된** 산출물 폴더를 지우고 상대경로를 돌려준다. .git·.superpowers·.workspace(작업 폴더로 쓰는 레포가 있다)·.claude/worktrees 와
     .git 을 가진 하위 디렉터리(중첩 레포·워크트리) 안은 들어가지 않는다 — 그쪽은 이번엔 건드리지 않는다.
     names 는 지울 이름, keep(폴더) 이 참이면 그 폴더는 남긴다."""
     root = Path(root)
@@ -1136,7 +1175,7 @@ def prune_artifacts(root: Path, names: frozenset[str] = ARTIFACT_NAMES, keep=Non
             continue
         for d in list(dirnames):
             full = os.path.join(dirpath, d)
-            if d in (".git", ".superpowers", "vendor", "Pods", ".venv", "venv") or os.path.lexists(os.path.join(full, ".git")) \
+            if d in (".git", ".superpowers", "vendor", "Pods", ".venv", "venv", ".workspace") or os.path.lexists(os.path.join(full, ".git")) \
                     or (d == "worktrees" and os.path.basename(dirpath) == ".claude"):
                 dirnames.remove(d)
             elif d in ARTIFACT_NAMES:

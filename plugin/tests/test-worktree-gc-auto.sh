@@ -236,7 +236,7 @@ git("init", "-q")
 (repo / "src").mkdir(); (repo / "src/a.py").write_text("x")
 git("add", "-A"); git("commit", "-qm", "init")
 for rel in ["node_modules/x", ".next/c", "a/b/dist", "pkg/target/debug", ".gradle/g", ".turbo/t",
-            "a/b/c/d/target", ".superpowers/node_modules", "src/build"]:
+            "a/b/c/d/target", ".superpowers/node_modules", ".workspace/share/dist", "src/build"]:
     (repo / rel).mkdir(parents=True); (repo / rel / "f").write_text("junk")
 # C2: 중첩 레포(.git 폴더)·워크트리(.git 파일)·.claude/worktrees 아래는 안 내려간다
 (repo / "nested/node_modules").mkdir(parents=True); (repo / "nested/node_modules/f").write_text("n")
@@ -248,6 +248,7 @@ subprocess.run(["git", "-C", str(repo / "nested"), "init", "-q"], check=True, ca
 removed = sorted(wg.prune_artifacts(repo))
 # C1: src/build 는 추적도 ignore 도 아닌 새 소스 폴더 — 지우면 안 된다
 assert removed == sorted(["node_modules", ".next", "a/b/dist", "pkg/target", ".gradle", ".turbo"]), removed
+assert (repo / ".workspace/share/dist/f").exists(), ".workspace 는 작업 폴더일 수 있다"
 assert (repo / "src/build/f").exists(), "ignore 안 된 untracked 폴더는 보존"
 for keep in ["nested/node_modules/f", "wtlike/node_modules/f", ".claude/worktrees/other/node_modules/f"]:
     assert (repo / keep).exists(), ("중첩 레포·워크트리 안은 안 건드림", keep)
@@ -669,9 +670,38 @@ wg.project_for = lambda r: {**(_real_pf(r) or {}), "subrepos": ["sub"]}
 res = wg.retire_room(re_)
 wg.project_for = _real_pf
 assert res["removed"] is False and re_.exists() and "서브레포" in res["reason"] and not mark(re_).exists(), res
+# 진짜 폴더인 .workspace 에 작업 파일이 있으면(ignore 됐든 아니든) 남긴다 — 마리나 자기 로그만 있으면 지운다(2026-12-25 pixel-game)
+for name, ignored in (("retire-f", False), ("retire-g", True)):
+    rf = room(name)
+    if ignored:
+        (rf / ".gitignore").write_text(".workspace/\n")
+    (rf / ".workspace" / "share").mkdir(parents=True)
+    (rf / ".workspace" / "share" / "art.png").write_text("work\n")
+    res = wg.retire_room(rf)
+    assert res["removed"] is False and (rf / ".workspace/share/art.png").exists() and ".workspace" in res["reason"] and not mark(rf).exists(), res
+    assert (rf / "memo.txt").exists() and not res.get("archived"), res
+ri = room("retire-i")     # 하위 폴더의 .workspace 는 마리나 것이 아니다 — 보관본에 들어간다
+(ri / "apps/foo/.workspace").mkdir(parents=True); (ri / "apps/foo/.workspace/art.png").write_text("deep\n")
+res = wg.retire_room(ri)
+import tarfile
+with tarfile.open(Path(res["archived"]) / "untracked.tgz") as tf:
+    assert res["removed"] is True and "apps/foo/.workspace/art.png" in tf.getnames(), (res, tf.getnames())
+mark(ri).unlink()
+rj = room("retire-j")     # 읽지 못하는 폴더가 있으면 모르니 남긴다
+(rj / ".workspace/locked").mkdir(parents=True); (rj / ".workspace/locked/f").write_text("x"); os.chmod(rj / ".workspace/locked", 0)
+res = wg.retire_room(rj); os.chmod(rj / ".workspace/locked", 0o755)
+assert res["removed"] is False and (rj / ".workspace/locked/f").exists(), res
+assert wg._stray_check(rj, set(), set(), 0, time.time() + 9e6)[0] == ".workspace 안에 작업 파일", "stray 도 계획 단계에서 막는다"
+assert wg.gc_remove([rj], days=0, volumes="cache")[0]["removed"] is False and (rj / ".workspace/locked/f").exists(), "수동 일괄 정리"
+rh = room("retire-h")
+(rh / ".workspace" / "marina" / "hooks").mkdir(parents=True)
+(rh / ".workspace" / "marina" / "hooks" / "x.log").write_text("log\n")
+res = wg.retire_room(rh)
+assert res["removed"] is True and not rh.exists(), res
+mark(rh).unlink()
 # 원본 체크아웃·마리나가 모르는 폴더는 건드리지 않는다
 assert wg.retire_room(proj)["removed"] is False and proj.exists()
-for n in ("retire-c", "retire-d", "retire-e"):
+for n in ("retire-c", "retire-d", "retire-e", "retire-f", "retire-g", "retire-j"):
     subprocess.run(["git", "-C", str(proj), "worktree", "remove", "--force", str(rwt / n)], capture_output=True)
 print("ok retire")
 PY
